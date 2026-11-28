@@ -8,6 +8,7 @@ These instructions apply to the `@prisma/studio-core` package.
 
 - This repo contains the Studio core package.
 - Studio is consumed as an npm package and integrated into other Prisma surfaces.
+- Read [`PRODUCT.md`](PRODUCT.md) before any change: it says who Studio is for and the trust promises every change must keep. Check your work against its PR checklist.
 
 ## Preferred Development Loop
 
@@ -51,7 +52,6 @@ Before implementing a change, read the relevant architecture documents from `/ar
 
 ## UI implementation
 
-- Check UI and error-handling work against [`PRODUCT.md`](PRODUCT.md): who Studio is for, its trust promises and the PR checklist.
 - When implementing UI, always rely on ShadCN UI.
 - Prefer standard ShadCN components and standard ShadCN composition patterns as much as possible before introducing custom UI markup or styling.
 - If a non-standard UI component or composite is necessary, clearly state that to the user and explain why a standard ShadCN component was not sufficient.
