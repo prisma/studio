@@ -46,6 +46,7 @@ SQL result visualization is governed by:
   - no paging controls
 - SQL result grid MUST keep column pinning enabled and URL-backed using existing `pin` navigation state.
 - SQL execution MUST remain cancellable via `AbortController`.
+- SQL view MUST behave the same under `React.StrictMode`: the mounted ref that guards async completions MUST be set to `true` in its effect setup and `false` in its cleanup, so StrictMode's simulated unmount/remount doesn't leave it stuck at `false` and silently drop run results.
 - SQL editor lines MUST soft-wrap within the available editor width instead of forcing page-level horizontal overflow while typing long queries.
 - The SQL editor panel MUST cap its height and scroll internally so a long query cannot push the `Run SQL` control out of view or collapse the result grid.
 
@@ -100,6 +101,7 @@ SQL result visualization is governed by:
 Changes to SQL view MUST include tests for:
 
 - query execution success and cancellation behavior
+- query execution completing when rendered under `React.StrictMode`
 - query execution with an active non-public schema
 - read-only grid rendering (pin control present, sorting controls disabled)
 - absence of history UI

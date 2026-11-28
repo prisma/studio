@@ -1,7 +1,7 @@
 import "vitest-canvas-mock";
 
 import { EditorView } from "@codemirror/view";
-import { act } from "react";
+import { act, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -386,13 +386,21 @@ async function waitFor(assertion: () => boolean): Promise<void> {
   throw new Error("Timed out waiting for SQL view state");
 }
 
-function renderSqlView() {
+function renderSqlView(args?: { strictMode?: boolean }) {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
 
   act(() => {
-    root.render(<SqlView />);
+    root.render(
+      args?.strictMode ? (
+        <StrictMode>
+          <SqlView />
+        </StrictMode>
+      ) : (
+        <SqlView />
+      ),
+    );
   });
 
   return {
@@ -1898,6 +1906,40 @@ describe("SqlView", () => {
         name: "studio_operation_success",
       }),
     );
+
+    harness.cleanup();
+  });
+
+  it("completes SQL runs when rendered under React StrictMode", async () => {
+    const { adapter, rawSpy } = createAdapterMock();
+    useStudioMock.mockReturnValue(createStudioMock(adapter));
+
+    const harness = renderSqlView({ strictMode: true });
+
+    const findButton = (label: string) =>
+      [...harness.container.querySelectorAll("button")].find((button) =>
+        button.textContent?.includes(label),
+      );
+    const runButton = findButton("Run SQL");
+
+    if (!runButton) {
+      throw new Error("SQL view controls not rendered");
+    }
+
+    act(() => {
+      runButton.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+
+    await waitFor(() => {
+      return (
+        harness.container.textContent?.includes("1 row(s) returned") ?? false
+      );
+    });
+
+    expect(rawSpy).toHaveBeenCalledTimes(1);
+    expect(rawSpy.mock.calls[0]?.[1]?.abortSignal.aborted).toBe(false);
+    expect(findButton("Cancel")).toBeUndefined();
+    expect(findButton("Run SQL")).toBeDefined();
 
     harness.cleanup();
   });

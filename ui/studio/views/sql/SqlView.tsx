@@ -272,7 +272,7 @@ export function SqlView(_props: ViewProps) {
   const sqlValidationAbortControllerRef = useRef<AbortController | null>(null);
   const editorViewRef = useRef<EditorView | null>(null);
   const aiPromptInputRef = useRef<HTMLInputElement | null>(null);
-  const isMountedRef = useRef(true);
+  const isMountedRef = useRef(false);
   const runCurrentSqlRef = useRef<() => void>(() => undefined);
   const sqlEditorPanelRef = useRef<HTMLDivElement | null>(null);
   const persistedSqlDraftRef = useRef<string | null>(initialPersistedSqlDraft);
@@ -455,6 +455,8 @@ export function SqlView(_props: ViewProps) {
   ]);
 
   useEffect(() => {
+    isMountedRef.current = true;
+
     return () => {
       isMountedRef.current = false;
       abortControllerRef.current?.abort();
