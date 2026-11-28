@@ -31,11 +31,19 @@ Release process notes live in [`RELEASE.md`](RELEASE.md).
 
 Open an issue for bugs, feature requests, or integration/API questions about embedding `@prisma/studio-core` at [github.com/prisma/studio/issues](https://github.com/prisma/studio/issues). Clear reproduction steps, expected behavior, and screenshots make feedback much easier to act on.
 
-Issue-first contributions work best for this repo. Please open an issue before investing in a large pull request; external PRs may not be the preferred path for every change. For general usage questions and broader discussion, join the [Prisma Discord](https://pris.ly/discord).
+Issue-first contributions work best for this repo. Please open an issue before investing in a large pull request; external PRs may not be the preferred path for every change. Before you open one, read [`PRODUCT.md`](PRODUCT.md): it says who Studio is for and lists the checklist we review changes against. For general usage questions and broader discussion, join the [Prisma Discord](https://pris.ly/discord).
 
 ## Security
 
 If you have a security issue to report, contact [security@prisma.io](mailto:security@prisma.io?subject=%5BGitHub%5D%20Prisma%20Studio%20Security%20Report).
+
+## License
+
+Prisma Studio is licensed under the [Apache License 2.0](LICENSE). You can use it, embed it in your own product, modify it and redistribute it, including commercially, without a separate license from Prisma. You may remove or replace the Prisma branding shown in the UI.
+
+This also applies to every previously published release of `@prisma/studio-core`, regardless of the license its package metadata or bundled files stated (ISC, UNLICENSED, or Apache 2.0 with a branding requirement). Prisma Data, Inc. releases all of those versions under the Apache License 2.0 alone. This grant covers only `@prisma/studio-core`, not the separate `@prisma/studio-core-licensed` package or earlier closed-source Prisma Studio builds.
+
+As with any Apache 2.0 project, the license grants no rights to the Prisma name or logos (section 6), beyond reasonable and customary use to describe where the work came from and to reproduce the `NOTICE` content. If you ship a modified or rebranded build, don't present it as an official Prisma product. When you redistribute Studio, include a copy of the license (section 4(a)) and carry the attribution from the `NOTICE` file, either as a NOTICE file, in your documentation or in a third-party notices screen (section 4(d)).
 
 ## Embedding Prisma Studio
 

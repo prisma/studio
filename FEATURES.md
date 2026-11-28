@@ -190,7 +190,7 @@ If an embedder does not provide query insights, Studio hides the `Queries` menu 
 
 ## Prisma Next Migrations View
 
-When the connected database carries a Prisma Next migration ledger (`prisma_contract.ledger`) with at least one applied migration, Studio shows a `Migrations` item in the main navigation; databases without the `prisma_contract` schema, without the ledger table, or with an empty ledger never see the entry.
+When the connected database carries a Prisma Next migration ledger with at least one applied migration, Studio shows a `Migrations` item in the main navigation; databases without a ledger table, or with an empty ledger, never see the entry. Studio reads the ledger from `_prisma`, the schema Prisma ORM 8.0 keeps for its own tables, and falls back to `prisma_contract`, its name in the ORM 8 release candidates, so databases last changed by a release candidate keep their history; `_prisma` wins when both exist.
 The view lists every applied migration newest-first — name, apply time, operation count, a destructive-change marker, and compact `+`/`−`/`~` chips summarizing what each migration did to models, fields, enums, and indexes.
 Selecting a migration renders a visual, UML-style diff on a pan/zoom canvas built from the contract snapshots Prisma Next records alongside the ledger (a content-addressed store joined onto each migration's origin/destination hashes): added models appear as green cards, removed models red with strikethrough, changed models amber with per-field detail rows (type, nullability, and default transitions rendered as before → after), plus enum cards and relation edges; untouched neighbor models render dimmed for context, and an `All models` toggle expands the canvas to the migration's full schema, including unchanged enums.
 A model only turns amber when its own table changed (fields or indexes); gaining a back-relation whose foreign key lives in the other table keeps the model dimmed while the new relation edge is emphasized instead.
@@ -274,9 +274,11 @@ Matching substrings are highlighted in the grid, and timeout errors explain that
 ## SQL Editor Intelligence
 
 The SQL view uses a full CodeMirror editor with dialect-aware syntax highlighting and schema-aware autocomplete for schemas, tables, and columns.
+Highlighting uses Prisma brand colours (cyan keywords, yellow strings, red literals, indigo types and built-ins) through per-theme `--code-*` tokens, so code stays legible in both light and dark mode.
 Autocomplete is built from live introspection metadata, so suggestions track the current database structure without manual refresh workflows.
 The active schema selector is also used as the default SQL namespace, so unqualified queries like `select * from order_items` run and lint against the selected schema instead of always resolving through `public`.
 PostgreSQL, MySQL, and SQLite linting runs asynchronously through guarded parse/plan `EXPLAIN` paths and shows inline diagnostics while preserving the normal run/cancel query flow.
+Diagnostics underline the offending name (for example the missing table), and comments are never flagged, so a query that starts with a `--` note lints the same as one without it.
 The same lint transport also validates saved table-level SQL filter pills in the background, so Studio reuses one dialect-aware SQL validation path for both the SQL editor and advanced inline table filters.
 Keyboard execution supports `Cmd/Ctrl+Enter`, and in multi-statement scripts it runs only the top-level statement at the current cursor.
 Large SQL result sets stay responsive while you keep editing the query because result-grid rendering is isolated from editor keystrokes unless the executed result itself changes.

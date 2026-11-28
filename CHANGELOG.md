@@ -1,5 +1,38 @@
 # @prisma/studio-core
 
+## 0.36.0
+
+### Minor Changes
+
+- d2e66d4: The Migrations view, its navigation item and `readRecordedSchema` now read Prisma's tables from the `_prisma` schema, the name Prisma ORM 8.0 gives them, and fall back to `prisma_contract` for databases last changed by an ORM 8 release candidate. When both schemas hold a ledger, Studio reads `_prisma`. `@prisma/studio-core/data/migrations` no longer exports the `LEDGER_QUERY`, `LEDGER_QUERY_WITHOUT_CONTRACT` and `LEDGER_PROBE_QUERY` constants; they had the old schema name built in and have no replacement in the public API.
+
+### Patch Changes
+
+- 7bf796f: Make the SQL editor easier to read: syntax highlighting now uses Prisma brand colours (cyan keywords, yellow strings, red literals, indigo types) and secondary text such as punctuation, comments and line numbers has stronger contrast in both light and dark mode.
+- 7bf796f: Fix SQL editor lint markers: a statement that starts with a comment is no longer flagged as unsupported, Postgres errors now underline the right token instead of a spot 22 characters to the right, and missing names are matched as whole words outside comments and strings.
+
+## 0.35.2
+
+### Patch Changes
+
+- 9f80cc0: Prisma Studio is now licensed under the plain, unmodified Apache License 2.0. The previous extra requirement to keep Prisma branding visible is gone: you can embed Studio and remove or replace its Prisma branding without a commercial license. This also applies to every previously published release of `@prisma/studio-core`, regardless of the license it originally stated. The Apache 2.0 license grants no rights to the Prisma name or logos beyond reasonable and customary use to describe the work's origin and reproduce the NOTICE content (section 6), so rebranded builds must not be presented as official Prisma products.
+
+## 0.35.1
+
+### Patch Changes
+
+- ae23370: Declare `kysely` as a runtime dependency (`^0.28.20`) instead of bundling a private copy into `dist/`. This replaces the bundled kysely 0.28.10, which is affected by CVE-2026-32763, CVE-2026-33468 and CVE-2026-44635. Studio's `noParameters` mode on MySQL was exposed to CVE-2026-33468: a string value containing a backslash could break out of its inlined literal. Kysely now appears in your dependency tree, so `npm audit` and other dependency scanners can see it, your package manager can install future kysely patch releases without a new Studio release, and the `kysely` type imports in Studio's `.d.ts` files now resolve.
+
+## 0.35.0
+
+### Minor Changes
+
+- d608b89: Refresh Studio's visual design with Prisma brand colours and Eclipse styling: DM Sans/DM Mono type, the official Prisma wordmark, an inset page card on a Console-matching canvas, quieter toolbars and controls, shared column badges, a Console-style canvas zoom bar, a subtle Prism-ray loading line, an in-cell "Copied" confirmation and a calmer date/time editor. Hosts should load DM Sans and DM Mono; Studio falls back to the system font otherwise.
+
+### Patch Changes
+
+- 3e8ef3b: Cap the SQL editor panel height so a long query scrolls inside the editor instead of pushing the `Run SQL` button off screen or collapsing the result grid to zero height.
+
 ## 0.34.1
 
 ### Patch Changes
