@@ -36,7 +36,13 @@ function createColumn(args: { format: string; group: "datetime" | "time" }) {
   } as Column;
 }
 
-function renderDateInput(column: Column) {
+function renderDateInput(
+  column: Column,
+  args: {
+    onSubmit?: (value: string | null | undefined) => void;
+    value?: unknown;
+  } = {},
+) {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
@@ -46,9 +52,9 @@ function renderDateInput(column: Column) {
       <DateInput
         column={column}
         context="edit"
-        onSubmit={vi.fn()}
+        onSubmit={args.onSubmit ?? vi.fn()}
         readonly={false}
-        value="2026-02-24T11:13:36.998Z"
+        value={"value" in args ? args.value : "2026-02-24T11:13:36.998Z"}
       />,
     );
   });
@@ -62,6 +68,28 @@ function renderDateInput(column: Column) {
     },
     container,
   };
+}
+
+function typeAndPressEnter(container: HTMLElement, text: string) {
+  const input = container.querySelector<HTMLInputElement>('input[type="text"]');
+
+  if (!input) {
+    throw new Error("DateInput text field not rendered");
+  }
+
+  act(() => {
+    Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      "value",
+    )?.set?.call(input, text);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+
+  act(() => {
+    input.dispatchEvent(
+      new KeyboardEvent("keydown", { bubbles: true, key: "Enter" }),
+    );
+  });
 }
 
 afterEach(() => {
@@ -95,6 +123,39 @@ describe("DateInput", () => {
     expect(harness.container.textContent).not.toContain(
       "Editing in local time (UTC",
     );
+
+    harness.cleanup();
+  });
+
+  it("shows an infinite timestamp as text and saves a switch to the opposite infinity", () => {
+    const onSubmit = vi.fn();
+    const harness = renderDateInput(
+      createColumn({ format: "YYYY-MM-DD HH:mm:ss.SSSZZ", group: "datetime" }),
+      { onSubmit, value: "infinity" },
+    );
+
+    expect(
+      harness.container.querySelector<HTMLInputElement>('input[type="text"]')
+        ?.value,
+    ).toBe("infinity");
+
+    typeAndPressEnter(harness.container, "-infinity");
+
+    expect(onSubmit).toHaveBeenCalledWith("-infinity");
+
+    harness.cleanup();
+  });
+
+  it("does not save an infinite timestamp that was left unchanged", () => {
+    const onSubmit = vi.fn();
+    const harness = renderDateInput(
+      createColumn({ format: "YYYY-MM-DD", group: "datetime" }),
+      { onSubmit, value: "infinity" },
+    );
+
+    typeAndPressEnter(harness.container, "infinity");
+
+    expect(onSubmit).not.toHaveBeenCalled();
 
     harness.cleanup();
   });
