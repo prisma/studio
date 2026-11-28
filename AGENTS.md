@@ -51,6 +51,7 @@ Before implementing a change, read the relevant architecture documents from `/ar
 
 ## UI implementation
 
+- Check UI and error-handling work against [`PRODUCT.md`](PRODUCT.md): who Studio is for, its trust promises and the PR checklist.
 - When implementing UI, always rely on ShadCN UI.
 - Prefer standard ShadCN components and standard ShadCN composition patterns as much as possible before introducing custom UI markup or styling.
 - If a non-standard UI component or composite is necessary, clearly state that to the user and explain why a standard ShadCN component was not sufficient.
