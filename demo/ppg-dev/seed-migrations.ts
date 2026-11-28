@@ -7,7 +7,7 @@ import fixtureJson from "./fixtures/prisma-contract-migrations.json";
  * migrations-showcase example (see prisma-next repo,
  * examples/migrations-showcase) into the demo database:
  *
- * - restores `prisma.marker` / `prisma.ledger` plus the
+ * - restores `prisma.signatures` / `prisma.ledger` plus the
  *   content-addressed `prisma.contract` store (one row per
  *   distinct contract, keyed by its storage hash), and
  * - re-executes every migration operation's SQL in ledger order so the
@@ -23,10 +23,6 @@ interface FixtureMarkerRow {
   space: string;
   core_hash: string;
   profile_hash: string;
-  contract_json: unknown;
-  canonical_version: number | null;
-  app_tag: string | null;
-  meta: unknown;
   invariants: string[];
   updated_at: string;
 }
@@ -76,16 +72,12 @@ export async function seedPrismaNextMigrations(
 
   await sql.unsafe(`create schema if not exists prisma`);
   await sql.unsafe(`
-    create table if not exists prisma.marker (
-      space text primary key default 'app',
+    create table if not exists prisma.signatures (
+      space text primary key,
       core_hash text not null,
       profile_hash text not null,
-      contract_json jsonb,
-      canonical_version int,
-      updated_at timestamptz not null default now(),
-      app_tag text,
-      meta jsonb not null default '{}',
-      invariants text[] not null default '{}'
+      invariants text[] not null default '{}',
+      signed_at timestamptz not null default now()
     )
   `);
   await sql.unsafe(`
@@ -169,21 +161,16 @@ export async function seedPrismaNextMigrations(
 
     for (const row of fixture.marker) {
       await tx.unsafe(
-        `insert into prisma.marker (
-           space, core_hash, profile_hash, contract_json, canonical_version,
-           updated_at, app_tag, meta, invariants
-         ) values ($1, $2, $3, $4::jsonb, $5, $6, $7, $8::jsonb, $9::text[])
+        `insert into prisma.signatures (
+           space, core_hash, profile_hash, invariants, signed_at
+         ) values ($1, $2, $3, $4::text[], $5)
          on conflict (space) do nothing`,
         [
           row.space,
           row.core_hash,
           row.profile_hash,
-          row.contract_json === null ? null : JSON.stringify(row.contract_json),
-          row.canonical_version,
-          row.updated_at,
-          row.app_tag,
-          JSON.stringify(row.meta ?? {}),
           row.invariants,
+          row.updated_at,
         ] as never[],
       );
     }
