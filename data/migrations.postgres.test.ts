@@ -77,7 +77,7 @@ describe.each(PRISMA_TABLES_SCHEMAS)(
   },
 );
 
-it("reads from _prisma when both _prisma and prisma_contract hold Prisma's tables", async () => {
+it("reads from prisma when both prisma and prisma_contract hold Prisma's tables", async () => {
   const db = new PGlite();
   try {
     await createPrismaTables(db, LEGACY_PRISMA_TABLES_SCHEMA, "legacy");
@@ -85,6 +85,26 @@ it("reads from _prisma when both _prisma and prisma_contract hold Prisma's table
     expect(await readRecordedSchema(createPGLiteExecutor(db))).toMatchObject([
       null,
       { coreHash: "renamed" },
+    ]);
+  } finally {
+    await db.close();
+  }
+});
+
+it("does not treat an application's own prisma schema without a ledger as Prisma's", async () => {
+  const db = new PGlite();
+  try {
+    await db.exec(`create schema "${PRISMA_TABLES_SCHEMA}";
+      create table "${PRISMA_TABLES_SCHEMA}".contract (id int primary key);`);
+    const executor = createPGLiteExecutor(db);
+    expect(await readRecordedSchema(executor)).toMatchObject([
+      null,
+      { status: "no-ledger" },
+    ]);
+    await createPrismaTables(db, LEGACY_PRISMA_TABLES_SCHEMA, "legacy");
+    expect(await readRecordedSchema(executor)).toMatchObject([
+      null,
+      { coreHash: "legacy" },
     ]);
   } finally {
     await db.close();

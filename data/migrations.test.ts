@@ -81,7 +81,7 @@ describe.each([
   });
 });
 
-it("reports no contract store when _prisma has a ledger without one, even if prisma_contract has both", async () => {
+it("reports no contract store when prisma has a ledger without one, even if prisma_contract has both", async () => {
   const execute = vi.fn<Executor["execute"]>().mockResolvedValue([
     null,
     [

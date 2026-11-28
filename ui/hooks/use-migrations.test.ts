@@ -185,7 +185,7 @@ describe.each(PRISMA_TABLES_SCHEMAS)(
 );
 
 describe("detectMigrationTables", () => {
-  it("prefers _prisma when both _prisma and prisma_contract hold a ledger", () => {
+  it("prefers prisma when both prisma and prisma_contract hold a ledger", () => {
     expect(
       detectMigrationTables({
         [LEGACY_PRISMA_TABLES_SCHEMA]: introspectedSchema(
@@ -197,6 +197,21 @@ describe("detectMigrationTables", () => {
         ]),
       }),
     ).toEqual({ schema: PRISMA_TABLES_SCHEMA, hasContractTable: false });
+  });
+
+  it("falls back to prisma_contract when an application's own prisma schema has no ledger", () => {
+    expect(
+      detectMigrationTables({
+        [PRISMA_TABLES_SCHEMA]: introspectedSchema(PRISMA_TABLES_SCHEMA, [
+          "User",
+          "contract",
+        ]),
+        [LEGACY_PRISMA_TABLES_SCHEMA]: introspectedSchema(
+          LEGACY_PRISMA_TABLES_SCHEMA,
+          ["ledger", "contract"],
+        ),
+      }),
+    ).toEqual({ schema: LEGACY_PRISMA_TABLES_SCHEMA, hasContractTable: true });
   });
 
   it("finds nothing without a ledger in either schema", () => {

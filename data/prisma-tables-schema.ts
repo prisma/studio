@@ -1,4 +1,4 @@
-export const PRISMA_TABLES_SCHEMA = "_prisma";
+export const PRISMA_TABLES_SCHEMA = "prisma";
 export const LEGACY_PRISMA_TABLES_SCHEMA = "prisma_contract";
 
 /** Schemas that can hold Prisma's own tables, most recent name first. */
