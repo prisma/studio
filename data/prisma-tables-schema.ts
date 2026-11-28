@@ -9,10 +9,32 @@ export const PRISMA_TABLES_SCHEMAS = [
 
 export type PrismaTablesSchema = (typeof PRISMA_TABLES_SCHEMAS)[number];
 
+/**
+ * Columns of Prisma's `ledger` that Studio reads and that an application's
+ * own table named `ledger` is unlikely to have.
+ */
+export const PRISMA_LEDGER_COLUMNS = [
+  "migration_hash",
+  "destination_core_hash",
+] as const;
+
+/**
+ * Picks the first schema whose `ledger` table has Prisma's ledger columns.
+ * `ledgerColumns` returns the column names of a schema's `ledger` table, or
+ * `null` when the schema has no such table.
+ */
 export function choosePrismaTablesSchema(
-  hasLedger: (schema: PrismaTablesSchema) => boolean,
+  ledgerColumns: (schema: PrismaTablesSchema) => ReadonlySet<string> | null,
 ): PrismaTablesSchema | null {
-  return PRISMA_TABLES_SCHEMAS.find(hasLedger) ?? null;
+  return (
+    PRISMA_TABLES_SCHEMAS.find((schema) => {
+      const columns = ledgerColumns(schema);
+      return (
+        columns !== null &&
+        PRISMA_LEDGER_COLUMNS.every((column) => columns.has(column))
+      );
+    }) ?? null
+  );
 }
 
 export function ledgerQuery(schema: PrismaTablesSchema): string {

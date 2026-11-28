@@ -16,9 +16,10 @@ export function detectMigrationTables(schemas: Record<string, Schema>): {
   schema: PrismaTablesSchema | null;
   hasContractTable: boolean;
 } {
-  const schema = choosePrismaTablesSchema(
-    (candidate) => schemas[candidate]?.tables["ledger"] != null,
-  );
+  const schema = choosePrismaTablesSchema((candidate) => {
+    const ledger = schemas[candidate]?.tables["ledger"];
+    return ledger ? new Set(Object.keys(ledger.columns)) : null;
+  });
 
   return {
     schema,
