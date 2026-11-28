@@ -186,7 +186,7 @@ const PRISMA_TABLES_QUERY = `select n.nspname as schema_name, c.relname as table
     and a.attname in (${PRISMA_LEDGER_COLUMNS.map((column) => `'${column}'`).join(", ")})
   where n.nspname in (${PRISMA_TABLES_SCHEMAS.map((schema) => `'${schema}'`).join(", ")})
     and c.relname in ('ledger', 'contract')
-    and c.relkind in ('r', 'p')`;
+    and c.relkind in ('r', 'v')`;
 
 interface ProbedPrismaTables {
   ledgerColumns: Set<string> | null;

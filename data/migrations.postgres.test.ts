@@ -163,3 +163,22 @@ it("falls back to prisma_contract when an application's own prisma.ledger lacks 
     await db.close();
   }
 });
+
+it("counts views as Prisma's tables, as introspection does", async () => {
+  const db = new PGlite();
+  try {
+    await createPrismaTables(db, LEGACY_PRISMA_TABLES_SCHEMA, "legacy");
+    await db.exec(`create schema stored;
+      create table stored.ledger as select * from "${LEGACY_PRISMA_TABLES_SCHEMA}".ledger;
+      update stored.ledger set destination_core_hash = 'viewed' where id = 2;
+      create schema "${PRISMA_TABLES_SCHEMA}";
+      create view "${PRISMA_TABLES_SCHEMA}".ledger as select * from stored.ledger;
+      create view "${PRISMA_TABLES_SCHEMA}".contract as select * from "${LEGACY_PRISMA_TABLES_SCHEMA}".contract;`);
+    expect(await readRecordedSchema(createPGLiteExecutor(db))).toMatchObject([
+      null,
+      { coreHash: "viewed" },
+    ]);
+  } finally {
+    await db.close();
+  }
+});
