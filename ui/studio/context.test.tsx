@@ -536,6 +536,38 @@ describe("StudioContextProvider host theme mode", () => {
     expect(readStoredThemeMode()).toBe("system");
   });
 
+  it("sends a pending theme change to a host that took control before it ran", () => {
+    let runTransition = () => {};
+
+    Object.defineProperty(document, "startViewTransition", {
+      configurable: true,
+      value: (update: () => void) => {
+        runTransition = update;
+      },
+    });
+
+    const onThemeModeChange = vi.fn();
+    const harness = renderHarness();
+
+    try {
+      act(() => {
+        harness.getLatestStudio()?.setThemeMode("dark");
+      });
+      harness.rerender({ onThemeModeChange, themeMode: "light" });
+      act(() => {
+        runTransition();
+      });
+
+      expect(onThemeModeChange).toHaveBeenCalledExactlyOnceWith("dark");
+      expect(harness.getLatestStudio()?.themeMode).toBe("light");
+    } finally {
+      harness.cleanup();
+      Reflect.deleteProperty(document, "startViewTransition");
+    }
+
+    expect(readStoredThemeMode()).toBe("system");
+  });
+
   it("locks the theme when the host controls it without accepting changes", () => {
     const harness = renderHarness({ themeMode: "dark" });
 

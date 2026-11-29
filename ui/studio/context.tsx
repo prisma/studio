@@ -13,6 +13,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useSyncExternalStore,
@@ -494,6 +495,12 @@ export function StudioContextProvider(props: StudioContextProviderProps) {
   const isDarkMode =
     themeMode === "system" ? isSystemDarkMode : themeMode === "dark";
   const isThemeModeControlled = hostThemeMode !== undefined;
+  // View transitions run theme changes later, so they read the current host.
+  const hostThemeRef = useRef({ isThemeModeControlled, onThemeModeChange });
+
+  useLayoutEffect(() => {
+    hostThemeRef.current = { isThemeModeControlled, onThemeModeChange };
+  }, [isThemeModeControlled, onThemeModeChange]);
 
   const operationEvents = useMemo(
     () =>
@@ -699,8 +706,10 @@ export function StudioContextProvider(props: StudioContextProviderProps) {
     (nextThemeMode: StudioThemeMode) => {
       const applyThemeMode = () => {
         flushSync(() => {
-          if (isThemeModeControlled) {
-            onThemeModeChange?.(nextThemeMode);
+          const host = hostThemeRef.current;
+
+          if (host.isThemeModeControlled) {
+            host.onThemeModeChange?.(nextThemeMode);
             return;
           }
 
@@ -721,7 +730,7 @@ export function StudioContextProvider(props: StudioContextProviderProps) {
 
       applyThemeMode();
     },
-    [isThemeModeControlled, onThemeModeChange, updateStudioUiState],
+    [updateStudioUiState],
   );
 
   const setTablePageSize = useCallback(
