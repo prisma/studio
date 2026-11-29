@@ -7,7 +7,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { check } from "../../checkpoint";
 import { type Adapter, AdapterError } from "../../data/adapter";
-import { StudioContextProvider, useStudio } from "./context";
+import {
+  StudioContextProvider,
+  type StudioThemeMode,
+  useStudio,
+} from "./context";
 
 const { toastErrorMock } = vi.hoisted(() => ({
   toastErrorMock: vi.fn(),
@@ -83,7 +87,9 @@ function createAdapter(): Adapter {
 type RenderHarnessProps = {
   adapter?: Adapter;
   hasDatabase?: boolean;
+  onThemeModeChange?: (themeMode: StudioThemeMode) => void;
   streamsUrl?: string;
+  themeMode?: StudioThemeMode;
 };
 
 function renderHarness(props?: RenderHarnessProps) {
@@ -107,7 +113,9 @@ function renderHarness(props?: RenderHarnessProps) {
       <StudioContextProvider
         adapter={currentProps.adapter}
         hasDatabase={currentProps.hasDatabase}
+        onThemeModeChange={currentProps.onThemeModeChange}
         streamsUrl={currentProps.streamsUrl}
+        themeMode={currentProps.themeMode}
       >
         <Harness />
       </StudioContextProvider>,
@@ -446,6 +454,101 @@ describe("StudioContextProvider dark mode preferences", () => {
     expect(harness.getLatestStudio()?.isDarkMode).toBe(true);
 
     harness.cleanup();
+  });
+});
+
+describe("StudioContextProvider host theme mode", () => {
+  function storeStudioThemeMode(themeMode: StudioThemeMode) {
+    const harness = renderHarness();
+
+    act(() => {
+      harness.getLatestStudio()?.setThemeMode(themeMode);
+    });
+    harness.cleanup();
+  }
+
+  function readStoredThemeMode() {
+    const harness = renderHarness();
+    const themeMode = harness.getLatestStudio()?.themeMode;
+
+    harness.cleanup();
+
+    return themeMode;
+  }
+
+  it("uses the host theme mode over the preference stored in Studio", () => {
+    storeStudioThemeMode("light");
+
+    const harness = renderHarness({ themeMode: "dark" });
+
+    expect(harness.getLatestStudio()?.themeMode).toBe("dark");
+    expect(harness.getLatestStudio()?.isDarkMode).toBe(true);
+
+    harness.rerender({ themeMode: "light" });
+
+    expect(harness.getLatestStudio()?.themeMode).toBe("light");
+    expect(harness.getLatestStudio()?.isDarkMode).toBe(false);
+
+    harness.cleanup();
+  });
+
+  it("follows system changes when the host selects system, even with a stored override", () => {
+    storeStudioThemeMode("light");
+
+    const harness = renderHarness({ themeMode: "system" });
+
+    expect(harness.getLatestStudio()?.isDarkMode).toBe(false);
+
+    emitSystemThemeChange(true);
+    expect(harness.getLatestStudio()?.isDarkMode).toBe(true);
+
+    emitSystemThemeChange(false);
+    expect(harness.getLatestStudio()?.isDarkMode).toBe(false);
+
+    harness.cleanup();
+  });
+
+  it("ignores system changes while the host selects an explicit theme", () => {
+    const harness = renderHarness({ themeMode: "light" });
+
+    emitSystemThemeChange(true);
+
+    expect(harness.getLatestStudio()?.themeMode).toBe("light");
+    expect(harness.getLatestStudio()?.isDarkMode).toBe(false);
+
+    harness.cleanup();
+  });
+
+  it("reports theme changes to the host without storing them in Studio", () => {
+    const onThemeModeChange = vi.fn();
+    const harness = renderHarness({ onThemeModeChange, themeMode: "light" });
+
+    expect(harness.getLatestStudio()?.isThemeModeLocked).toBe(false);
+
+    act(() => {
+      harness.getLatestStudio()?.setThemeMode("dark");
+    });
+
+    expect(onThemeModeChange).toHaveBeenCalledExactlyOnceWith("dark");
+    expect(harness.getLatestStudio()?.themeMode).toBe("light");
+    harness.cleanup();
+
+    expect(readStoredThemeMode()).toBe("system");
+  });
+
+  it("locks the theme when the host controls it without accepting changes", () => {
+    const harness = renderHarness({ themeMode: "dark" });
+
+    expect(harness.getLatestStudio()?.isThemeModeLocked).toBe(true);
+
+    act(() => {
+      harness.getLatestStudio()?.setThemeMode("light");
+    });
+
+    expect(harness.getLatestStudio()?.themeMode).toBe("dark");
+    harness.cleanup();
+
+    expect(readStoredThemeMode()).toBe("system");
   });
 });
 

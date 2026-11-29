@@ -15,6 +15,7 @@ import {
   useEffect,
   useMemo,
   useRef,
+  useSyncExternalStore,
 } from "react";
 import { flushSync } from "react-dom";
 import { toast } from "sonner";
@@ -89,6 +90,31 @@ function getSystemDarkMode(): boolean {
   return getSystemThemeMediaQueryList()?.matches ?? getDocumentDarkMode();
 }
 
+function subscribeToSystemDarkMode(onChange: () => void): () => void {
+  const mediaQueryList = getSystemThemeMediaQueryList();
+
+  if (mediaQueryList) {
+    if (typeof mediaQueryList.addEventListener === "function") {
+      mediaQueryList.addEventListener("change", onChange);
+
+      return () => mediaQueryList.removeEventListener("change", onChange);
+    }
+
+    mediaQueryList.addListener(onChange);
+
+    return () => mediaQueryList.removeListener(onChange);
+  }
+
+  const observer = new MutationObserver(onChange);
+
+  observer.observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ["class"],
+  });
+
+  return () => observer.disconnect();
+}
+
 function prefersReducedMotion(): boolean {
   if (
     typeof window === "undefined" ||
@@ -134,7 +160,6 @@ function normalizeThemeMode(
 export interface StudioUiState {
   id: string;
   isNavigationOpen: boolean;
-  isDarkMode: boolean;
   themeMode: StudioThemeMode;
   navigationWidth: number;
   tablePageSize: number;
@@ -193,7 +218,6 @@ function getDefaultStudioUiState(): StudioUiState {
   return {
     id: STUDIO_UI_STATE_ID,
     isNavigationOpen: true,
-    isDarkMode: getSystemDarkMode(),
     themeMode: "system",
     navigationWidth: DEFAULT_NAVIGATION_WIDTH,
     tablePageSize: DEFAULT_TABLE_PAGE_SIZE,
@@ -230,17 +254,15 @@ function normalizeTablePageSize(pageSize: unknown): number {
 }
 
 function normalizeStudioUiState(
-  state: Partial<StudioUiState> | StudioUiState | undefined,
+  // Rows stored before `themeMode` existed only carry `isDarkMode`.
+  state: (Partial<StudioUiState> & { isDarkMode?: unknown }) | undefined,
 ): StudioUiState {
   const defaults = getDefaultStudioUiState();
   const themeMode = normalizeThemeMode(state?.themeMode, state?.isDarkMode);
-  const isDarkMode =
-    themeMode === "system" ? getSystemDarkMode() : themeMode === "dark";
 
   return {
     ...defaults,
     ...state,
-    isDarkMode,
     themeMode,
     navigationWidth: normalizeNavigationWidth(state?.navigationWidth),
     tablePageSize: normalizeTablePageSize(state?.tablePageSize),
@@ -268,6 +290,8 @@ interface StudioContextValue {
   toggleNavigation: () => void;
   isDarkMode: boolean;
   themeMode: StudioThemeMode;
+  /** The host controls the theme mode and does not accept changes to it. */
+  isThemeModeLocked: boolean;
   setThemeMode: (themeMode: StudioThemeMode) => void;
   navigationWidth: number;
   setNavigationWidth: (width: number) => void;
@@ -302,8 +326,10 @@ export type StudioContextProviderProps = PropsWithChildren<{
   hasDatabase?: boolean;
   llm?: StudioLlm;
   onEvent?: (event: StudioEvent) => void;
+  onThemeModeChange?: (themeMode: StudioThemeMode) => void;
   streamsUrl?: string;
   theme?: CustomTheme | string;
+  themeMode?: StudioThemeMode;
 }>;
 
 export function StudioContextProvider(props: StudioContextProviderProps) {
@@ -313,8 +339,10 @@ export function StudioContextProvider(props: StudioContextProviderProps) {
     adapter,
     hasDatabase = true,
     llm,
+    onThemeModeChange,
     streamsUrl,
     theme,
+    themeMode: hostThemeMode,
   } = props;
 
   const queryClientRef = useRef(new QueryClient());
@@ -324,7 +352,6 @@ export function StudioContextProvider(props: StudioContextProviderProps) {
   const tableQueryExecutionStateCacheRef = useRef(
     new Map<string, TableQueryExecutionState>(),
   );
-  const lastObservedSystemDarkModeRef = useRef(getSystemDarkMode());
   const studioUiCollectionRef = useRef(
     instrumentTanStackCollectionMutations(
       createCollection(
@@ -458,6 +485,16 @@ export function StudioContextProvider(props: StudioContextProviderProps) {
     studioUiRows.find((item) => item.id === STUDIO_UI_STATE_ID),
   );
 
+  const isSystemDarkMode = useSyncExternalStore(
+    subscribeToSystemDarkMode,
+    getSystemDarkMode,
+    () => false,
+  );
+  const themeMode = hostThemeMode ?? studioUiState.themeMode;
+  const isDarkMode =
+    themeMode === "system" ? isSystemDarkMode : themeMode === "dark";
+  const isThemeModeControlled = hostThemeMode !== undefined;
+
   const operationEvents = useMemo(
     () =>
       [...operationEventsRows].sort(
@@ -562,103 +599,8 @@ export function StudioContextProvider(props: StudioContextProviderProps) {
     void queryClient.resetQueries({ exact: false, queryKey: [] });
   }, [adapter, clearRowsCollections, hasDatabase, queryClient]);
 
-  // Watch for changes to the HTML element's class attribute.
-  useEffect(() => {
-    if (typeof document === "undefined") {
-      return;
-    }
-
-    const systemThemeMediaQuery = getSystemThemeMediaQueryList();
-
-    const syncDarkMode = () => {
-      const isSystemDarkMode = getSystemDarkMode();
-      const existingState = studioUiCollection.get(STUDIO_UI_STATE_ID);
-
-      if (!existingState) {
-        lastObservedSystemDarkModeRef.current = isSystemDarkMode;
-        return;
-      }
-
-      if (
-        normalizeThemeMode(
-          existingState.themeMode,
-          existingState.isDarkMode,
-        ) !== "system"
-      ) {
-        lastObservedSystemDarkModeRef.current = isSystemDarkMode;
-        return;
-      }
-
-      if (existingState.isDarkMode === isSystemDarkMode) {
-        lastObservedSystemDarkModeRef.current = isSystemDarkMode;
-        return;
-      }
-
-      updateStudioUiState((draft) => {
-        draft.isDarkMode = isSystemDarkMode;
-        draft.themeMode = "system";
-      });
-      lastObservedSystemDarkModeRef.current = isSystemDarkMode;
-    };
-
-    syncDarkMode();
-
-    if (systemThemeMediaQuery) {
-      const handleSystemThemeChange = () => {
-        if (lastObservedSystemDarkModeRef.current === getSystemDarkMode()) {
-          return;
-        }
-
-        syncDarkMode();
-      };
-
-      if (typeof systemThemeMediaQuery.addEventListener === "function") {
-        systemThemeMediaQuery.addEventListener(
-          "change",
-          handleSystemThemeChange,
-        );
-
-        return () => {
-          systemThemeMediaQuery.removeEventListener(
-            "change",
-            handleSystemThemeChange,
-          );
-        };
-      }
-
-      systemThemeMediaQuery.addListener(handleSystemThemeChange);
-
-      return () => {
-        systemThemeMediaQuery.removeListener(handleSystemThemeChange);
-      };
-    }
-
-    const observer = new MutationObserver((mutations) => {
-      for (const mutation of mutations) {
-        if (
-          mutation.type === "attributes" &&
-          mutation.attributeName === "class"
-        ) {
-          if (lastObservedSystemDarkModeRef.current === getDocumentDarkMode()) {
-            continue;
-          }
-
-          syncDarkMode();
-          break;
-        }
-      }
-    });
-
-    observer.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ["class"],
-    });
-
-    return () => observer.disconnect();
-  }, [studioUiCollection, updateStudioUiState]);
-
   // Use the theme hook to handle custom themes.
-  const { hasCustomTheme } = useTheme(theme, studioUiState.isDarkMode);
+  const { hasCustomTheme } = useTheme(theme, isDarkMode);
 
   const onEvent = useCallback(
     (event: StudioEventBase) => {
@@ -754,15 +696,16 @@ export function StudioContextProvider(props: StudioContextProviderProps) {
   }, [updateStudioUiState]);
 
   const setThemeMode = useCallback(
-    (themeMode: StudioThemeMode) => {
+    (nextThemeMode: StudioThemeMode) => {
       const applyThemeMode = () => {
         flushSync(() => {
+          if (isThemeModeControlled) {
+            onThemeModeChange?.(nextThemeMode);
+            return;
+          }
+
           updateStudioUiState((draft) => {
-            draft.themeMode = themeMode;
-            draft.isDarkMode =
-              themeMode === "system"
-                ? getSystemDarkMode()
-                : themeMode === "dark";
+            draft.themeMode = nextThemeMode;
           });
         });
       };
@@ -778,7 +721,7 @@ export function StudioContextProvider(props: StudioContextProviderProps) {
 
       applyThemeMode();
     },
-    [updateStudioUiState],
+    [isThemeModeControlled, onThemeModeChange, updateStudioUiState],
   );
 
   const setTablePageSize = useCallback(
@@ -867,8 +810,9 @@ export function StudioContextProvider(props: StudioContextProviderProps) {
           operationEvents,
           isNavigationOpen: studioUiState.isNavigationOpen,
           toggleNavigation,
-          isDarkMode: studioUiState.isDarkMode,
-          themeMode: studioUiState.themeMode,
+          isDarkMode,
+          themeMode,
+          isThemeModeLocked: isThemeModeControlled && !onThemeModeChange,
           setThemeMode,
           navigationWidth: studioUiState.navigationWidth,
           setNavigationWidth,

@@ -13,7 +13,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import PrismaWordmark from "../../assets/prisma-wordmark.svg";
-import PrismaWordmarkWhite from "../../assets/prisma-wordmark-white.svg";
+import PrismaWordmarkWhite from "../../assets/prisma-wordmark-full-color-white.svg";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import {
@@ -523,7 +523,7 @@ export function Navigation({ className }: NavigationProps) {
       style={{ width: `${resolvedNavigationWidth}px` }}
     >
       {/*
-        Product lockup: the official wordmark (prisma.io/brand; white variant on dark)
+        Product lockup: the official wordmark (prisma.io/brand; white text beside the colour mark on dark)
         followed by the product name, sized off the wordmark's own geometry so the
         two read as one line. At a 20px wordmark (67-unit viewBox, k = 20/67):
         - cap height 38.8k = 11.6px -> DM Sans (cap 0.7em) at 16.5px matches "P"
@@ -875,7 +875,7 @@ function CommandMenuHint() {
   const commandPalette = useCommandPalette();
 
   return (
-    <div className="sticky bottom-0 mt-auto bg-canvas px-2 pt-2 pb-3">
+    <div className="sticky bottom-0 mt-auto bg-sidebar px-2 pt-2 pb-3">
       <Button
         aria-label="Open command menu"
         className="h-auto w-full justify-between px-2.5 py-1.5 font-normal text-muted-foreground hover:bg-sidebar-active/50 hover:text-foreground focus-visible:bg-sidebar-active/50 focus-visible:text-foreground"
@@ -907,7 +907,7 @@ const Block = ({
 }) => {
   return (
     <div className={className} {...props}>
-      <div className="flex items-center gap-1.5 pt-4 pb-1 px-4 sticky top-0 z-10 bg-canvas">
+      <div className="flex items-center gap-1.5 pt-4 pb-1 px-4 sticky top-0 z-10 bg-sidebar">
         <h2 className="font-mono text-2xs font-normal uppercase tracking-loose text-muted-foreground">
           {label}
         </h2>
@@ -963,7 +963,7 @@ const SearchableBlock = ({
       data-testid={`navigation-search-block-${blockKey}`}
       {...props}
     >
-      <div className="relative flex items-center gap-1 pt-4 pb-1 px-4 sticky top-0 z-10 bg-canvas min-h-10">
+      <div className="relative flex items-center gap-1 pt-4 pb-1 px-4 sticky top-0 z-10 bg-sidebar min-h-10">
         <div
           className={cn(
             "flex items-center gap-1 transition-opacity duration-200",
