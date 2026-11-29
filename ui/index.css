@@ -32,6 +32,7 @@
 
   --color-background: var(--background);
   --color-canvas: var(--canvas);
+  --color-sidebar: var(--sidebar);
   --color-sidebar-active: var(--sidebar-active);
   --color-border-weak: var(--border-weak);
   --color-input-background: var(--input-background);
@@ -574,8 +575,9 @@
   --brand-neutral-950: #0a0a0a;
 
   --background: #ffffff;
-  /* Frame and sidebar match Prisma Console (Eclipse canvas / accent). */
+  /* Frame and sidebar match Prisma Console (Eclipse sidebar / accent). */
   --canvas: oklch(0.97 0.0029 264.54);
+  --sidebar: var(--canvas);
   --sidebar-active: oklch(0.94 0.003 264.54);
   --foreground: #3a3b3c;
   --card: #ffffff;
@@ -663,23 +665,24 @@
 .dark {
   color-scheme: dark;
 
-  /* Eclipse dark surfaces (matches Console): the canvas is the darkest layer, the
-     page sits just above it and cards and popovers step up in luminance. */
+  /* Console's dark greys: the frame and sidebar sit above the page, and cards and
+     popovers step up in luminance. Keep in sync with Console's design tokens. */
   --background: #0e0e0e;
   --canvas: oklch(0.16 0 0);
+  --sidebar: oklch(0.19 0 0);
   --sidebar-active: var(--accent);
   --foreground: oklch(0.94 0 0);
   --card: #171717;
   --card-foreground: var(--foreground);
   --popover: oklch(0.205 0 0);
   --popover-foreground: var(--foreground);
-  --primary: #e5e5e5;
-  --primary-foreground: #171717;
+  --primary: var(--foreground);
+  --primary-foreground: var(--background);
   --secondary: #262626;
   --secondary-foreground: var(--foreground);
   --muted: #262626;
   --muted-foreground: #9fa0a6;
-  --code-muted-foreground: #c2c3c7;
+  --code-muted-foreground: var(--muted-foreground);
   /* Dark mode uses the bright brand steps (the prism-ray swatches); all >= 7:1. */
   --code-keyword: var(--prism-cyan-400);
   --code-string: var(--prism-yellow-300);
@@ -713,13 +716,16 @@
   --chart-5: var(--prism-red-300);
   --studio-staged-cell-background: color-mix(in srgb, var(--prism-yellow-300) 16%, transparent);
   --studio-staged-cell-background-hover: color-mix(in srgb, var(--prism-yellow-300) 22%, transparent);
-  --chart-background: var(--background);
+  --chart-background: var(--popover);
   --chart-foreground: var(--muted-foreground);
   --chart-foreground-muted: var(--muted-foreground);
   --chart-crosshair: #737373;
-  --chart-grid: #262626;
-  --chart-marker-background: #262626;
-  --chart-marker-border: #555555;
+  --chart-grid: var(--border);
+  --chart-tooltip-background: var(--popover);
+  --chart-tooltip-foreground: var(--popover-foreground);
+  --chart-tooltip-muted: var(--muted-foreground);
+  --chart-marker-background: var(--background);
+  --chart-marker-border: var(--border);
   --chart-marker-foreground: var(--foreground);
   --chart-ring-background: color-mix(in srgb, #555555 25%, transparent);
   --chart-label: var(--muted-foreground);

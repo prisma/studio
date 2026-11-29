@@ -399,6 +399,7 @@ export function createSchemaEdges(relationships: Relationship[]): Edge[] {
       fill: "var(--primary)",
       fontSize: 12,
     },
+    labelBgStyle: { fill: "var(--background)" },
     source: relationship.from,
     style: {
       stroke: "var(--primary)",

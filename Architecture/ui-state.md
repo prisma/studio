@@ -24,7 +24,6 @@ Studio context provides the canonical stores in [`ui/studio/context.tsx`](../ui/
   - `isNavigationOpen`
   - `navigationWidth`
   - `themeMode` (`light` | `dark` | `system`)
-  - `isDarkMode` (resolved effective theme for the current render)
   - `tablePageSize`
   - `isInfiniteScrollEnabled`
 - `operationEventsCollection` (`localOnlyCollectionOptions`)
@@ -114,7 +113,7 @@ The following are valid examples of UI state and where they belong:
 - Navigation open/closed: `studioUiCollection.isNavigationOpen`
 - Navigation width: `studioUiCollection.navigationWidth`
 - Theme preference: `studioUiCollection.themeMode`
-- Effective dark-mode flag for rendering: `studioUiCollection.isDarkMode`
+- Effective dark-mode flag for rendering: `isDarkMode` from `useStudio()`, derived on render and never stored
 - Shared table rows-per-page preference: `studioUiCollection.tablePageSize`
 - Shared table infinite-scroll preference: `studioUiCollection.isInfiniteScrollEnabled`
 - Active table row selection: `tableUiStateCollection.rowSelectionState`
@@ -150,12 +149,14 @@ Command-palette action registrations are the one allowed React-context exception
 
 ## Theme State Rules
 
-- `themeMode` is the persisted source of truth for Studio appearance and MUST be one of `light`, `dark`, or `system`.
-- `isDarkMode` is a derived compatibility field that reflects the resolved theme currently applied to Studio surfaces.
+- The host's `themeMode` prop, when set, is the source of truth for Studio appearance. Otherwise the persisted `studioUiCollection.themeMode` is. Both MUST be one of `light`, `dark`, or `system`.
+- While the host sets `themeMode`, Studio MUST NOT write the persisted `themeMode`. User changes go to `onThemeModeChange`; without that callback `isThemeModeLocked` is true and Studio MUST hide its appearance controls.
+- `isDarkMode` MUST be derived from the effective theme mode and the system color scheme. It MUST NOT be persisted.
 - `system` mode MUST resolve from `window.matchMedia("(prefers-color-scheme: dark)")` when available, with `document.documentElement.classList.contains("dark")` only as a compatibility fallback when media queries are unavailable.
-- System-theme observation MUST only write back into Studio state while `themeMode === "system"`.
+- System-theme observation MUST go through `useSyncExternalStore` and MUST NOT write into Studio state. It only affects rendering while the effective theme mode is `system`.
 - Explicit user-triggered theme changes SHOULD use `document.startViewTransition` when available, with direct synchronous updates as the fallback, so Studio does not flash partially updated theme tokens during appearance switches.
 - Explicit `light` or `dark` choices MUST remain stable even if the embedding host mutates `document.documentElement.classList`.
+- The `.dark` grey tokens in [`ui/index.css`](../ui/index.css) (surfaces, borders, and text) MUST match Prisma Console's dark design tokens, as pinned by [`ui/console-dark-theme.test.ts`](../ui/console-dark-theme.test.ts). Brand and status colours are Studio's own.
 - Legacy persisted rows that only contain `isDarkMode` MUST normalize into explicit `themeMode` values during load so existing installs keep their preference.
 - The resolved theme MUST also sync to the document root (`color-scheme` and Studio's `--background` color on `<html>`, marked with `data-prisma-studio-theme`) so full-page shells get matching overscroll and behind-corner backgrounds, but ONLY when neither `<html>` nor `<body>` carries a host-authored background. Embedded hosts that style their own document MUST be left untouched.
 - Host ownership MUST be re-evaluated on every document-theme sync, ignoring the inline values Studio applied itself: if the host authors a document background (or overwrites Studio's inline properties) after Studio mounted, Studio MUST release the document theme and keep the host's values.

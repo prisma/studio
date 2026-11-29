@@ -380,6 +380,8 @@ Strict mode can escalate warnings to thrown errors for debugging performance-sen
 ## Theming and Embedding Customization
 
 Embedded hosts can provide custom theme variables (object or CSS) while Studio supports explicit `light`, `dark`, and `match system` theme modes.
+Hosts with their own theme setting can pass it as `themeMode`, so Studio always matches the surrounding product and follows the operating system when the host selects `system`. Passing `onThemeModeChange` as well lets the command palette change the host's setting; without it, Studio hides its appearance controls.
+The dark theme uses Prisma Console's greys for surfaces, borders, and text, with the colour Prisma mark beside white text, so embedded Studio reads as part of Console.
 Theme values are applied across Studio roots and portal surfaces at runtime, and the command palette can switch Studio between actual system color-scheme following and persistent local overrides without introducing a separate theme system. If media queries are unavailable, Studio falls back to the host document `dark` class.
 Theme root classes and variables are synchronized before paint, and supported browsers wrap explicit theme changes in a view transition, so switching appearance modes does not flash a partially updated mix of old and new tokens.
 Palette theme toggles stay interactive in browsers that expose the View Transition API, so `Match system theme` can be turned both on and off in place without closing the palette or getting stuck on the system setting.

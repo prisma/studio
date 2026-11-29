@@ -220,6 +220,7 @@ Studio is an embeddable React surface, not a standalone app shell. A production 
 - pass any tenant or auth context through `customHeaders` and/or `customPayload`
 - optionally provide `llm` for AI-assisted filtering, SQL generation, SQL result visualization, and Query Insights recommendations
 - optionally provide `queryInsights` on the adapter when your BFF can return live query snapshots
+- optionally pass `themeMode` (`"light"`, `"dark"`, or `"system"`) to make Studio follow the host's theme setting, and `onThemeModeChange` to let users change that setting from Studio's command palette
 - own surrounding product chrome such as routing, auth, tenancy, and fullscreen controls
 
 The simplest supported shape is: host React app -> `<Studio />` -> adapter -> `createStudioBFFClient(...)` -> host BFF route -> database executor.
