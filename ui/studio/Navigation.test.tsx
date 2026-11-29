@@ -672,7 +672,7 @@ describe("Navigation", () => {
   });
 
   it("shows Migrations only when the ledger holds applied migrations", () => {
-    // useHasMigrationHistory resolves false when neither _prisma nor
+    // useHasMigrationHistory resolves false when neither prisma nor
     // prisma_contract holds a ledger table, or the ledger is empty — both
     // hide the item (mock default from beforeEach).
     const withoutHistoryContainer = document.createElement("div");
