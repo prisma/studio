@@ -1,4 +1,5 @@
 export { Studio, type StudioProps } from "./studio/Studio";
+export type { StudioThemeMode } from "./studio/context";
 export {
   type CustomTheme,
   type ThemeVariables,

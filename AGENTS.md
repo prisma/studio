@@ -8,6 +8,7 @@ These instructions apply to the `@prisma/studio-core` package.
 
 - This repo contains the Studio core package.
 - Studio is consumed as an npm package and integrated into other Prisma surfaces.
+- Read [`PRODUCT.md`](PRODUCT.md) before any change: it says who Studio is for and the trust promises every change must keep. Check your work against its PR checklist.
 
 ## Preferred Development Loop
 

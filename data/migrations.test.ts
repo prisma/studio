@@ -4,38 +4,34 @@ import type { Executor } from "./executor";
 import { readRecordedSchema } from "./migrations";
 import {
   LEGACY_PRISMA_TABLES_SCHEMA,
+  PRISMA_LEDGER_COLUMNS,
   PRISMA_TABLES_SCHEMA,
 } from "./prisma-tables-schema";
 
-const noTables = {
-  current_schema_has_ledger: false,
-  current_schema_has_contract: false,
-  legacy_schema_has_ledger: false,
-  legacy_schema_has_contract: false,
-};
+function probedRows(
+  schema: string,
+  { contract }: { contract: boolean },
+): Record<string, unknown>[] {
+  return [
+    ...PRISMA_LEDGER_COLUMNS.map((column) => ({
+      schema_name: schema,
+      table_name: "ledger",
+      column_name: column,
+    })),
+    ...(contract
+      ? [{ schema_name: schema, table_name: "contract", column_name: null }]
+      : []),
+  ];
+}
 
 describe.each([
-  {
-    schema: PRISMA_TABLES_SCHEMA,
-    tables: {
-      ...noTables,
-      current_schema_has_ledger: true,
-      current_schema_has_contract: true,
-    },
-  },
-  {
-    schema: LEGACY_PRISMA_TABLES_SCHEMA,
-    tables: {
-      ...noTables,
-      legacy_schema_has_ledger: true,
-      legacy_schema_has_contract: true,
-    },
-  },
-])("Prisma's tables in the $schema schema", ({ schema, tables }) => {
+  { schema: PRISMA_TABLES_SCHEMA },
+  { schema: LEGACY_PRISMA_TABLES_SCHEMA },
+])("Prisma's tables in the $schema schema", ({ schema }) => {
   it("uses the current app ledger row even when its snapshot is missing", async () => {
     const execute = vi
       .fn<Executor["execute"]>()
-      .mockResolvedValueOnce([null, [tables]])
+      .mockResolvedValueOnce([null, probedRows(schema, { contract: true })])
       .mockResolvedValueOnce([
         null,
         [
@@ -64,16 +60,9 @@ describe.each([
   });
 
   it("reports a ledger without a contract store", async () => {
-    const execute = vi.fn<Executor["execute"]>().mockResolvedValue([
-      null,
-      [
-        {
-          ...tables,
-          current_schema_has_contract: false,
-          legacy_schema_has_contract: false,
-        },
-      ],
-    ]);
+    const execute = vi
+      .fn<Executor["execute"]>()
+      .mockResolvedValue([null, probedRows(schema, { contract: false })]);
     expect(
       await readRecordedSchema({ execute: execute as Executor["execute"] }),
     ).toMatchObject([null, { status: "no-contract-store" }]);
@@ -81,18 +70,16 @@ describe.each([
   });
 });
 
-it("reports no contract store when _prisma has a ledger without one, even if prisma_contract has both", async () => {
-  const execute = vi.fn<Executor["execute"]>().mockResolvedValue([
-    null,
-    [
-      {
-        current_schema_has_ledger: true,
-        current_schema_has_contract: false,
-        legacy_schema_has_ledger: true,
-        legacy_schema_has_contract: true,
-      },
-    ],
-  ]);
+it("reports no contract store when prisma has a ledger without one, even if prisma_contract has both", async () => {
+  const execute = vi
+    .fn<Executor["execute"]>()
+    .mockResolvedValue([
+      null,
+      [
+        ...probedRows(PRISMA_TABLES_SCHEMA, { contract: false }),
+        ...probedRows(LEGACY_PRISMA_TABLES_SCHEMA, { contract: true }),
+      ],
+    ]);
   expect(
     await readRecordedSchema({ execute: execute as Executor["execute"] }),
   ).toMatchObject([null, { status: "no-contract-store" }]);
@@ -100,9 +87,7 @@ it("reports no contract store when _prisma has a ledger without one, even if pri
 });
 
 it("does not query absent migration tables", async () => {
-  const execute = vi
-    .fn<Executor["execute"]>()
-    .mockResolvedValue([null, [noTables]]);
+  const execute = vi.fn<Executor["execute"]>().mockResolvedValue([null, []]);
   expect(
     await readRecordedSchema({ execute: execute as Executor["execute"] }),
   ).toEqual([

@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -433,7 +436,7 @@ describe("Navigation", () => {
     ];
     expect(stickyHeadings.length).toBeGreaterThan(0);
     for (const heading of stickyHeadings) {
-      expect(heading.className).toContain("bg-canvas");
+      expect(heading.className).toContain("bg-sidebar");
       expect(heading.className).not.toContain("backdrop-blur");
     }
 
@@ -443,7 +446,7 @@ describe("Navigation", () => {
     container.remove();
   });
 
-  it("uses the white Prisma wordmark when Studio is dark", () => {
+  it("keeps the colour mark and turns the Prisma wordmark white when Studio is dark", () => {
     const lightContainer = document.createElement("div");
     document.body.appendChild(lightContainer);
     const lightRoot = createRoot(lightContainer);
@@ -477,11 +480,15 @@ describe("Navigation", () => {
     );
 
     expect(logo).not.toBeNull();
-    // prisma.io/brand: the all-white lockup is the dark-background variant.
     expect(logo?.getAttribute("src")).not.toBe(lightLogo?.getAttribute("src"));
-    expect(decodeURIComponent(logo?.getAttribute("src") ?? "")).not.toMatch(
-      /#04D5E7/i,
+    const darkSvg = readFileSync(
+      join(process.cwd(), logo?.getAttribute("src") ?? ""),
+      "utf8",
     );
+    for (const markColor of ["#04D5E7", "#FE4352", "#FEBE29"]) {
+      expect(darkSvg).toContain(markColor);
+    }
+    expect(darkSvg).not.toContain('fill="black"');
 
     act(() => {
       darkRoot.unmount();
@@ -950,7 +957,7 @@ describe("Navigation", () => {
   });
 
   it("shows Migrations only when the ledger holds applied migrations", () => {
-    // useHasMigrationHistory resolves false when neither _prisma nor
+    // useHasMigrationHistory resolves false when neither prisma nor
     // prisma_contract holds a ledger table, or the ledger is empty — both
     // hide the item (mock default from beforeEach).
     const withoutHistoryContainer = document.createElement("div");

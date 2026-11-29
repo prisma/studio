@@ -16,9 +16,10 @@ export function detectMigrationTables(schemas: Record<string, Schema>): {
   schema: PrismaTablesSchema | null;
   hasContractTable: boolean;
 } {
-  const schema = choosePrismaTablesSchema(
-    (candidate) => schemas[candidate]?.tables["ledger"] != null,
-  );
+  const schema = choosePrismaTablesSchema((candidate) => {
+    const ledger = schemas[candidate]?.tables["ledger"];
+    return ledger ? new Set(Object.keys(ledger.columns)) : null;
+  });
 
   return {
     schema,
@@ -30,7 +31,7 @@ export function detectMigrationTables(schemas: Record<string, Schema>): {
 /**
  * Detects whether the connected database carries a Prisma Next
  * migration ledger and its hash-keyed contract store, and in which
- * schema (`_prisma`, or `prisma_contract` in databases last changed by
+ * schema (`prisma`, or `prisma_contract` in databases last changed by
  * a Prisma ORM 8 release candidate).
  * Purely derived from introspection data — no extra query.
  */

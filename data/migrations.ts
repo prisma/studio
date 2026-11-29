@@ -1,8 +1,8 @@
 import type { ExecuteOptions, Executor } from "./executor";
 import {
   choosePrismaTablesSchema,
-  LEGACY_PRISMA_TABLES_SCHEMA,
-  PRISMA_TABLES_SCHEMA,
+  PRISMA_LEDGER_COLUMNS,
+  PRISMA_TABLES_SCHEMAS,
   type PrismaTablesSchema,
 } from "./prisma-tables-schema";
 import type { Either } from "./type-utils";
@@ -176,25 +176,42 @@ export interface RecordedSchema {
   appliedAt: Date | null;
 }
 
-const CONTRACT_TABLES_QUERY = `select
-  to_regclass('${PRISMA_TABLES_SCHEMA}.ledger') is not null as current_schema_has_ledger,
-  to_regclass('${PRISMA_TABLES_SCHEMA}.contract') is not null as current_schema_has_contract,
-  to_regclass('${LEGACY_PRISMA_TABLES_SCHEMA}.ledger') is not null as legacy_schema_has_ledger,
-  to_regclass('${LEGACY_PRISMA_TABLES_SCHEMA}.contract') is not null as legacy_schema_has_contract`;
+const PRISMA_TABLES_QUERY = `select n.nspname as schema_name, c.relname as table_name, a.attname as column_name
+  from pg_catalog.pg_class c
+  join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+  left join pg_catalog.pg_attribute a on a.attrelid = c.oid
+    and c.relname = 'ledger'
+    and a.attnum > 0
+    and not a.attisdropped
+    and a.attname in (${PRISMA_LEDGER_COLUMNS.map((column) => `'${column}'`).join(", ")})
+  where n.nspname in (${PRISMA_TABLES_SCHEMAS.map((schema) => `'${schema}'`).join(", ")})
+    and c.relname in ('ledger', 'contract')
+    and c.relkind in ('r', 'v')`;
 
-const PROBED_TABLE_COLUMNS: Record<
-  PrismaTablesSchema,
-  { ledger: string; contract: string }
-> = {
-  [PRISMA_TABLES_SCHEMA]: {
-    ledger: "current_schema_has_ledger",
-    contract: "current_schema_has_contract",
-  },
-  [LEGACY_PRISMA_TABLES_SCHEMA]: {
-    ledger: "legacy_schema_has_ledger",
-    contract: "legacy_schema_has_contract",
-  },
-};
+interface ProbedPrismaTables {
+  ledgerColumns: Set<string> | null;
+  hasContract: boolean;
+}
+
+function probedPrismaTables(
+  rows: Record<string, unknown>[],
+): Map<unknown, ProbedPrismaTables> {
+  const bySchema = new Map<unknown, ProbedPrismaTables>();
+  for (const row of rows) {
+    const probed = bySchema.get(row.schema_name) ?? {
+      ledgerColumns: null,
+      hasContract: false,
+    };
+    if (row.table_name === "contract") probed.hasContract = true;
+    if (row.table_name === "ledger") {
+      probed.ledgerColumns ??= new Set();
+      if (typeof row.column_name === "string")
+        probed.ledgerColumns.add(row.column_name);
+    }
+    bySchema.set(row.schema_name, probed);
+  }
+  return bySchema;
+}
 
 function currentAppContractQuery(schema: PrismaTablesSchema): string {
   return `select l."id", l."space", l."destination_core_hash",
@@ -211,7 +228,7 @@ export async function readRecordedSchema(
   options?: ExecuteOptions,
 ): Promise<Either<Error, RecordedSchema>> {
   const [probeError, tables] = await executor.execute<Record<string, unknown>>(
-    { sql: CONTRACT_TABLES_QUERY, parameters: [] },
+    { sql: PRISMA_TABLES_QUERY, parameters: [] },
     options,
   );
   if (probeError) return [probeError];
@@ -221,12 +238,12 @@ export async function readRecordedSchema(
     coreHash: null,
     appliedAt: null,
   };
-  const probed = tables[0] ?? {};
+  const probed = probedPrismaTables(tables);
   const schema = choosePrismaTablesSchema(
-    (candidate) => probed[PROBED_TABLE_COLUMNS[candidate].ledger] === true,
+    (candidate) => probed.get(candidate)?.ledgerColumns ?? null,
   );
   if (schema === null) return [null, empty];
-  if (probed[PROBED_TABLE_COLUMNS[schema].contract] !== true)
+  if (probed.get(schema)?.hasContract !== true)
     return [null, { ...empty, status: "no-contract-store" }];
   const [ledgerError, rows] = await executor.execute<Record<string, unknown>>(
     { sql: currentAppContractQuery(schema), parameters: [] },
