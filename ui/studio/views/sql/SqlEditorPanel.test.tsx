@@ -21,13 +21,15 @@ vi.mock("../../../hooks/use-ui-state", () => ({
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true;
 
-function pointerEvent(type: string, clientY: number) {
-  return new MouseEvent(type, {
+function pointerEvent(type: string, clientY: number, pointerId = 1) {
+  const event = new MouseEvent(type, {
     bubbles: true,
     button: 0,
     cancelable: true,
     clientY,
   });
+  Object.defineProperty(event, "pointerId", { value: pointerId });
+  return event;
 }
 
 function renderPanel() {
@@ -108,6 +110,25 @@ describe("SqlEditorPanel", () => {
     dispatch(window, pointerEvent("pointermove", 260));
     dispatch(window, pointerEvent("pointercancel", 0));
     expect(uiState.setValue).toHaveBeenCalledExactlyOnceWith(260);
+
+    cleanup();
+  });
+
+  it("ignores other pointers while dragging", () => {
+    const { cleanup, dispatch, handle, panel } = renderPanel();
+
+    dispatch(handle, pointerEvent("pointerdown", 200));
+    dispatch(window, pointerEvent("pointermove", 260));
+    dispatch(handle, pointerEvent("pointerdown", 210, 2));
+    dispatch(window, pointerEvent("pointermove", 400, 2));
+    dispatch(window, pointerEvent("pointerup", 400, 2));
+    dispatch(window, pointerEvent("pointercancel", 0, 2));
+    expect(panel.style.height).toBe("260px");
+    expect(uiState.setValue).not.toHaveBeenCalled();
+
+    dispatch(window, pointerEvent("pointermove", 300));
+    dispatch(window, pointerEvent("pointerup", 300));
+    expect(uiState.setValue).toHaveBeenCalledExactlyOnceWith(300);
 
     cleanup();
   });

@@ -1222,7 +1222,7 @@ export function SqlView(_props: ViewProps) {
 
       <div
         data-testid="sql-result-grid-container"
-        className="grow basis-0 min-h-0 flex flex-col"
+        className="grow basis-0 min-h-32 flex flex-col"
       >
         {result == null ? (
           <div

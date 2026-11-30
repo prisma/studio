@@ -41,6 +41,7 @@ export function SqlEditorPanel({ children }: { children: ReactNode }) {
   const panelRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<{
     height: number | null;
+    pointerId: number;
     startHeight: number;
     startY: number;
   } | null>(null);
@@ -59,7 +60,7 @@ export function SqlEditorPanel({ children }: { children: ReactNode }) {
       const drag = dragRef.current;
       const panel = panelRef.current;
 
-      if (!drag || !panel) {
+      if (!drag || !panel || event.pointerId !== drag.pointerId) {
         return;
       }
 
@@ -72,15 +73,19 @@ export function SqlEditorPanel({ children }: { children: ReactNode }) {
 
     // A cancelled pointer reports no usable position, so both endings keep the
     // last height the user saw.
-    const handlePointerEnd = () => {
-      const height = dragRef.current?.height ?? null;
+    const handlePointerEnd = (event: PointerEvent) => {
+      const drag = dragRef.current;
+
+      if (!drag || event.pointerId !== drag.pointerId) {
+        return;
+      }
 
       dragRef.current = null;
       setIsResizing(false);
       setDraftHeight(null);
 
-      if (height !== null) {
-        setSavedHeight(height);
+      if (drag.height !== null) {
+        setSavedHeight(drag.height);
       }
     };
 
@@ -98,12 +103,13 @@ export function SqlEditorPanel({ children }: { children: ReactNode }) {
   }, [isResizing, setSavedHeight]);
 
   function handlePointerDown(event: ReactPointerEvent<HTMLButtonElement>) {
-    if (event.button !== 0 || !panelRef.current) {
+    if (event.button !== 0 || !panelRef.current || dragRef.current) {
       return;
     }
 
     dragRef.current = {
       height: null,
+      pointerId: event.pointerId,
       startHeight: panelRef.current.getBoundingClientRect().height,
       startY: event.clientY,
     };
@@ -136,7 +142,7 @@ export function SqlEditorPanel({ children }: { children: ReactNode }) {
 
   return (
     <div
-      className="relative max-h-[70%] shrink-0 border-b border-border bg-background"
+      className="relative max-h-[70%] min-h-24 shrink border-b border-border bg-background"
       data-testid="sql-editor-panel"
       ref={panelRef}
       style={{ height: `${draftHeight ?? savedHeight ?? DEFAULT_HEIGHT_PX}px` }}

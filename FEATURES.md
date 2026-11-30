@@ -289,7 +289,7 @@ Long SQL lines wrap inside the editor instead of stretching the overall page wid
 
 The SQL editor keeps a set height and scrolls internally, so running a query never collapses it and a long query never squeezes the results out of view.
 Drag the handle on its bottom edge to change the height, or focus the handle and use `ArrowUp` / `ArrowDown` (`Home` / `End` for the extremes); double-click returns to the default.
-The height is remembered across reloads and limited to 70% of the view. Row counts, errors, and AI notes appear between the editor and the results.
+The height is remembered across reloads and limited to 70% of the view; in short windows the editor gives way so some results stay visible. Row counts, errors, and AI notes appear between the editor and the results.
 
 ## AI SQL Generation
 

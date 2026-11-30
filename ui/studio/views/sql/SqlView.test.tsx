@@ -1896,7 +1896,7 @@ describe("SqlView", () => {
       harness.container.querySelector(
         '[data-testid="sql-result-grid-container"]',
       )?.className,
-    ).toContain("min-h-0");
+    ).toContain("min-h-32");
     expect(studio.onEvent).toHaveBeenCalledWith(
       expect.objectContaining({
         name: "studio_operation_success",
@@ -1947,16 +1947,16 @@ describe("SqlView", () => {
       );
     const expectSetHeight = () => {
       expect(getPanel()?.style.height).toBe("200px");
-      // Results must never squeeze the editor, and the editor must leave room
-      // for results.
+      // Results start from no height of their own, so they never squeeze the
+      // editor; in short views it gives way to their minimum height instead.
       expect(getPanel()?.className.split(/\s+/)).toEqual(
-        expect.arrayContaining(["shrink-0", "max-h-[70%]"]),
+        expect.arrayContaining(["shrink", "min-h-24", "max-h-[70%]"]),
       );
       expect(
         harness.container
           .querySelector('[data-testid="sql-result-grid-container"]')
           ?.className.split(/\s+/),
-      ).toEqual(expect.arrayContaining(["grow", "basis-0", "min-h-0"]));
+      ).toEqual(expect.arrayContaining(["grow", "basis-0", "min-h-32"]));
     };
 
     expectSetHeight();
