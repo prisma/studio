@@ -128,6 +128,7 @@ The following are valid examples of UI state and where they belong:
 - SQL editor draft query text: `sqlEditorStateCollection.queryText`
   - Debounced synchronization is allowed, but unmount paths MUST flush pending
     draft writes before component teardown.
+- SQL editor height: `uiPersistentStateCollection` via `useUiState({ persistent: true })` under `sql-editor:height` (`null` means the default height)
 - AI SQL prompt history: `sqlEditorStateCollection.aiPromptHistory`
   - Prompt-history browsing MAY use local transient preview state while the
     actual persisted history list remains in the collection as the source of truth.

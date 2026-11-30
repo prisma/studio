@@ -182,6 +182,16 @@ It deliberately excludes:
   - The same surface conditionally embeds AI recommendations when Studio's shared `llm` hook is available, while disappearing entirely when the embedder does not provide query-insights data.
   - No stock ShadCN component models that combined observability workflow, so Studio keeps a custom composite built from standard ShadCN primitives.
 
+### SQL Editor Resize Handle
+
+- Canonical component:
+  - [`ui/studio/views/sql/SqlEditorPanel.tsx`](../ui/studio/views/sql/SqlEditorPanel.tsx)
+- Closest standard ShadCN alternative:
+  - `Resizable`
+- Why it stays non-standard:
+  - The editor keeps a pixel height persisted in Studio UI state, while `Resizable` splits a panel group proportionally and would add a runtime dependency for every embedder.
+  - It follows the same drag-handle pattern as the sidebar and the migration details panel.
+
 ## Standardization Candidates
 
 These are the current high-signal places where Studio is bypassing a plausible standard ShadCN component or composition pattern.
@@ -238,7 +248,7 @@ These are the current high-signal places where Studio is bypassing a plausible s
 - Files:
   - [`ui/studio/Navigation.tsx`](ui/studio/Navigation.tsx)
 - Current UI:
-  - Custom sidebar sections, shared inline search-and-refresh disclosure for both tables and streams, custom sidebar item primitive, and a draggable resize separator on the sidebar edge.
+  - Custom sidebar sections, a fixed schema-and-views area above one scrolling table/stream list, shared inline search-and-refresh disclosure for both tables and streams, custom sidebar item primitive, and a draggable resize separator on the sidebar edge.
 - Plausible standard ShadCN alternative:
   - `Sidebar`
   - standard sidebar/menu composition

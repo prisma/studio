@@ -84,10 +84,11 @@ Embedders that own their page can pass `documentTitle` to put the label in the b
 The sidebar provides schema switching and active-table navigation so users can move through large databases quickly.
 Schemas switch from a compact switcher under a `Schema` heading, modelled on Console's branch switcher: it opens a searchable list ("Find schema…") with the current schema checked, so databases with many schemas stay quick to navigate, and it works from the keyboard (Enter to open and pick, Esc to close).
 Table-name metadata is normalized into local TanStack DB state and queried live for responsive list rendering.
+Only the table and stream lists scroll: the schema switcher and Studio views stay in place above them. Names too long for the sidebar end in an ellipsis and show in full on hover.
 
 ## Resizable Sidebar
 
-The sidebar width is user-resizable from a drag handle on its right edge, so long table and stream names stay fully readable instead of being cut off at a fixed width.
+The sidebar width is user-resizable from a drag handle on its right edge, so long table and stream names can be shown in full instead of being cut off at a fixed width.
 The handle also supports keyboard resizing (`ArrowLeft` / `ArrowRight`, plus `Home` / `End` for the extremes), and the width is clamped to a 192px minimum and a 520px maximum, additionally capped at 60% of the viewport width on narrow screens, so both the sidebar and the main content stay usable.
 The chosen width is persisted in local Studio UI state, so it survives navigation and reopening Studio; the default width is unchanged until the user resizes.
 
@@ -291,7 +292,12 @@ The same lint transport also validates saved table-level SQL filter pills in the
 Keyboard execution supports `Cmd/Ctrl+Enter`, and in multi-statement scripts it runs only the top-level statement at the current cursor.
 Large SQL result sets stay responsive while you keep editing the query because result-grid rendering is isolated from editor keystrokes unless the executed result itself changes.
 Long SQL lines wrap inside the editor instead of stretching the overall page wider, so writing large queries stays readable on narrow viewports.
-The SQL editor panel is height-capped and scrolls internally, so a long query cannot push the `Run SQL` button off screen or squeeze the result grid out of view.
+
+## Resizable SQL Editor
+
+The SQL editor keeps a set height and scrolls internally, so running a query never collapses it and a long query never squeezes the results out of view.
+Drag the handle on its bottom edge to change the height, or focus the handle and use `ArrowUp` / `ArrowDown` (`Home` / `End` for the extremes); double-click returns to the default.
+The height is remembered across reloads and limited to 70% of the view; in short windows the editor gives way so some results stay visible. Row counts, errors, and AI notes appear between the editor and the results.
 
 ## AI SQL Generation
 

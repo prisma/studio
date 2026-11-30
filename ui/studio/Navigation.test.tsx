@@ -422,7 +422,7 @@ describe("Navigation", () => {
       root.render(<Navigation />);
     });
 
-    // The database and schema rows scroll away with the lists; only section
+    // The database and schema rows sit above the scrolling lists; only section
     // headings stick.
     const schemaPicker = container
       .querySelector('[role="combobox"]')
@@ -439,6 +439,33 @@ describe("Navigation", () => {
       expect(heading.className).toContain("bg-sidebar");
       expect(heading.className).not.toContain("backdrop-blur");
     }
+
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
+  });
+
+  it("keeps the Studio views visible while the table list scrolls", () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    act(() => {
+      root.render(<Navigation />);
+    });
+
+    const lists = container.querySelector(
+      '[data-testid="navigation-scroll-area"]',
+    );
+
+    expect(lists?.className.split(/\s+/)).toEqual(
+      expect.arrayContaining(["overflow-y-auto", "flex-1"]),
+    );
+    expect(lists?.contains(getSearchBlock(container, "tables"))).toBe(true);
+    expect(container.querySelector('nav[aria-label="Studio"]')).not.toBeNull();
+    expect(lists?.querySelector('nav[aria-label="Studio"]')).toBeNull();
+    expect(lists?.querySelector('[role="combobox"]')).toBeNull();
 
     act(() => {
       root.unmount();
@@ -1635,6 +1662,33 @@ describe("Navigation", () => {
       requestId: 1,
       tableId: "public.team_members",
     });
+
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
+  });
+
+  it("truncates long table names with an ellipsis and keeps the full name on hover", () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    act(() => {
+      root.render(<Navigation />);
+    });
+
+    const link = [...container.querySelectorAll("a")].find(
+      (anchor) => anchor.textContent === "team_members",
+    );
+    // `text-overflow` has no effect on the flex link itself, so the name needs
+    // its own truncating element.
+    const name = link?.querySelector("span");
+
+    expect(name?.className.split(/\s+/)).toEqual(
+      expect.arrayContaining(["min-w-0", "truncate"]),
+    );
+    expect(link?.title).toBe("team_members");
 
     act(() => {
       root.unmount();
