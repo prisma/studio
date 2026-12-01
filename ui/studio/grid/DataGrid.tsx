@@ -2237,6 +2237,14 @@ export function DataGrid(props: DataGridProps) {
       }
 
       setRowSelection(nextSelection);
+      // A drag also sets the Shift range: Shift+click and Shift+Up/Down carry
+      // on from the drag's start and far end, keeping only the drag's base
+      // (so rows a plain drag dropped stay dropped).
+      rowRangeAnchorRef.current = {
+        base: rowSelectionDragBaseRef.current,
+        rowIndex: fromRowIndex,
+      };
+      rowRangeEndRef.current = toRowIndex;
     },
     [setRowSelection, table],
   );

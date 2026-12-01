@@ -490,6 +490,65 @@ describe("DataGrid interactions", () => {
     cleanup();
   });
 
+  it("does not bring back rows a drag dropped when Shift-clicking afterwards", () => {
+    createSelection({ isCollapsed: true });
+
+    const { cleanup, getCell } = renderGrid({
+      columnDefs: createReadOnlyColumns({ includeRowSelector: true }),
+    });
+    const selectedRows = () =>
+      [0, 1, 2].filter(
+        (rowIndex) =>
+          getCell(rowIndex, "__ps_select").closest("tr")?.dataset
+            .rowSelected === "true",
+      );
+
+    dispatchMouse(getCell(0, "__ps_select"), "mousedown", { button: 0 });
+    dispatchMouse(getCell(2, "__ps_select"), "mouseover", { button: 0 });
+    dispatchMouse(window, "mouseup");
+    expect(selectedRows()).toEqual([0, 1, 2]);
+
+    // A plain drag from ticked row 1 replaces the selection with rows 1–2.
+    dispatchMouse(getCell(1, "__ps_select"), "mousedown", { button: 0 });
+    dispatchMouse(getCell(2, "__ps_select"), "mouseover", { button: 0 });
+    dispatchMouse(window, "mouseup");
+    expect(selectedRows()).toEqual([1, 2]);
+
+    // Shift-click ranges from the drag's start and must not restore row 0.
+    dispatchMouse(getCell(2, "__ps_select"), "mousedown", {
+      button: 0,
+      shiftKey: true,
+    });
+    dispatchMouse(window, "mouseup");
+    expect(selectedRows()).toEqual([1, 2]);
+
+    cleanup();
+  });
+
+  it("extends a dragged row range from its far end with Shift+Down", () => {
+    createSelection({ isCollapsed: true });
+
+    const { cleanup, getCell } = renderGrid({
+      columnDefs: createReadOnlyColumns({ includeRowSelector: true }),
+    });
+    const selectedRows = () =>
+      [0, 1, 2].filter(
+        (rowIndex) =>
+          getCell(rowIndex, "__ps_select").closest("tr")?.dataset
+            .rowSelected === "true",
+      );
+
+    dispatchMouse(getCell(0, "__ps_select"), "mousedown", { button: 0 });
+    dispatchMouse(getCell(1, "__ps_select"), "mouseover", { button: 0 });
+    dispatchMouse(window, "mouseup");
+    expect(selectedRows()).toEqual([0, 1]);
+
+    dispatchKeyboard("ArrowDown", { shiftKey: true });
+    expect(selectedRows()).toEqual([0, 1, 2]);
+
+    cleanup();
+  });
+
   it("leaves Shift+Space alone when no cell has focus", () => {
     createSelection({ isCollapsed: true });
 
