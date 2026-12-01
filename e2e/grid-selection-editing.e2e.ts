@@ -188,6 +188,33 @@ describe("cell editing", () => {
     expect(await stagedCellCount()).toBe(0);
   });
 
+  it("typing right after Insert row edits the new row without losing the first character", async () => {
+    await newPage();
+    await openTable();
+
+    await page.getByRole("button", { name: /Insert row/ }).click();
+    await page.waitForTimeout(500);
+    await page.keyboard.type("bc");
+    await editorInput().waitFor();
+
+    await expect(editorInput().inputValue()).resolves.toBe("bc");
+    await page.keyboard.press("Escape");
+  });
+
+  it("ignores typing while a toolbar control has keyboard focus", async () => {
+    await newPage();
+    await openTable();
+
+    await focusCell(2, "name");
+    await page.getByRole("button", { name: /Insert row/ }).focus();
+    await page.waitForTimeout(400);
+    await page.keyboard.type("x");
+    await page.waitForTimeout(300);
+
+    expect(await editorInput().count()).toBe(0);
+    expect(await stagedCellCount()).toBe(0);
+  });
+
   it("ignores typing when the focused cell is scrolled out of view", async () => {
     // Narrow enough that scrolling sideways takes the name column off screen.
     await newPage({ height: 600, width: 800 });
