@@ -8,6 +8,8 @@
  * By default this starts its own `pnpm demo:ppg` on a free port. Set
  * STUDIO_E2E_URL (e.g. http://localhost:4321) to run against a demo that is
  * already running, for example a `main` build to show a test fails there.
+ *
+ * First run on a new machine: `pnpm exec playwright install chromium`.
  */
 import { type ChildProcess, spawn } from "node:child_process";
 import { createServer } from "node:net";
@@ -89,6 +91,14 @@ const editorInput = (): Locator =>
 const stagedCellCount = () => page.locator("td.ps-staged-cell").count();
 const rowSelectionStatus = (): Locator =>
   page.locator("[data-row-selection-status]");
+const selectedRowIndexes = () =>
+  page
+    .locator('td[data-grid-column-id="__ps_select"]')
+    .evaluateAll((cells) =>
+      cells
+        .filter((cell) => cell.closest("tr")?.dataset.rowSelected === "true")
+        .map((cell) => Number((cell as HTMLElement).dataset.gridRowIndex)),
+    );
 
 async function openTable() {
   await page.goto(`${baseUrl}/#table=organizations&schema=public&view=table`);
@@ -260,6 +270,8 @@ describe("row selection", () => {
     await expect(rowSelectionStatus().textContent()).resolves.toBe(
       "4 rows selected",
     );
+    // Added to row 1, not a replacement: rows 1 and 6–8, with row 5 untouched.
+    await expect(selectedRowIndexes()).resolves.toEqual([1, 6, 7, 8]);
   });
 
   it("Shift+Down after a drag extends from the drag's far end", async () => {

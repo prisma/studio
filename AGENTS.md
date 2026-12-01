@@ -43,7 +43,7 @@ These instructions apply to the `@prisma/studio-core` package.
 - `pnpm test:data:mysql` when `STUDIO_MYSQL_TEST_URL` or local Vitess/MySQL is available
 - `STUDIO_INCLUDE_HEAVY_LOCAL_TESTS=1 pnpm test` only when intentionally exercising heavyweight local suites excluded from the default aggregate
 - `pnpm test:checkpoint`
-- `pnpm test:e2e` for real-browser Playwright tests in `e2e/*.e2e.ts` (starts its own demo; set `STUDIO_E2E_URL` to target a demo that is already running)
+- `pnpm test:e2e` for real-browser Playwright tests in `e2e/*.e2e.ts` (starts its own demo; set `STUDIO_E2E_URL` to target a demo that is already running). Playwright does not download browsers on `pnpm install`, so run `pnpm exec playwright install chromium` once first (on Linux, `pnpm exec playwright install --with-deps chromium` also installs the system libraries).
 - `pnpm build`
 - `pnpm check:exports`
 
