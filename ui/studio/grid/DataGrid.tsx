@@ -1342,12 +1342,25 @@ export function DataGrid(props: DataGridProps) {
     recomputeCenterColumnWindow();
   }, [centerVirtualizationInputsKey, recomputeCenterColumnWindow, table]);
 
-  const visibleLeafColumns = table.getVisibleLeafColumns();
+  // Cell-range coordinates follow the order the grid displays: left-pinned,
+  // center, then right-pinned columns. `getVisibleLeafColumns()` ignores
+  // pinning, so a pinned column would sit in the wrong place in ranges,
+  // copy, paste and keyboard navigation.
+  const leftVisibleLeafColumns = table.getLeftVisibleLeafColumns();
+  const rightVisibleLeafColumns = table.getRightVisibleLeafColumns();
   const selectableColumnIds = useMemo(() => {
-    return visibleLeafColumns
+    return [
+      ...leftVisibleLeafColumns,
+      ...centerVisibleLeafColumns,
+      ...rightVisibleLeafColumns,
+    ]
       .map((column) => column.id)
       .filter((columnId) => columnId !== ROW_SELECTOR_COLUMN_ID);
-  }, [visibleLeafColumns]);
+  }, [
+    centerVisibleLeafColumns,
+    leftVisibleLeafColumns,
+    rightVisibleLeafColumns,
+  ]);
 
   const columnIndexById = useMemo(
     () =>

@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { TableHead } from "../../components/ui/table";
 import { Cell, type CellProps } from "../cell/Cell";
+import type { GridPasteChange } from "./cell-selection";
 import { DataGrid } from "./DataGrid";
 import {
   createReadOnlyColumns,
@@ -88,7 +89,9 @@ function renderGrid(args?: {
     } | null,
   ) => void;
   onLoadMoreRows?: () => void;
+  onPasteSelection?: (changes: GridPasteChange[]) => void;
   pageCount?: number;
+  pinnedColumnIds?: string[];
   rows?: GridRow[];
 }) {
   const container = document.createElement("div");
@@ -145,6 +148,7 @@ function renderGrid(args?: {
           onInfiniteScrollEnabledChange={args?.onInfiniteScrollEnabledChange}
           onLoadMoreRows={args?.onLoadMoreRows}
           onPaginationChange={vi.fn()}
+          onPasteSelection={args?.onPasteSelection}
           onRowSelectionChange={(updater) => {
             setRowSelectionState((previous) => {
               return typeof updater === "function"
@@ -154,6 +158,7 @@ function renderGrid(args?: {
           }}
           pageCount={args?.pageCount ?? 1}
           paginationState={{ pageIndex: 0, pageSize: 20 }}
+          pinnedColumnIds={args?.pinnedColumnIds}
           rows={args?.rows ?? rows}
           rowSelectionState={rowSelectionState}
         />
@@ -2363,6 +2368,217 @@ describe("DataGrid interactions", () => {
     expect(scrollContainer.getAttribute("tabindex")).toBe("0");
     expect(scrollContainer.getAttribute("aria-label")).toBe("Table grid");
     expect(document.activeElement).toBe(scrollContainer);
+
+    cleanup();
+  });
+});
+
+// The grid shows pinned columns first, so cell ranges, copy and paste must
+// follow that displayed order rather than the column definition order.
+describe("DataGrid cell ranges with a pinned column", () => {
+  const cleanups: Array<() => void> = [];
+
+  afterEach(() => {
+    // Unmount even when an assertion failed, so a grid's window listeners
+    // never leak into the next test.
+    cleanups.splice(0).forEach((cleanup) => cleanup());
+    vi.restoreAllMocks();
+    document.body.innerHTML = "";
+  });
+
+  const threeColumnRows: GridRow[] = [
+    { __ps_rowid: "row_1", id: "org_acme", name: "Acme Labs", plan: "pro" },
+    {
+      __ps_rowid: "row_2",
+      id: "org_northwind",
+      name: "Northwind Retail",
+      plan: "free",
+    },
+    {
+      __ps_rowid: "row_3",
+      id: "org_globex",
+      name: "Globex Corp",
+      plan: "team",
+    },
+  ];
+
+  function renderPinnedGrid(args?: {
+    onPasteSelection?: (changes: GridPasteChange[]) => void;
+  }) {
+    // Definition order is id, name, plan. Pinning plan shows plan, id, name.
+    const grid = renderGrid({
+      columnDefs: createReadOnlyColumns({ columnIds: ["id", "name", "plan"] }),
+      manageFocusedCell: true,
+      onPasteSelection: args?.onPasteSelection,
+      pinnedColumnIds: ["plan"],
+      rows: threeColumnRows,
+    });
+    let isCleanedUp = false;
+    const cleanup = () => {
+      if (!isCleanedUp) {
+        isCleanedUp = true;
+        grid.cleanup();
+      }
+    };
+
+    cleanups.push(cleanup);
+
+    return { ...grid, cleanup };
+  }
+
+  function getSelectedCells(container: HTMLElement): string[] {
+    return [
+      ...container.querySelectorAll<HTMLElement>('td[data-selected="true"]'),
+    ]
+      .map(
+        (cell) => `${cell.dataset.gridRowIndex}:${cell.dataset.gridColumnId}`,
+      )
+      .sort();
+  }
+
+  function clickCell(cell: HTMLElement, init?: MouseEventInit) {
+    dispatchMouse(cell, "mousedown", { button: 0, ...init });
+    dispatchMouse(window, "mouseup");
+  }
+
+  it("shows the pinned column first", () => {
+    createSelection({ isCollapsed: true });
+    const { cleanup, container } = renderPinnedGrid();
+
+    const firstRowColumnIds = [
+      ...container.querySelectorAll<HTMLElement>(
+        'td[data-grid-row-index="0"][data-grid-column-id]',
+      ),
+    ].map((cell) => cell.dataset.gridColumnId);
+
+    expect(firstRowColumnIds).toEqual(["plan", "id", "name"]);
+
+    cleanup();
+  });
+
+  it("extends Shift+Arrow from the pinned column into the next displayed column", () => {
+    createSelection({ isCollapsed: true });
+    const { cleanup, container, getCell } = renderPinnedGrid();
+
+    dispatchMouse(getCell(0, "plan"), "mousedown", { button: 0 });
+    dispatchMouse(getCell(1, "plan"), "mouseover", { button: 0 });
+    dispatchMouse(window, "mouseup");
+    expect(getSelectedCells(container)).toEqual(["0:plan", "1:plan"]);
+
+    dispatchKeyboard("ArrowRight", { shiftKey: true });
+
+    expect(getSelectedCells(container)).toEqual([
+      "0:id",
+      "0:plan",
+      "1:id",
+      "1:plan",
+    ]);
+
+    cleanup();
+  });
+
+  it("extends Cmd/Ctrl+Shift+Arrow to the displayed edge of the row", () => {
+    createSelection({ isCollapsed: true });
+    const { cleanup, container, getCell } = renderPinnedGrid();
+
+    clickCell(getCell(0, "plan"));
+    dispatchKeyboard("ArrowRight", { metaKey: true, shiftKey: true });
+
+    expect(getSelectedCells(container)).toEqual(["0:id", "0:name", "0:plan"]);
+    expect(getCell(0, "name").dataset.focused).toBe("true");
+
+    dispatchKeyboard("Escape");
+    clickCell(getCell(1, "name"));
+    dispatchKeyboard("ArrowLeft", { ctrlKey: true, shiftKey: true });
+
+    expect(getSelectedCells(container)).toEqual(["1:id", "1:name", "1:plan"]);
+    expect(getCell(1, "plan").dataset.focused).toBe("true");
+
+    cleanup();
+  });
+
+  it("selects only the dragged-over columns when a drag starts in the pinned column", () => {
+    createSelection({ isCollapsed: true });
+    const { cleanup, container, getCell } = renderPinnedGrid();
+
+    dispatchMouse(getCell(0, "plan"), "mousedown", { button: 0 });
+    dispatchMouse(getCell(1, "id"), "mouseover", { button: 0 });
+    dispatchMouse(window, "mouseup");
+
+    expect(getSelectedCells(container)).toEqual([
+      "0:id",
+      "0:plan",
+      "1:id",
+      "1:plan",
+    ]);
+
+    cleanup();
+  });
+
+  it("selects the displayed block when Shift-clicking from the pinned column", () => {
+    createSelection({ isCollapsed: true });
+    const { cleanup, container, getCell } = renderPinnedGrid();
+
+    clickCell(getCell(0, "plan"));
+    clickCell(getCell(1, "id"), { shiftKey: true });
+
+    expect(getSelectedCells(container)).toEqual([
+      "0:id",
+      "0:plan",
+      "1:id",
+      "1:plan",
+    ]);
+
+    cleanup();
+  });
+
+  it("copies a Cmd/Ctrl+A selection in displayed column order", () => {
+    createSelection({ isCollapsed: true });
+    const { cleanup, getCell } = renderPinnedGrid();
+
+    clickCell(getCell(0, "id"));
+    dispatchKeyboard("a", { metaKey: true });
+
+    const { setData } = dispatchCopyEvent();
+
+    expect(setData).toHaveBeenCalledWith(
+      "text/plain",
+      [
+        "pro\torg_acme\tAcme Labs",
+        "free\torg_northwind\tNorthwind Retail",
+        "team\torg_globex\tGlobex Corp",
+      ].join("\n"),
+    );
+
+    cleanup();
+  });
+
+  it("pastes into the displayed columns of the selection", () => {
+    createSelection({ isCollapsed: true });
+    const onPasteSelection = vi.fn();
+    const { cleanup, getCell } = renderPinnedGrid({ onPasteSelection });
+
+    dispatchMouse(getCell(0, "plan"), "mousedown", { button: 0 });
+    dispatchMouse(getCell(0, "id"), "mouseover", { button: 0 });
+    dispatchMouse(window, "mouseup");
+
+    const pasteEvent = new Event("paste", {
+      bubbles: true,
+      cancelable: true,
+    }) as ClipboardEvent;
+    Object.defineProperty(pasteEvent, "clipboardData", {
+      configurable: true,
+      value: { getData: () => "enterprise\torg_new" },
+    });
+
+    act(() => {
+      window.dispatchEvent(pasteEvent);
+    });
+
+    expect(onPasteSelection).toHaveBeenCalledWith([
+      { columnId: "plan", rowIndex: 0, value: "enterprise" },
+      { columnId: "id", rowIndex: 0, value: "org_new" },
+    ]);
 
     cleanup();
   });

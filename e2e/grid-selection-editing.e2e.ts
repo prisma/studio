@@ -396,6 +396,104 @@ describe("row selection", () => {
   });
 });
 
+describe("cell ranges with a pinned column", () => {
+  // Pinning `tier` shows it first, right before id, although it comes after
+  // id and name in the table. Ranges, copy and paste must follow the order
+  // the grid shows, not the table's column order.
+  async function openPinnedTable() {
+    await page.goto(
+      `${baseUrl}/#table=organizations&schema=public&view=table&pin=tier`,
+    );
+    await cell(2, "tier").waitFor();
+  }
+
+  const displayedColumnIds = (row: number) =>
+    page
+      .locator(`td[data-grid-row-index="${row}"][data-grid-column-id]`)
+      .evaluateAll((cells) =>
+        cells
+          .map((cell) => (cell as HTMLElement).dataset.gridColumnId ?? "")
+          .filter((columnId) => columnId !== "__ps_select"),
+      );
+  const selectedColumnIds = (row: number) =>
+    page
+      .locator(`td[data-grid-row-index="${row}"][data-selected="true"]`)
+      .evaluateAll((cells) =>
+        cells.map((cell) => (cell as HTMLElement).dataset.gridColumnId ?? ""),
+      );
+
+  it("Shift+Right from the pinned column selects and copies the next displayed column", async () => {
+    await newPage();
+    await openPinnedTable();
+
+    const displayed = await displayedColumnIds(2);
+    expect(displayed.slice(0, 2)).toEqual(["tier", "id"]);
+
+    await focusCell(2, "tier");
+    await page.keyboard.press("Shift+ArrowRight");
+
+    await expect(selectedColumnIds(2)).resolves.toEqual(["tier", "id"]);
+
+    await page.keyboard.press("ControlOrMeta+c");
+    const tier = (await cell(2, "tier").textContent())?.trim();
+    const id = (await cell(2, "id").textContent())?.trim();
+    await expect(
+      page.evaluate(() => navigator.clipboard.readText()),
+    ).resolves.toBe(`${tier}\t${id}`);
+  });
+
+  it("Cmd/Ctrl+Shift+Right from the pinned column selects the whole displayed row", async () => {
+    await newPage();
+    await openPinnedTable();
+
+    const displayed = await displayedColumnIds(2);
+
+    await focusCell(2, "tier");
+    await page.keyboard.press("ControlOrMeta+Shift+ArrowRight");
+
+    await expect(selectedColumnIds(2)).resolves.toEqual(displayed);
+  });
+
+  it("a drag from the pinned column selects only the columns it crosses", async () => {
+    await newPage();
+    await openPinnedTable();
+
+    await cell(1, "tier").hover();
+    await page.mouse.down();
+    await cell(2, "id").hover();
+    await page.mouse.up();
+
+    await expect(selectedColumnIds(1)).resolves.toEqual(["tier", "id"]);
+    await expect(selectedColumnIds(2)).resolves.toEqual(["tier", "id"]);
+  });
+
+  it("pastes into the displayed columns of the selection", async () => {
+    await newPage();
+    await openPinnedTable();
+
+    await cell(2, "tier").hover();
+    await page.mouse.down();
+    await cell(2, "id").hover();
+    await page.mouse.up();
+    await expect(selectedColumnIds(2)).resolves.toEqual(["tier", "id"]);
+
+    const name = await cell(2, "name").textContent();
+    await page.evaluate(() =>
+      navigator.clipboard.writeText("enterprise\torg_pasted"),
+    );
+    await page.keyboard.press("ControlOrMeta+v");
+    await page.waitForTimeout(300);
+
+    // Staged only; the test's browser context closes without saving.
+    await expect(cell(2, "tier").textContent()).resolves.toContain(
+      "enterprise",
+    );
+    await expect(cell(2, "id").textContent()).resolves.toContain("org_pasted");
+    // Nothing spills into a column outside the selection.
+    await expect(cell(2, "name").textContent()).resolves.toBe(name);
+  });
+});
+
 describe("SQL results grid", () => {
   it("Cmd/Ctrl+A selects every result cell without opening an editor", async () => {
     await newPage();
