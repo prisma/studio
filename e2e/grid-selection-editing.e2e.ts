@@ -274,6 +274,26 @@ describe("cell editing", () => {
     expect(await stagedCellCount()).toBe(0);
   });
 
+  it("drops a pending large paste when the table changes before it is confirmed", async () => {
+    await newPage();
+    await openTable();
+
+    await focusCell(2, "name");
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.evaluate(() => navigator.clipboard.writeText("PASTED"));
+    await page.keyboard.press("ControlOrMeta+v");
+    await page.getByRole("alertdialog").waitFor();
+
+    // The view changes underneath the open dialog (e.g. browser back/forward).
+    await page.evaluate(() => {
+      window.location.hash = "#table=project&schema=public&view=table";
+    });
+    await page.waitForTimeout(1_000);
+
+    expect(await page.getByRole("alertdialog").count()).toBe(0);
+    expect(await stagedCellCount()).toBe(0);
+  });
+
   it("asks before a large paste, and cancelling stages nothing", async () => {
     await newPage();
     await openTable();
