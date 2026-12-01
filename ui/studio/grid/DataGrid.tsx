@@ -2163,7 +2163,7 @@ export function DataGrid(props: DataGridProps) {
 
       if (
         isEditableElement(document.activeElement) ||
-        document.querySelector('[role="dialog"]')
+        document.querySelector('[role="dialog"], [role="alertdialog"]')
       ) {
         return;
       }
@@ -2300,7 +2300,7 @@ export function DataGrid(props: DataGridProps) {
         !event.shiftKey ||
         event.altKey ||
         isEditableElement(document.activeElement) ||
-        document.querySelector('[role="dialog"]')
+        document.querySelector('[role="dialog"], [role="alertdialog"]')
       ) {
         return;
       }

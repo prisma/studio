@@ -1241,7 +1241,9 @@ export function ActiveTableView(_props: ViewProps) {
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (activeEditorCellKey) {
+      // A key another control already handled (e.g. Enter confirming a dialog
+      // that has closed by now) must not also act on the grid.
+      if (event.defaultPrevented || activeEditorCellKey) {
         return;
       }
 
@@ -1251,7 +1253,7 @@ export function ActiveTableView(_props: ViewProps) {
 
       if (
         document.querySelector(
-          '[role="dialog"]:not([data-studio-cell-editor="true"])',
+          '[role="dialog"]:not([data-studio-cell-editor="true"]), [role="alertdialog"]',
         )
       ) {
         return;
