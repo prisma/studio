@@ -314,7 +314,9 @@ If another query starts running, the visualization resets immediately so stale c
 ## Cell and Row Selection Modes
 
 Selection uses a typed state machine with mutually exclusive modes for cell-range selection and row selection.
-Users can extend ranges with pointer gestures or Shift+arrow keys and clear active selections with Escape.
+Users can extend ranges with pointer gestures or Shift+arrow keys and clear active selections with Escape. Selected cells and selected rows are both shown with a tint only, without borders.
+Selected rows show a quiet tick in the first column, so selection doesn't rely on colour alone. Row selection follows spreadsheet habits: a click selects just that row, a click on a ticked row unticks it, Shift-click selects every row between the last-clicked row and this one, Cmd/Ctrl-click adds or removes one row, and dragging selects the rows it passes (Cmd/Ctrl-drag adds another block, or unticks one when started on a ticked row). From a focused cell, Shift+Space selects its row, Shift+Up/Down extends the rows, and Cmd/Ctrl+Shift+Up/Down extends to the first or last loaded row. The header box shows a dash when some rows are selected and clears them all in one click (or selects all when none are).
+Screen readers hear the same state: each row's first cell reads "Selected" or "Not selected", and a polite status announces changes such as "3 rows selected" or "No rows selected".
 
 ## Clipboard and Context Menu Workflows
 

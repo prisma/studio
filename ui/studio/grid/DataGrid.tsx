@@ -34,7 +34,6 @@ import {
 } from "@tanstack/react-table";
 import { AnimatePresence, motion } from "motion/react";
 import {
-  ComponentType,
   type CSSProperties,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
@@ -48,6 +47,7 @@ import {
 
 import type { SortOrderItem } from "../../../data/adapter";
 import type { BigIntString, NumericString } from "../../../data/type-utils";
+import { Checkbox } from "../../components/ui/checkbox";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -723,7 +723,20 @@ export function DataGrid(props: DataGridProps) {
     cellSelectionMode: boolean;
   } | null>(null);
   const rowSelectionAnchorRef = useRef<number | null>(null);
+  // Where Shift+click ranges start, like Excel's active cell. Unlike the drag
+  // anchor it survives mouseup. `base` is the selection to keep beside the
+  // range, so a second Shift+click replaces the range instead of growing it.
+  const rowRangeAnchorRef = useRef<{
+    base: RowSelectionState;
+    rowIndex: number;
+  } | null>(null);
+  // The far end of the current Shift range, so Shift+Up/Down can move it.
+  const rowRangeEndRef = useRef<number | null>(null);
   const rowSelectionDragRef = useRef(false);
+  // Rows selected before the current drag began. A drag repeats what its first
+  // click did: it adds its range to these rows, or removes its range from them.
+  const rowSelectionDragBaseRef = useRef<RowSelectionState>({});
+  const rowSelectionDragModeRef = useRef<"add" | "remove">("add");
   const previousSelectionScopeKeyRef = useRef<string | undefined>(
     selectionScopeKey,
   );
@@ -1349,6 +1362,24 @@ export function DataGrid(props: DataGridProps) {
   const selectableColumnsKey = selectableColumnIds.join("|");
 
   const hasRowSelection = selectedRowIds.length > 0;
+  // Spoken summary of row selection for screen readers. Stays silent until the
+  // first selection, then reports every change including clearing it.
+  const hasAnnouncedRowSelectionRef = useRef(false);
+  if (hasRowSelection) {
+    hasAnnouncedRowSelectionRef.current = true;
+  }
+  const rowSelectionAnnouncement = hasRowSelection
+    ? `${selectedRowIds.length} ${selectedRowIds.length === 1 ? "row" : "rows"} selected`
+    : hasAnnouncedRowSelectionRef.current
+      ? "No rows selected"
+      : "";
+  const visibleGridRows = table.getRowModel().rows;
+  const headerSelectionState: boolean | "indeterminate" = !hasRowSelection
+    ? false
+    : visibleGridRows.length > 0 &&
+        visibleGridRows.every((row) => rowSelectionState[row.id] === true)
+      ? true
+      : "indeterminate";
   const lastSelectableColumnIndex = selectableColumnIds.length - 1;
 
   function getVirtualizedCenterSlice<T>(items: T[]): T[] {
@@ -1514,6 +1545,7 @@ export function DataGrid(props: DataGridProps) {
     const handleMouseUp = (event: MouseEvent) => {
       rowSelectionDragRef.current = false;
       rowSelectionAnchorRef.current = null;
+      rowSelectionDragBaseRef.current = {};
 
       const pointerSelection = pointerSelectionRef.current;
 
@@ -1723,8 +1755,27 @@ export function DataGrid(props: DataGridProps) {
 
   const resetRowSelectionInteractionState = useCallback(() => {
     rowSelectionAnchorRef.current = null;
+    rowRangeAnchorRef.current = null;
+    rowRangeEndRef.current = null;
     rowSelectionDragRef.current = false;
+    rowSelectionDragBaseRef.current = {};
   }, []);
+
+  // When the grid's rows are replaced (a new SQL result, a refetch with other
+  // rows), cancel any row drag in progress: its saved base and anchor refer to
+  // the old rows, so continuing it could re-select rows that no longer exist.
+  // Extending a drag over the same rows is unaffected.
+  const gridRowIdsKey = visibleGridRows.map((row) => row.id).join("|");
+  const previousGridRowIdsKeyRef = useRef(gridRowIdsKey);
+
+  useEffect(() => {
+    if (previousGridRowIdsKeyRef.current === gridRowIdsKey) {
+      return;
+    }
+
+    previousGridRowIdsKeyRef.current = gridRowIdsKey;
+    resetRowSelectionInteractionState();
+  }, [gridRowIdsKey, resetRowSelectionInteractionState]);
 
   const resetSelectionInteractionState = useCallback(() => {
     setSelectionState((previous) =>
@@ -1767,6 +1818,10 @@ export function DataGrid(props: DataGridProps) {
       clearCellSelectionState();
       rowSelectionDragRef.current = drag;
       rowSelectionAnchorRef.current = rowIndex;
+      rowRangeAnchorRef.current = { base: {}, rowIndex };
+      rowRangeEndRef.current = rowIndex;
+      rowSelectionDragBaseRef.current = {};
+      rowSelectionDragModeRef.current = "add";
       setRowSelection({ [rowId]: true });
     },
     [clearCellSelectionState, setRowSelection],
@@ -2093,8 +2148,11 @@ export function DataGrid(props: DataGridProps) {
     (fromRowIndex: number, toRowIndex: number) => {
       const start = Math.min(fromRowIndex, toRowIndex);
       const end = Math.max(fromRowIndex, toRowIndex);
-      const nextSelection: RowSelectionState = {};
+      const nextSelection: RowSelectionState = {
+        ...rowSelectionDragBaseRef.current,
+      };
       const rowModel = table.getRowModel().rows;
+      const isRemoving = rowSelectionDragModeRef.current === "remove";
 
       for (let index = start; index <= end; index++) {
         const row = rowModel[index];
@@ -2103,10 +2161,22 @@ export function DataGrid(props: DataGridProps) {
           continue;
         }
 
-        nextSelection[row.id] = true;
+        if (isRemoving) {
+          delete nextSelection[row.id];
+        } else {
+          nextSelection[row.id] = true;
+        }
       }
 
       setRowSelection(nextSelection);
+      // A drag also sets the Shift range: Shift+click and Shift+Up/Down carry
+      // on from the drag's start and far end, keeping only the drag's base
+      // (so rows a plain drag dropped stay dropped).
+      rowRangeAnchorRef.current = {
+        base: rowSelectionDragBaseRef.current,
+        rowIndex: fromRowIndex,
+      };
+      rowRangeEndRef.current = toRowIndex;
     },
     [setRowSelection, table],
   );
@@ -2136,20 +2206,106 @@ export function DataGrid(props: DataGridProps) {
       event.preventDefault();
       event.stopPropagation();
 
-      const visibleRows = table.getRowModel().rows;
-      const allRowsSelected =
-        visibleRows.length > 0 &&
-        visibleRows.every((row) => rowSelectionState[row.id] === true);
-
-      if (allRowsSelected) {
+      // Some or all rows selected: one click clears them. None: select all.
+      if (selectedRowIds.length > 0) {
         clearRowSelectionMode();
         return;
       }
 
       selectAllRows();
     },
-    [clearRowSelectionMode, rowSelectionState, selectAllRows, table],
+    [clearRowSelectionMode, selectAllRows, selectedRowIds.length],
   );
+
+  // Like Excel: Shift+Space selects the focused cell's row, then Shift+Up and
+  // Shift+Down move the far end of the row range (focus stays where the range
+  // started). Adding Cmd/Ctrl jumps to the first or last loaded row. Runs in
+  // the capture phase so the table view's own Shift+Arrow cell selection
+  // doesn't also handle these keys.
+  useEffect(() => {
+    const handleKeyboardSelection = (event: KeyboardEvent) => {
+      if (
+        !event.shiftKey ||
+        event.altKey ||
+        isEditableElement(document.activeElement) ||
+        document.querySelector('[role="dialog"]')
+      ) {
+        return;
+      }
+
+      const toEdge = event.metaKey || event.ctrlKey;
+      const rowModel = table.getRowModel().rows;
+
+      if (event.key === " ") {
+        if (toEdge || !focusedCell) {
+          return;
+        }
+
+        const rowIndex = focusedCell.rowIndex - focusRowIndexOffset;
+        const row = rowModel[rowIndex];
+
+        if (!row) {
+          return;
+        }
+
+        event.preventDefault();
+        event.stopPropagation();
+        selectSingleRowMode({ rowId: row.id, rowIndex, drag: false });
+        return;
+      }
+
+      const delta = getArrowSelectionDelta(event.key);
+
+      if (delta.rowDelta === 0 && delta.columnDelta === 0) {
+        return;
+      }
+
+      const rowAnchor = rowRangeAnchorRef.current;
+
+      if (hasRowSelection) {
+        if (!rowAnchor || delta.rowDelta === 0 || rowModel.length === 0) {
+          return;
+        }
+
+        const currentEnd = rowRangeEndRef.current ?? rowAnchor.rowIndex;
+        const nextEnd = toEdge
+          ? delta.rowDelta > 0
+            ? rowModel.length - 1
+            : 0
+          : clamp(currentEnd + delta.rowDelta, 0, rowModel.length - 1);
+        const nextSelection: RowSelectionState = { ...rowAnchor.base };
+        const start = Math.min(rowAnchor.rowIndex, nextEnd);
+        const end = Math.max(rowAnchor.rowIndex, nextEnd);
+
+        for (let index = start; index <= end; index++) {
+          const row = rowModel[index];
+
+          if (row) {
+            nextSelection[row.id] = true;
+          }
+        }
+
+        event.preventDefault();
+        event.stopPropagation();
+        rowRangeEndRef.current = nextEnd;
+        setRowSelection(nextSelection);
+        return;
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyboardSelection, true);
+
+    return () => {
+      window.removeEventListener("keydown", handleKeyboardSelection, true);
+    };
+  }, [
+    focusRowIndexOffset,
+    focusedCell,
+    hasRowSelection,
+    selectSingleRowMode,
+    setRowSelection,
+    table,
+  ]);
 
   const handleRowSelectionMouseDown = useCallback(
     (
@@ -2187,20 +2343,71 @@ export function DataGrid(props: DataGridProps) {
       }
       event.stopPropagation();
 
+      // Like Excel: Shift+click selects every row from the anchor to this
+      // one. It replaces the previous Shift range but keeps rows picked
+      // before the anchor was set.
       if (event.shiftKey) {
+        clearNativeTextSelection();
+        clearCellSelectionState();
+        const anchor = rowRangeAnchorRef.current ?? { base: {}, rowIndex };
+        const nextSelection: RowSelectionState = { ...anchor.base };
+        const rowModel = table.getRowModel().rows;
+        const start = Math.min(anchor.rowIndex, rowIndex);
+        const end = Math.max(anchor.rowIndex, rowIndex);
+
+        for (let index = start; index <= end; index++) {
+          const row = rowModel[index];
+
+          if (row) {
+            nextSelection[row.id] = true;
+          }
+        }
+
+        rowRangeAnchorRef.current = anchor;
+        rowRangeEndRef.current = rowIndex;
+        rowSelectionDragRef.current = false;
+        rowSelectionDragBaseRef.current = {};
+        setRowSelection(nextSelection);
+        return;
+      }
+
+      // Cmd/Ctrl+click adds or removes just that row, like Excel, and a plain
+      // click on a ticked row unticks it. A plain click on an unticked row
+      // falls through to select only that row. A plain drag from any row
+      // replaces the selection with the dragged range, like Excel.
+      if (event.metaKey || event.ctrlKey || rowSelectionState[rowId] === true) {
         clearNativeTextSelection();
         clearCellSelectionState();
         const nextSelection = { ...rowSelectionState };
 
-        if (nextSelection[rowId] === true) {
-          delete nextSelection[rowId];
-        } else {
+        const isAdding = nextSelection[rowId] !== true;
+
+        if (isAdding) {
           nextSelection[rowId] = true;
+        } else {
+          delete nextSelection[rowId];
         }
 
         setRowSelection(nextSelection);
-        rowSelectionDragRef.current = false;
         rowSelectionAnchorRef.current = rowIndex;
+        rowRangeAnchorRef.current = { base: nextSelection, rowIndex };
+        rowRangeEndRef.current = rowIndex;
+        const startsDrag = isPrimaryButton;
+        rowSelectionDragRef.current = startsDrag;
+
+        if (!event.metaKey && !event.ctrlKey) {
+          // Plain press on a ticked row: releasing in place unticks it, but
+          // dragging onto another row selects the dragged range instead and
+          // replaces the selection, like Excel.
+          rowSelectionDragModeRef.current = "add";
+          rowSelectionDragBaseRef.current = {};
+          return;
+        }
+
+        // Cmd/Ctrl+drag repeats the click over a range: a click that ticks a
+        // row adds the range, a click that unticks one removes it.
+        rowSelectionDragModeRef.current = isAdding ? "add" : "remove";
+        rowSelectionDragBaseRef.current = startsDrag ? nextSelection : {};
         return;
       }
 
@@ -2211,6 +2418,7 @@ export function DataGrid(props: DataGridProps) {
       rowSelectionState,
       selectSingleRowMode,
       setRowSelection,
+      table,
     ],
   );
 
@@ -2416,14 +2624,15 @@ export function DataGrid(props: DataGridProps) {
           }
         : null),
     } as CSSProperties;
-    type Header = ComponentType<Omit<CellProps, "children" | "ref">>;
-    const Header = header.column.columnDef.header(
+    const isRowSelectorHeader = header.column.id === ROW_SELECTOR_COLUMN_ID;
+    const renderHeader = header.column.columnDef.header(
       header.getContext(),
-    ) as Header;
+    ) as GridCellRender;
 
     return (
-      <Header
+      <GridCellRenderer
         key={header.id}
+        render={renderHeader}
         {...headerPinningStyles}
         className={cn(
           headerPinningStyles.className,
@@ -2442,7 +2651,11 @@ export function DataGrid(props: DataGridProps) {
 
           handleSelectAllRowsMouseDown(event);
         }}
-      />
+      >
+        {isRowSelectorHeader ? (
+          <RowSelectionMarker checked={headerSelectionState} />
+        ) : undefined}
+      </GridCellRenderer>
     );
   }
 
@@ -2457,8 +2670,9 @@ export function DataGrid(props: DataGridProps) {
       return null;
     }
 
-    type Cell = ComponentType<Omit<CellProps, "children" | "ref">>;
-    const Cell = cell.column.columnDef.cell(cell.getContext()) as Cell;
+    const renderCell = cell.column.columnDef.cell(
+      cell.getContext(),
+    ) as GridCellRender;
     const pinningStyles = getColumnPinningStyles(cell.column, "cell");
     const cellAnimation =
       layoutAnimationState?.deltas[`cell:${rowIndex}:${cell.column.id}`];
@@ -2494,8 +2708,9 @@ export function DataGrid(props: DataGridProps) {
       focusedCell.columnId === cell.column.id;
 
     return (
-      <Cell
+      <GridCellRenderer
         key={cell.id}
+        render={renderCell}
         {...pinningStyles}
         className={cn(
           pinningStyles.className,
@@ -2503,7 +2718,8 @@ export function DataGrid(props: DataGridProps) {
             "group-odd:bg-table-cell-odd group-even:bg-table-cell-even",
           isRowSelected &&
             "group-odd:!bg-table-row-selected-odd group-even:!bg-table-row-selected-even",
-          isSelected && "!bg-primary/15 ring-1 ring-inset ring-primary/30",
+          // Like row selection: a tint only, no borders.
+          isSelected && "!bg-primary/15",
           isFocused &&
             "relative z-0 before:pointer-events-none before:absolute before:inset-0 before:border before:border-sky-300 before:content-['']",
         )}
@@ -2554,7 +2770,14 @@ export function DataGrid(props: DataGridProps) {
 
           clearCellSelectionState();
         }}
-      />
+      >
+        {isRowSelectorCell ? (
+          <RowSelectionMarker
+            checked={isRowSelected}
+            spokenLabel={isRowSelected ? "Selected" : "Not selected"}
+          />
+        ) : undefined}
+      </GridCellRenderer>
     );
   }
 
@@ -2697,6 +2920,14 @@ export function DataGrid(props: DataGridProps) {
           containerRef={gridContentRef}
           feedback={copyFeedback}
         />
+        <span
+          aria-live="polite"
+          className="sr-only"
+          data-row-selection-status
+          role="status"
+        >
+          {rowSelectionAnnouncement}
+        </span>
         <div>
           {displayLoader && (
             <DataGridLoadingBar className="absolute -top-px left-0 right-0" />
@@ -3035,4 +3266,53 @@ function getArrowSelectionDelta(key: string): {
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(Math.max(value, min), max);
+}
+
+/**
+ * Non-colour marker for row selection (#1488). It is decorative: the selector
+ * cell owns the pointer interaction, so the checkbox never takes focus or clicks.
+ * Unselected rows show an empty box only while the selector cell is hovered.
+ */
+function RowSelectionMarker(props: {
+  checked: boolean | "indeterminate";
+  /** Text screen readers read for this cell, e.g. "Selected". */
+  spokenLabel?: string;
+}) {
+  const { checked, spokenLabel } = props;
+  const isMarked = checked !== false;
+
+  return (
+    <span className="pointer-events-none flex h-full w-full items-center justify-center">
+      {spokenLabel ? <span className="sr-only">{spokenLabel}</span> : null}
+      <Checkbox
+        aria-hidden="true"
+        checked={checked}
+        className={cn(
+          // Quiet marker: a faint outline as the hover hint, and a bare muted tick
+          // (no fill, no outline) once the row is selected.
+          "border-muted-foreground/40 shadow-none data-[state=checked]:border-transparent data-[state=checked]:bg-transparent data-[state=checked]:text-muted-foreground data-[state=indeterminate]:border-transparent data-[state=indeterminate]:bg-transparent data-[state=indeterminate]:text-muted-foreground",
+          !isMarked && "opacity-0 group-hover:opacity-60",
+        )}
+        tabIndex={-1}
+      />
+    </span>
+  );
+}
+
+type GridCellRender = (props: Omit<CellProps, "ref">) => ReactNode;
+
+/**
+ * Column defs return a fresh render function on every grid render. Mounting
+ * that function as a component would give React a new component type each
+ * time and remount every cell (and its context menu) on each selection or
+ * focus change. This stable wrapper calls it as a plain render function, so
+ * React reconciles the returned `Cell` / `TableHead` in place instead.
+ * Column render functions must therefore not call hooks.
+ */
+function GridCellRenderer(
+  props: Omit<CellProps, "ref"> & { render: GridCellRender },
+) {
+  const { render, ...cellProps } = props;
+
+  return render(cellProps);
 }
