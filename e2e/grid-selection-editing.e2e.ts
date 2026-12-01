@@ -262,6 +262,47 @@ describe("row selection", () => {
     );
   });
 
+  it("Shift+Down after a drag extends from the drag's far end", async () => {
+    await newPage();
+    await openTable();
+
+    await tick(1).hover();
+    await page.mouse.down();
+    await tick(2).hover();
+    await page.mouse.up();
+    await expect(rowSelectionStatus().textContent()).resolves.toBe(
+      "2 rows selected",
+    );
+
+    await page.keyboard.press("Shift+ArrowDown");
+    await expect(rowSelectionStatus().textContent()).resolves.toBe(
+      "3 rows selected",
+    );
+  });
+
+  // Regression guard: this already worked before the review round (the header
+  // cell is its own hover group); it keeps the hint from silently breaking.
+  it("hovering the select-all header cell shows its empty box", async () => {
+    await newPage();
+    await openTable();
+
+    const headerBox = page.locator(
+      'th[aria-label="Row selection"] [aria-hidden="true"][role="checkbox"], th[aria-label="Row selection"] button[aria-hidden="true"]',
+    );
+    const opacity = () =>
+      headerBox
+        .first()
+        .evaluate((element) => Number(getComputedStyle(element).opacity));
+
+    await cell(2, "name").hover();
+    await page.waitForTimeout(300);
+    expect(await opacity()).toBe(0);
+
+    await page.locator('th[aria-label="Row selection"]').hover();
+    await page.waitForTimeout(300);
+    expect(await opacity()).toBeGreaterThan(0);
+  });
+
   it("Shift+Space selects the focused row and Cmd/Ctrl+Shift+Down extends to the last row", async () => {
     await newPage();
     await openTable();
