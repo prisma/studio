@@ -342,11 +342,14 @@ describe("row selection", () => {
     await expect(rowSelectionStatus().textContent()).resolves.toBe(
       "2 rows selected",
     );
+    await expect(selectedRowIndexes()).resolves.toEqual([1, 2]);
 
     await page.keyboard.press("Shift+ArrowDown");
     await expect(rowSelectionStatus().textContent()).resolves.toBe(
       "3 rows selected",
     );
+    // Extended from the far end (row 2), not the start: rows 1-3, not 0-2.
+    await expect(selectedRowIndexes()).resolves.toEqual([1, 2, 3]);
   });
 
   // Regression guard: this already worked before the review round (the header
