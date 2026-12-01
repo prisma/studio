@@ -880,6 +880,41 @@ function stubGridLayout(args?: { cellsOutOfView?: boolean }) {
   return spy;
 }
 
+/**
+ * The grid is mocked in this suite, so stand in for its scroll area and move
+ * keyboard focus into it, like clicking a cell does in the real grid.
+ *
+ * Focus arriving in the grid starts the typing-to-edit grace period, so by
+ * default the clock then moves past it; pass `{ skipGrace: false }` to test the
+ * grace period itself. The stand-in and clock are cleaned up after the test.
+ */
+function focusGridArea(options?: { skipGrace?: boolean }) {
+  let area = document.querySelector<HTMLElement>(
+    '[data-grid-scroll-container="true"]',
+  );
+
+  if (!area) {
+    const standIn = document.createElement("div");
+    standIn.dataset.gridScrollContainer = "true";
+    standIn.tabIndex = 0;
+    document.body.appendChild(standIn);
+    onTestFinished(() => standIn.remove());
+    area = standIn;
+  }
+
+  const focusTarget = area;
+
+  act(() => {
+    focusTarget.focus();
+  });
+
+  if (options?.skipGrace !== false) {
+    const later = Date.now() + 1_000;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => later);
+    onTestFinished(() => clock.mockRestore());
+  }
+}
+
 function renderView() {
   const container = document.createElement("div");
   document.body.appendChild(container);
@@ -1828,6 +1863,7 @@ describe("ActiveTableView filtering", () => {
     await flush();
     dispatchKeyboard("ArrowRight");
     await flush();
+    focusGridArea();
 
     // Shortcuts with Cmd/Ctrl are not typing.
     dispatchKeyboard("b", { metaKey: true });
@@ -1868,6 +1904,7 @@ describe("ActiveTableView filtering", () => {
     await flush();
     dispatchKeyboard("ArrowRight");
     await flush();
+    focusGridArea();
     dispatchKeyboard("b");
     await flush();
 
@@ -1917,6 +1954,7 @@ describe("ActiveTableView filtering", () => {
     await flush();
     dispatchKeyboard("ArrowRight");
     await flush();
+    focusGridArea();
     dispatchKeyboard("b");
     await flush();
 
@@ -1955,16 +1993,8 @@ describe("ActiveTableView filtering", () => {
     dispatchKeyboard("ArrowRight");
     await flush();
 
-    // The grid is mocked here, so stand in for its scroll area.
-    const scrollContainer = document.createElement("div");
-    scrollContainer.dataset.gridScrollContainer = "true";
-    document.body.appendChild(scrollContainer);
-
-    act(() => {
-      scrollContainer.dispatchEvent(
-        new FocusEvent("focusin", { bubbles: true, relatedTarget: null }),
-      );
-    });
+    // Focus arrives in the grid from elsewhere just before typing.
+    focusGridArea({ skipGrace: false });
 
     dispatchKeyboard("b");
     await flush();
@@ -1978,6 +2008,50 @@ describe("ActiveTableView filtering", () => {
     view.cleanup();
     clock.mockRestore();
     layout.mockRestore();
+  });
+
+  it("ignores typing while keyboard focus is on a control outside the grid", async () => {
+    useActiveTableQueryMock.mockReturnValue({
+      data: {
+        filteredRowCount: 1,
+        rows: [
+          {
+            __ps_rowid: "row-1",
+            created_at: "2026-03-11T00:00:00.000Z",
+            email: "alice@example.com",
+            id: "user_1",
+          },
+        ],
+      },
+      isFetching: false,
+      refetch: vi.fn(),
+    });
+    stubGridLayout();
+    let now = 1_000_000;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    onTestFinished(() => clock.mockRestore());
+
+    const view = renderView();
+    await flush();
+
+    dispatchKeyboard("ArrowRight");
+    await flush();
+    dispatchKeyboard("ArrowRight");
+    await flush();
+
+    const toolbarButton = document.createElement("button");
+    toolbarButton.textContent = "Refresh table";
+    document.body.appendChild(toolbarButton);
+    act(() => {
+      toolbarButton.focus();
+    });
+    now += 1_000;
+
+    dispatchKeyboard("x");
+    await flush();
+    expect(document.body.textContent).not.toContain("Cancel changes");
+
+    view.cleanup();
   });
 
   it("starts cell selection from the focused cell with Shift+Arrow", async () => {

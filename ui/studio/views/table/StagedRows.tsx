@@ -37,6 +37,8 @@ import { isBackRelationColumnMeta } from "./back-relation-columns";
 
 type Props = {
   activeEditorCellKey: string | null;
+  /** The character typed to start editing, for the cell with that editor key. */
+  editorDraft?: { cellKey: string; text: string } | null;
   focusedCell: GridFocusedCell | null;
   onEditorNavigate: (args: {
     columnId: string;
@@ -56,6 +58,7 @@ const STAGED_ROW_DRAFT_ID_KEY = "__ps_draft_id";
 export function StagedRows(props: Props) {
   const {
     activeEditorCellKey,
+    editorDraft,
     focusedCell,
     onFocusedCellChange,
     onEditorNavigate,
@@ -275,6 +278,10 @@ export function StagedRows(props: Props) {
                   },
                   readonly,
                   showSaveAction: false,
+                  initialDraft:
+                    editorDraft?.cellKey === editorCellKey
+                      ? editorDraft.text
+                      : undefined,
                 })}
                 isEditorOpen={activeEditorCellKey === editorCellKey}
                 linkComponent={Link({

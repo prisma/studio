@@ -145,6 +145,57 @@ describe("WriteableCell", () => {
     expect(renderCell(true)).toHaveBeenCalledTimes(1);
   });
 
+  it("does not open the editor on a Shift, Cmd/Ctrl or Alt double-click", () => {
+    const onRequestOpen = vi.fn();
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    act(() => {
+      root.render(
+        <table>
+          <tbody>
+            <tr>
+              <WriteableCell
+                cellComponent={<span>Acme Labs</span>}
+                inputComponent={<div>editor</div>}
+                isEditorOpen={false}
+                linkComponent={null}
+                onRequestOpen={onRequestOpen}
+              />
+            </tr>
+          </tbody>
+        </table>,
+      );
+    });
+
+    const cell = container.querySelector("td")!;
+    const doubleClick = (init: MouseEventInit) =>
+      act(() => {
+        cell.dispatchEvent(
+          new MouseEvent("dblclick", {
+            bubbles: true,
+            button: 0,
+            cancelable: true,
+            ...init,
+          }),
+        );
+      });
+
+    doubleClick({ shiftKey: true });
+    doubleClick({ metaKey: true });
+    doubleClick({ ctrlKey: true });
+    doubleClick({ altKey: true });
+    expect(onRequestOpen).not.toHaveBeenCalled();
+
+    doubleClick({});
+    expect(onRequestOpen).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
   it("does not request opening while interaction suppression is active", () => {
     const onRequestOpen = vi.fn();
     document.body.dataset.studioSuppressCellOpenUntil = String(

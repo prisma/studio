@@ -71,6 +71,7 @@ function createEditableColumns(): GridColumnDef[] {
 
 function renderGrid(args?: {
   columnDefs?: GridColumnDef[];
+  focusRowIndexOffset?: number;
   focusScrollContainerKey?: number;
   focusedCell?: {
     columnId: string;
@@ -126,6 +127,7 @@ function renderGrid(args?: {
               Record<string, unknown>
             >[]
           }
+          focusRowIndexOffset={args?.focusRowIndexOffset}
           focusScrollContainerKey={args?.focusScrollContainerKey}
           focusedCell={manageFocusedCell ? focusedCell : args?.focusedCell}
           isFetching={false}
@@ -619,6 +621,58 @@ describe("DataGrid interactions", () => {
 
     dispatchKeyboard("ArrowUp", { metaKey: true, shiftKey: true });
     expect(selectedRows()).toEqual([0, 1]);
+
+    cleanup();
+  });
+
+  it("keeps the new cell range when Cmd/Ctrl+A replaces a row selection", () => {
+    createSelection({ isCollapsed: true });
+
+    const { cleanup, getCell, container, getSelectedRowCount } = renderGrid({
+      columnDefs: createReadOnlyColumns({ includeRowSelector: true }),
+      manageFocusedCell: true,
+    });
+    const dataCells = () =>
+      container.querySelectorAll(
+        'tbody td[data-grid-column-id]:not([data-grid-column-id="__ps_select"])',
+      );
+
+    dispatchMouse(getCell(1, "__ps_select"), "mousedown", { button: 0 });
+    dispatchMouse(window, "mouseup");
+    expect(getSelectedRowCount()).toBe(1);
+
+    dispatchKeyboard("a", { metaKey: true });
+
+    expect(getSelectedRowCount()).toBe(0);
+    expect(container.querySelectorAll('td[data-selected="true"]')).toHaveLength(
+      dataCells().length,
+    );
+
+    cleanup();
+  });
+
+  it("does not build cell ranges from a focused staged (insert) row", () => {
+    createSelection({ isCollapsed: true });
+
+    // Two staged rows sit above the grid rows, so visual row 0 is staged.
+    const { cleanup, getCell, container } = renderGrid({
+      focusRowIndexOffset: 2,
+      focusedCell: { columnId: "id", rowIndex: 0 },
+    });
+    const selectedCells = () =>
+      container.querySelectorAll('td[data-selected="true"]');
+
+    dispatchKeyboard("ArrowRight", { metaKey: true, shiftKey: true });
+    expect(selectedCells()).toHaveLength(0);
+
+    // Shift-click from a staged focus acts like a plain click, not a range
+    // anchored at a negative row.
+    dispatchMouse(getCell(1, "name"), "mousedown", {
+      button: 0,
+      shiftKey: true,
+    });
+    dispatchMouse(window, "mouseup");
+    expect(selectedCells()).toHaveLength(0);
 
     cleanup();
   });

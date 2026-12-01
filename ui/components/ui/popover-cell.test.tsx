@@ -105,9 +105,7 @@ describe("PopoverCell", () => {
     });
   });
 
-  it("does not commit the edit when Escape cancels it", async () => {
-    const onSave = vi.fn(() => true);
-
+  async function renderOpenEditor(onSave: () => boolean) {
     function Editor() {
       const [value, setValue] = useState("changed");
       const { handleKeyDown } = usePopoverActions({ onSave });
@@ -124,9 +122,13 @@ describe("PopoverCell", () => {
 
     const container = document.createElement("div");
     document.body.appendChild(container);
+    const outside = document.createElement("button");
+    document.body.appendChild(outside);
     const root = createRoot(container);
 
     act(() => {
+      // Kept open even after cancel, so a later outside interaction can still
+      // reach the registered commit action.
       root.render(
         <PopoverCell open onOpenChange={() => {}}>
           <PopoverCellTrigger>open</PopoverCellTrigger>
@@ -148,8 +150,36 @@ describe("PopoverCell", () => {
       input.focus();
     });
 
+    return {
+      input,
+      interactOutside: async () => {
+        act(() => {
+          outside.dispatchEvent(
+            new PointerEvent("pointerdown", { bubbles: true, button: 0 }),
+          );
+        });
+        await flushMicrotasks();
+      },
+      unmount: () => act(() => root.unmount()),
+    };
+  }
+
+  it("commits a changed edit when interacting outside the editor", async () => {
+    const onSave = vi.fn(() => true);
+    const editor = await renderOpenEditor(onSave);
+
+    await editor.interactOutside();
+
+    expect(onSave).toHaveBeenCalledTimes(1);
+    editor.unmount();
+  });
+
+  it("does not commit after Escape cancels, even if an outside interaction follows", async () => {
+    const onSave = vi.fn(() => true);
+    const editor = await renderOpenEditor(onSave);
+
     act(() => {
-      input.dispatchEvent(
+      editor.input.dispatchEvent(
         new KeyboardEvent("keydown", {
           bubbles: true,
           cancelable: true,
@@ -157,12 +187,9 @@ describe("PopoverCell", () => {
         }),
       );
     });
-    await flushMicrotasks();
+    await editor.interactOutside();
 
     expect(onSave).not.toHaveBeenCalled();
-
-    act(() => {
-      root.unmount();
-    });
+    editor.unmount();
   });
 });
