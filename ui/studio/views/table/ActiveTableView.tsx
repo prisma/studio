@@ -537,11 +537,17 @@ export function ActiveTableView(_props: ViewProps) {
         ? "ps-discard-wiggle-b"
         : "ps-discard-wiggle-a";
 
+  const cancelPendingPaste = pasteConfirmation.cancel;
+
   useEffect(() => {
     setActiveEditorCellKey(null);
+    // A paste waiting for confirmation belongs to the rows it was made on;
+    // never apply it to another table or page.
+    cancelPendingPaste();
   }, [
     activeTable?.name,
     activeTable?.schema,
+    cancelPendingPaste,
     paginationState.pageIndex,
     paginationState.pageSize,
   ]);
