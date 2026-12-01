@@ -294,6 +294,26 @@ describe("cell editing", () => {
     expect(await stagedCellCount()).toBe(0);
   });
 
+  it("confirming the large-paste dialog with Enter doesn't also open a cell editor", async () => {
+    await newPage();
+    await openTable();
+
+    await focusCell(2, "name");
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.evaluate(() => navigator.clipboard.writeText("PASTED"));
+    await page.keyboard.press("ControlOrMeta+v");
+    await page.getByRole("alertdialog").waitFor();
+
+    // Enter confirms the dialog's primary action ("yes, paste"). The edits are
+    // only staged in this throwaway browser context, never saved.
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(500);
+
+    expect(await page.getByRole("alertdialog").count()).toBe(0);
+    expect(await stagedCellCount()).toBeGreaterThan(0);
+    expect(await editorInput().count()).toBe(0);
+  });
+
   it("asks before a large paste, and cancelling stages nothing", async () => {
     await newPage();
     await openTable();
