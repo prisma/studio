@@ -133,6 +133,13 @@ Because `useUiState` is backed by a TanStack DB local collection (`uiLocalStateC
 - As soon as interaction commits to row selection, machine mode MUST become `row`.
 - At any commit point, there MUST be only one active mode in UI and state.
 
+## Cell Range Keyboard And Pointer Shortcuts
+
+- Shift-click on a cell selects the block from the active cell to the clicked cell: the start of the current cell range, or else the focused cell. Focus stays on the starting cell, like a spreadsheet.
+- Cmd/Ctrl+A selects every cell on the loaded page once the grid is in use (a cell has focus or something is selected); otherwise the browser keeps the shortcut. It selects cells, not rows, so it can be copied but never enables row actions such as delete.
+- Cmd/Ctrl+Shift+Arrow extends the cell range to the edge of the loaded rows or columns in that direction and moves focus there so it stays in view.
+- Pasting into a selection that would change more than `LARGE_PASTE_CELL_COUNT` (20) writable cells asks for confirmation first (`usePasteConfirmation` in the table view), because a single copied value fills the whole selection.
+
 ## Row Selector Column
 
 - The grid owns the row-selector (`__ps_select`) cell's content: `DataGrid` renders a decorative `Checkbox` marker into it, so every view gets the same marker without defining it in its column defs.

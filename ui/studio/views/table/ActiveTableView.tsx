@@ -143,6 +143,7 @@ import {
 import { StagedRows } from "./StagedRows";
 import { applyAiTableFilterRequest } from "./table-ai-filter";
 import { useActiveTableRowSearch } from "./use-active-table-row-search";
+import { usePasteConfirmation } from "./use-paste-confirmation";
 
 const FOCUSED_CELL_REPEAT_DELAY_MS = 50;
 
@@ -398,6 +399,11 @@ export function ActiveTableView(_props: ViewProps) {
   const [activeEditorCellKey, setActiveEditorCellKey] = useState<string | null>(
     null,
   );
+  // The character typed to start editing a focused cell, for that cell only.
+  const [editorDraft, setEditorDraft] = useState<{
+    cellKey: string;
+    text: string;
+  } | null>(null);
   const [aiFocusRequestKey, setAiFocusRequestKey] = useState(0);
   const [gridFocusRequestId, setGridFocusRequestId] = useState(0);
   const [isSelectionExportOpen, setSelectionExportOpen] = useState(false);
@@ -406,6 +412,8 @@ export function ActiveTableView(_props: ViewProps) {
   const [discardWiggleCount, setDiscardWiggleCount] = useState(0);
   const [isSaveDialogOpen, setSaveDialogOpen] = useState(false);
   const [isDiscardDialogOpen, setDiscardDialogOpen] = useState(false);
+  // Large pastes (e.g. after Cmd/Ctrl+A) ask before staging anything.
+  const pasteConfirmation = usePasteConfirmation(applyPasteSelection);
   const [isDeleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const selectedRowCount =
     Object.values(rowSelectionState).filter(Boolean).length;
@@ -1122,7 +1130,7 @@ export function ActiveTableView(_props: ViewProps) {
   );
 
   const openFocusedCellEditor = useCallback(
-    (focusedCell: GridFocusedCell | null) => {
+    (focusedCell: GridFocusedCell | null, initialDraft?: string) => {
       if (!focusedCell || !editableColumnIds.includes(focusedCell.columnId)) {
         return;
       }
@@ -1133,19 +1141,47 @@ export function ActiveTableView(_props: ViewProps) {
         return;
       }
 
-      setActiveEditorCellKey(
-        createEditorCellKey({
-          columnId: focusedCell.columnId,
-          rowKey: targetRow.rowKey,
-          rowKind: targetRow.rowKind,
-        }),
+      const cellKey = createEditorCellKey({
+        columnId: focusedCell.columnId,
+        rowKey: targetRow.rowKey,
+        rowKind: targetRow.rowKind,
+      });
+
+      setEditorDraft(
+        initialDraft === undefined ? null : { cellKey, text: initialDraft },
       );
+      setActiveEditorCellKey(cellKey);
     },
     [editableColumnIds, editorRows],
   );
 
   const previousActiveEditorCellKeyRef = useRef<string | null>(null);
   const lastFocusedCellNavigationAtRef = useRef(0);
+  // When focus last arrived in the grid from somewhere else (another control,
+  // another tab). Typing right after that is probably meant for elsewhere.
+  const gridFocusGainedAtRef = useRef(0);
+
+  useEffect(() => {
+    const isInGrid = (target: EventTarget | null) =>
+      target instanceof Element &&
+      target.closest('[data-grid-scroll-container="true"]') != null;
+    const handleFocusIn = (event: FocusEvent) => {
+      if (isInGrid(event.target) && !isInGrid(event.relatedTarget)) {
+        gridFocusGainedAtRef.current = Date.now();
+      }
+    };
+    const handleWindowFocus = () => {
+      gridFocusGainedAtRef.current = Date.now();
+    };
+
+    document.addEventListener("focusin", handleFocusIn);
+    window.addEventListener("focus", handleWindowFocus);
+
+    return () => {
+      document.removeEventListener("focusin", handleFocusIn);
+      window.removeEventListener("focus", handleWindowFocus);
+    };
+  }, []);
   const lastAppliedNavigationGridFocusRequestRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -1168,6 +1204,10 @@ export function ActiveTableView(_props: ViewProps) {
   ]);
 
   useLayoutEffect(() => {
+    if (!activeEditorCellKey) {
+      setEditorDraft(null);
+    }
+
     if (previousActiveEditorCellKeyRef.current && !activeEditorCellKey) {
       document
         .querySelector<HTMLElement>('[data-grid-scroll-container="true"]')
@@ -1206,9 +1246,27 @@ export function ActiveTableView(_props: ViewProps) {
         return;
       }
 
-      if (event.key === "Enter") {
+      if (event.key === "Enter" || event.key === "F2") {
         event.preventDefault();
         openFocusedCellEditor(resolvedFocusedCell);
+        return;
+      }
+
+      // Like a spreadsheet: typing on a focused cell starts editing it with
+      // what was typed. Space stays free for row selection shortcuts. To keep
+      // stray keystrokes out of cells, only when the focused cell is on screen
+      // and not just after focus arrived in the grid from elsewhere.
+      if (event.key.length === 1 && event.key !== " " && !event.isComposing) {
+        if (
+          Date.now() - gridFocusGainedAtRef.current <
+            TYPE_TO_EDIT_FOCUS_GRACE_MS ||
+          !isFocusedCellInView(resolvedFocusedCell)
+        ) {
+          return;
+        }
+
+        event.preventDefault();
+        openFocusedCellEditor(resolvedFocusedCell, event.key);
         return;
       }
 
@@ -1318,6 +1376,10 @@ export function ActiveTableView(_props: ViewProps) {
   }
 
   function handlePasteSelection(changes: GridPasteChange[]) {
+    pasteConfirmation.request(changes);
+  }
+
+  function applyPasteSelection(changes: GridPasteChange[]) {
     if (!activeTable || changes.length === 0) {
       return;
     }
@@ -1480,6 +1542,10 @@ export function ActiveTableView(_props: ViewProps) {
                         },
                         readonly,
                         showSaveAction: false,
+                        initialDraft:
+                          editorDraft?.cellKey === editorCellKey
+                            ? editorDraft.text
+                            : undefined,
                       })
                     : null
                 }
@@ -1931,7 +1997,52 @@ export function ActiveTableView(_props: ViewProps) {
         secondaryLabel="no, keep editing"
         title="Confirm staged edit discard"
       />
+      <BinaryAlertDialog
+        onOpenChange={(open) => {
+          if (!open) {
+            pasteConfirmation.cancel();
+          }
+        }}
+        onPrimaryAction={pasteConfirmation.confirm}
+        open={pasteConfirmation.isOpen}
+        primaryLabel="yes, paste"
+        prompt={pasteConfirmation.prompt}
+        secondaryLabel="no, cancel"
+        title="Confirm large paste"
+      />
     </>
+  );
+}
+
+/** Typing within this long after focus enters the grid does not edit a cell. */
+const TYPE_TO_EDIT_FOCUS_GRACE_MS = 300;
+
+function isFocusedCellInView(focusedCell: GridFocusedCell): boolean {
+  const cell = document.querySelector<HTMLElement>(
+    `td[data-grid-visual-row-index="${focusedCell.rowIndex}"][data-grid-column-id="${CSS.escape(focusedCell.columnId)}"]`,
+  );
+  const scrollContainer = cell?.closest<HTMLElement>(
+    '[data-grid-scroll-container="true"]',
+  );
+
+  if (!cell) {
+    return false;
+  }
+
+  const cellRect = cell.getBoundingClientRect();
+  // The grid's own scroll area, or the window when there is none.
+  const viewRect = scrollContainer?.getBoundingClientRect() ?? {
+    bottom: window.innerHeight,
+    left: 0,
+    right: window.innerWidth,
+    top: 0,
+  };
+
+  return (
+    cellRect.bottom > viewRect.top &&
+    cellRect.top < viewRect.bottom &&
+    cellRect.right > viewRect.left &&
+    cellRect.left < viewRect.right
   );
 }
 

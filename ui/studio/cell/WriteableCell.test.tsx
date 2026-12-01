@@ -21,8 +21,9 @@ afterEach(() => {
 });
 
 describe("WriteableCell", () => {
-  it("requests opening the editor on primary click when closed", () => {
+  it("selects on a single click and opens the editor only on double-click, like a spreadsheet", () => {
     const onRequestOpen = vi.fn();
+    const onClick = vi.fn();
     const container = document.createElement("div");
     document.body.appendChild(container);
     const root = createRoot(container);
@@ -34,6 +35,7 @@ describe("WriteableCell", () => {
             <tr>
               <WriteableCell
                 cellComponent={<span>Acme Labs</span>}
+                containerProps={{ onClick }}
                 inputComponent={<div data-testid="editor-input">editor</div>}
                 isEditorOpen={false}
                 linkComponent={null}
@@ -61,12 +63,86 @@ describe("WriteableCell", () => {
       );
     });
 
+    // A click still reaches the grid (focus and selection) but does not edit.
+    expect(onClick).toHaveBeenCalledTimes(1);
+    expect(onRequestOpen).not.toHaveBeenCalled();
+
+    act(() => {
+      cell.dispatchEvent(
+        new MouseEvent("dblclick", {
+          bubbles: true,
+          cancelable: true,
+          button: 0,
+        }),
+      );
+    });
+
     expect(onRequestOpen).toHaveBeenCalledTimes(1);
     expect(document.querySelector('[data-testid="editor-input"]')).toBeNull();
 
     act(() => {
       root.unmount();
     });
+  });
+
+  it("opens the editor when clicking a cell that was already focused", () => {
+    function renderCell(isFocused: boolean) {
+      const onRequestOpen = vi.fn();
+      const container = document.createElement("div");
+      document.body.appendChild(container);
+      const root = createRoot(container);
+
+      act(() => {
+        root.render(
+          <table>
+            <tbody>
+              <tr>
+                <WriteableCell
+                  cellComponent={<span>Acme Labs</span>}
+                  containerProps={{ "data-focused": isFocused || undefined }}
+                  inputComponent={<div>editor</div>}
+                  isEditorOpen={false}
+                  linkComponent={null}
+                  onRequestOpen={onRequestOpen}
+                />
+              </tr>
+            </tbody>
+          </table>,
+        );
+      });
+
+      const cell = container.querySelector("td");
+
+      if (!(cell instanceof HTMLTableCellElement)) {
+        throw new Error("Could not find writable cell");
+      }
+
+      act(() => {
+        cell.dispatchEvent(
+          new MouseEvent("mousedown", {
+            bubbles: true,
+            cancelable: true,
+            button: 0,
+          }),
+        );
+        cell.dispatchEvent(
+          new MouseEvent("click", {
+            bubbles: true,
+            cancelable: true,
+            button: 0,
+          }),
+        );
+      });
+
+      act(() => {
+        root.unmount();
+      });
+
+      return onRequestOpen;
+    }
+
+    expect(renderCell(false)).not.toHaveBeenCalled();
+    expect(renderCell(true)).toHaveBeenCalledTimes(1);
   });
 
   it("does not request opening while interaction suppression is active", () => {
@@ -105,7 +181,7 @@ describe("WriteableCell", () => {
 
     act(() => {
       cell.dispatchEvent(
-        new MouseEvent("click", {
+        new MouseEvent("dblclick", {
           bubbles: true,
           cancelable: true,
           button: 0,

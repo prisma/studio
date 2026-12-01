@@ -1,11 +1,12 @@
-import { act } from "react";
+import { act, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   PopoverCell,
   PopoverCellContent,
   PopoverCellTrigger,
+  usePopoverActions,
 } from "./popover-cell";
 
 (
@@ -98,6 +99,67 @@ describe("PopoverCell", () => {
     ).toBeNull();
 
     delete document.body.dataset.studioSuppressCellOpenUntil;
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  it("does not commit the edit when Escape cancels it", async () => {
+    const onSave = vi.fn(() => true);
+
+    function Editor() {
+      const [value, setValue] = useState("changed");
+      const { handleKeyDown } = usePopoverActions({ onSave });
+
+      return (
+        <input
+          data-testid="editor"
+          onChange={(event) => setValue(event.target.value)}
+          onKeyDown={handleKeyDown}
+          value={value}
+        />
+      );
+    }
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    act(() => {
+      root.render(
+        <PopoverCell open onOpenChange={() => {}}>
+          <PopoverCellTrigger>open</PopoverCellTrigger>
+          <PopoverCellContent>
+            <Editor />
+          </PopoverCellContent>
+        </PopoverCell>,
+      );
+    });
+    await flushMicrotasks();
+
+    const input = document.querySelector('[data-testid="editor"]');
+
+    if (!(input instanceof HTMLInputElement)) {
+      throw new Error("Could not find the editor input");
+    }
+
+    act(() => {
+      input.focus();
+    });
+
+    act(() => {
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          bubbles: true,
+          cancelable: true,
+          key: "Escape",
+        }),
+      );
+    });
+    await flushMicrotasks();
+
+    expect(onSave).not.toHaveBeenCalled();
 
     act(() => {
       root.unmount();

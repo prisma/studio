@@ -1,6 +1,14 @@
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 import type {
   AdapterSqlLintDetails,
@@ -838,6 +846,40 @@ function dispatchKeyboard(key: string, init?: KeyboardEventInit) {
   });
 }
 
+/**
+ * jsdom has no layout. Gives the grid a viewport and puts every cell inside
+ * it, or puts cells below it when `cellsOutOfView` is true, so typing-to-edit
+ * can tell whether the focused cell is visible.
+ */
+function stubGridLayout(args?: { cellsOutOfView?: boolean }) {
+  const toRect = (top: number, height: number) =>
+    ({
+      bottom: top + height,
+      height,
+      left: 0,
+      right: 600,
+      top,
+      width: 600,
+      x: 0,
+      y: top,
+      toJSON: () => ({}),
+    }) as DOMRect;
+
+  const spy = vi
+    .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+    .mockImplementation(function (this: HTMLElement) {
+      if (this.matches('[data-grid-scroll-container="true"]')) {
+        return toRect(0, 400);
+      }
+
+      return args?.cellsOutOfView ? toRect(900, 30) : toRect(40, 30);
+    });
+
+  onTestFinished(() => spy.mockRestore());
+
+  return spy;
+}
+
 function renderView() {
   const container = document.createElement("div");
   document.body.appendChild(container);
@@ -890,7 +932,9 @@ function renderView() {
 
 function getFocusedCellState() {
   return localUiStateStore.get("datagrid:public.users:focused-cell") as
-    { columnId: string; rowIndex: number } | null | undefined;
+    | { columnId: string; rowIndex: number }
+    | null
+    | undefined;
 }
 
 beforeEach(() => {
@@ -1431,7 +1475,8 @@ describe("ActiveTableView filtering", () => {
       );
 
       const filter = JSON.parse(createUrlArgs?.filterParam ?? "{}") as
-        FilterGroup | Record<string, unknown>;
+        | FilterGroup
+        | Record<string, unknown>;
 
       expect(filter).toMatchObject({
         after: "and",
@@ -1724,6 +1769,215 @@ describe("ActiveTableView filtering", () => {
     expect(getOpenEditorInput().value).toBe("alice@example.com");
 
     view.cleanup();
+  });
+
+  it("opens the focused cell with F2, like a spreadsheet", async () => {
+    useActiveTableQueryMock.mockReturnValue({
+      data: {
+        filteredRowCount: 1,
+        rows: [
+          {
+            __ps_rowid: "row-1",
+            created_at: "2026-03-11T00:00:00.000Z",
+            email: "alice@example.com",
+            id: "user_1",
+          },
+        ],
+      },
+      isFetching: false,
+      refetch: vi.fn(),
+    });
+
+    const view = renderView();
+    await flush();
+
+    dispatchKeyboard("ArrowRight");
+    await flush();
+    dispatchKeyboard("ArrowRight");
+    await flush();
+    dispatchKeyboard("F2");
+    await flush();
+
+    expect(getOpenEditorInput().value).toBe("alice@example.com");
+
+    view.cleanup();
+  });
+
+  it("starts editing the focused cell with the typed character, like a spreadsheet", async () => {
+    useActiveTableQueryMock.mockReturnValue({
+      data: {
+        filteredRowCount: 1,
+        rows: [
+          {
+            __ps_rowid: "row-1",
+            created_at: "2026-03-11T00:00:00.000Z",
+            email: "alice@example.com",
+            id: "user_1",
+          },
+        ],
+      },
+      isFetching: false,
+      refetch: vi.fn(),
+    });
+
+    const layout = stubGridLayout();
+    const view = renderView();
+    await flush();
+
+    dispatchKeyboard("ArrowRight");
+    await flush();
+    dispatchKeyboard("ArrowRight");
+    await flush();
+
+    // Shortcuts with Cmd/Ctrl are not typing.
+    dispatchKeyboard("b", { metaKey: true });
+    await flush();
+    expect(document.body.textContent).not.toContain("Cancel changes");
+
+    dispatchKeyboard("b");
+    await flush();
+
+    expect(getOpenEditorInput().value).toBe("b");
+
+    view.cleanup();
+    layout.mockRestore();
+  });
+
+  it("cancels a typed edit with Escape without staging it", async () => {
+    useActiveTableQueryMock.mockReturnValue({
+      data: {
+        filteredRowCount: 1,
+        rows: [
+          {
+            __ps_rowid: "row-1",
+            created_at: "2026-03-11T00:00:00.000Z",
+            email: "alice@example.com",
+            id: "user_1",
+          },
+        ],
+      },
+      isFetching: false,
+      refetch: vi.fn(),
+    });
+
+    const layout = stubGridLayout();
+    const view = renderView();
+    await flush();
+
+    dispatchKeyboard("ArrowRight");
+    await flush();
+    dispatchKeyboard("ArrowRight");
+    await flush();
+    dispatchKeyboard("b");
+    await flush();
+
+    const input = getOpenEditorInput();
+    expect(input.value).toBe("b");
+
+    act(() => {
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          bubbles: true,
+          cancelable: true,
+          key: "Escape",
+        }),
+      );
+    });
+    await flush();
+
+    expect(document.body.textContent).not.toContain("Cancel changes");
+    expect(findButtonByText("Save 1 row")).toBeUndefined();
+
+    view.cleanup();
+    layout.mockRestore();
+  });
+
+  it("ignores typing when the focused cell is scrolled out of view", async () => {
+    useActiveTableQueryMock.mockReturnValue({
+      data: {
+        filteredRowCount: 1,
+        rows: [
+          {
+            __ps_rowid: "row-1",
+            created_at: "2026-03-11T00:00:00.000Z",
+            email: "alice@example.com",
+            id: "user_1",
+          },
+        ],
+      },
+      isFetching: false,
+      refetch: vi.fn(),
+    });
+    const layout = stubGridLayout({ cellsOutOfView: true });
+
+    const view = renderView();
+    await flush();
+
+    dispatchKeyboard("ArrowRight");
+    await flush();
+    dispatchKeyboard("ArrowRight");
+    await flush();
+    dispatchKeyboard("b");
+    await flush();
+
+    expect(document.body.textContent).not.toContain("Cancel changes");
+
+    view.cleanup();
+    layout.mockRestore();
+  });
+
+  it("ignores typing just after focus moves into the grid from elsewhere", async () => {
+    useActiveTableQueryMock.mockReturnValue({
+      data: {
+        filteredRowCount: 1,
+        rows: [
+          {
+            __ps_rowid: "row-1",
+            created_at: "2026-03-11T00:00:00.000Z",
+            email: "alice@example.com",
+            id: "user_1",
+          },
+        ],
+      },
+      isFetching: false,
+      refetch: vi.fn(),
+    });
+    const layout = stubGridLayout();
+    let now = 1_000_000;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    onTestFinished(() => clock.mockRestore());
+
+    const view = renderView();
+    await flush();
+
+    dispatchKeyboard("ArrowRight");
+    await flush();
+    dispatchKeyboard("ArrowRight");
+    await flush();
+
+    // The grid is mocked here, so stand in for its scroll area.
+    const scrollContainer = document.createElement("div");
+    scrollContainer.dataset.gridScrollContainer = "true";
+    document.body.appendChild(scrollContainer);
+
+    act(() => {
+      scrollContainer.dispatchEvent(
+        new FocusEvent("focusin", { bubbles: true, relatedTarget: null }),
+      );
+    });
+
+    dispatchKeyboard("b");
+    await flush();
+    expect(document.body.textContent).not.toContain("Cancel changes");
+
+    now += 1_000;
+    dispatchKeyboard("c");
+    await flush();
+    expect(getOpenEditorInput().value).toBe("c");
+
+    view.cleanup();
+    clock.mockRestore();
+    layout.mockRestore();
   });
 
   it("starts cell selection from the focused cell with Shift+Arrow", async () => {
@@ -2132,7 +2386,7 @@ describe("ActiveTableView filtering", () => {
     try {
       act(() => {
         view.getGridCell("email", 0).dispatchEvent(
-          new MouseEvent("click", {
+          new MouseEvent("dblclick", {
             bubbles: true,
             cancelable: true,
             button: 0,
@@ -3050,7 +3304,8 @@ describe("ActiveTableView filtering", () => {
       expect(
         (
           updateManyMutateMock.mock.calls[0]?.[1] as
-            { onSuccess?: unknown } | undefined
+            | { onSuccess?: unknown }
+            | undefined
         )?.onSuccess,
       ).toBeTypeOf("function");
       expect(queryConfirmationDialog()).toBeNull();
