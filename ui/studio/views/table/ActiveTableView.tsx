@@ -1178,7 +1178,11 @@ export function ActiveTableView(_props: ViewProps) {
     const handleFocusIn = (event: FocusEvent) => {
       if (isInGrid(event.target) && !isInGrid(event.relatedTarget)) {
         if (skipNextGridFocusGraceRef.current) {
+          // Studio moved focus here on purpose (Insert row): allow typing now,
+          // even if another focus arrival (e.g. the window) just started the
+          // grace period.
           skipNextGridFocusGraceRef.current = false;
+          gridFocusGainedAtRef.current = 0;
           return;
         }
 
