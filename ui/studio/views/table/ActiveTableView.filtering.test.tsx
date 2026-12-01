@@ -483,10 +483,15 @@ vi.mock("../../grid/DataGrid", async () => {
       onSortingChange?: (
         next: Array<{ column: string; direction: string }>,
       ) => void;
+      onPasteSelection?: (
+        changes: Array<{ columnId: string; rowIndex: number; value: string }>,
+      ) => unknown;
       paginationState?: { pageIndex: number; pageSize: number };
       rows?: Record<string, unknown>[];
       totalRowCount?: number | bigint | string;
     }) => {
+      // Lets tests drive the grid's callbacks the way the real grid would.
+      (globalThis as { __studioGridProps?: unknown }).__studioGridProps = props;
       const table = useReactTable({
         columns: props.columnDefs as never,
         data: props.rows ?? [],
@@ -2052,6 +2057,64 @@ describe("ActiveTableView filtering", () => {
     expect(document.body.textContent).not.toContain("Cancel changes");
 
     view.cleanup();
+  });
+
+  it("drops a pending large paste when the page changes before it is confirmed", async () => {
+    useActiveTableQueryMock.mockReturnValue({
+      data: {
+        filteredRowCount: 50,
+        rows: Array.from({ length: 25 }, (_, index) => ({
+          __ps_rowid: `row-${index}`,
+          created_at: "2026-03-11T00:00:00.000Z",
+          email: `user${index}@example.com`,
+          id: `user_${index}`,
+        })),
+      },
+      isFetching: false,
+      refetch: vi.fn(),
+    });
+
+    const view = renderView();
+
+    try {
+      await flush();
+
+      const paste = (
+        globalThis as {
+          __studioGridProps?: {
+            onPasteSelection?: (
+              changes: Array<{
+                columnId: string;
+                rowIndex: number;
+                value: string;
+              }>,
+            ) => unknown;
+          };
+        }
+      ).__studioGridProps?.onPasteSelection;
+
+      act(() => {
+        void paste?.(
+          Array.from({ length: 21 }, (_, rowIndex) => ({
+            columnId: "email",
+            rowIndex,
+            value: "pasted@example.com",
+          })),
+        );
+      });
+      await flush();
+      expect(document.body.textContent).toContain("Paste into 21 cells?");
+
+      // The page changes (pagination is mocked here, so set it directly).
+      paginationStateValue = { pageIndex: 1, pageSize: 25 };
+      view.rerender();
+      await flush();
+
+      expect(document.body.textContent).not.toContain("Paste into 21 cells?");
+      expect(findButtonByText("yes, paste")).toBeUndefined();
+    } finally {
+      view.cleanup();
+    }
   });
 
   it("starts cell selection from the focused cell with Shift+Arrow", async () => {

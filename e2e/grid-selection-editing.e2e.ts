@@ -91,6 +91,15 @@ const editorInput = (): Locator =>
 const stagedCellCount = () => page.locator("td.ps-staged-cell").count();
 const rowSelectionStatus = (): Locator =>
   page.locator("[data-row-selection-status]");
+const selectedCellCoordinates = () =>
+  page.locator('td[data-selected="true"]').evaluateAll((cells) =>
+    cells
+      .map((cell) => {
+        const { gridColumnId, gridRowIndex } = (cell as HTMLElement).dataset;
+        return `${gridRowIndex}:${gridColumnId}`;
+      })
+      .sort(),
+  );
 const selectedRowIndexes = () =>
   page
     .locator('td[data-grid-column-id="__ps_select"]')
@@ -227,6 +236,21 @@ describe("cell editing", () => {
     await page.keyboard.press("Escape");
   });
 
+  it("typing right after Insert row works even if the window just regained focus", async () => {
+    await newPage();
+    await openTable();
+
+    // The window regains focus (e.g. switching back from another app), then
+    // Insert row is clicked within the typing grace period.
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await page.getByRole("button", { name: /Insert row/ }).click();
+    await page.keyboard.type("bc");
+    await editorInput().waitFor({ timeout: 2_000 });
+
+    await expect(editorInput().inputValue()).resolves.toBe("bc");
+    await page.keyboard.press("Escape");
+  });
+
   it("ignores typing when the focused cell is scrolled out of view", async () => {
     // Narrow enough that scrolling sideways takes the name column off screen.
     await newPage({ height: 600, width: 800 });
@@ -248,6 +272,46 @@ describe("cell editing", () => {
 
     expect(await editorInput().count()).toBe(0);
     expect(await stagedCellCount()).toBe(0);
+  });
+
+  it("drops a pending large paste when the table changes before it is confirmed", async () => {
+    await newPage();
+    await openTable();
+
+    await focusCell(2, "name");
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.evaluate(() => navigator.clipboard.writeText("PASTED"));
+    await page.keyboard.press("ControlOrMeta+v");
+    await page.getByRole("alertdialog").waitFor();
+
+    // The view changes underneath the open dialog (e.g. browser back/forward).
+    await page.evaluate(() => {
+      window.location.hash = "#table=project&schema=public&view=table";
+    });
+    await page.waitForTimeout(1_000);
+
+    expect(await page.getByRole("alertdialog").count()).toBe(0);
+    expect(await stagedCellCount()).toBe(0);
+  });
+
+  it("confirming the large-paste dialog with Enter doesn't also open a cell editor", async () => {
+    await newPage();
+    await openTable();
+
+    await focusCell(2, "name");
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.evaluate(() => navigator.clipboard.writeText("PASTED"));
+    await page.keyboard.press("ControlOrMeta+v");
+    await page.getByRole("alertdialog").waitFor();
+
+    // Enter confirms the dialog's primary action ("yes, paste"). The edits are
+    // only staged in this throwaway browser context, never saved.
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(500);
+
+    expect(await page.getByRole("alertdialog").count()).toBe(0);
+    expect(await stagedCellCount()).toBeGreaterThan(0);
+    expect(await editorInput().count()).toBe(0);
   });
 
   it("asks before a large paste, and cancelling stages nothing", async () => {
@@ -278,14 +342,22 @@ describe("cell ranges", () => {
     await newPage();
     await openTable();
 
+    const block = (rows: number[]) =>
+      rows.flatMap((row) => [`${row}:created_at`, `${row}:name`]).sort();
+
     await focusCell(1, "created_at");
     await cell(3, "name").click({ modifiers: ["Shift"] });
     const selected = () => page.locator('td[data-selected="true"]').count();
     expect(await selected()).toBe(6);
+    await expect(selectedCellCoordinates()).resolves.toEqual(block([1, 2, 3]));
 
     await page.keyboard.press("Shift+ArrowDown");
-    // Rows 1-4 across created_at and name.
+    // Rows 1-4 across created_at and name: extended from the far end (row 3),
+    // not rows 0-3.
     expect(await selected()).toBe(8);
+    await expect(selectedCellCoordinates()).resolves.toEqual(
+      block([1, 2, 3, 4]),
+    );
   });
 });
 

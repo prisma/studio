@@ -537,11 +537,17 @@ export function ActiveTableView(_props: ViewProps) {
         ? "ps-discard-wiggle-b"
         : "ps-discard-wiggle-a";
 
+  const cancelPendingPaste = pasteConfirmation.cancel;
+
   useEffect(() => {
     setActiveEditorCellKey(null);
+    // A paste waiting for confirmation belongs to the rows it was made on;
+    // never apply it to another table or page.
+    cancelPendingPaste();
   }, [
     activeTable?.name,
     activeTable?.schema,
+    cancelPendingPaste,
     paginationState.pageIndex,
     paginationState.pageSize,
   ]);
@@ -1172,7 +1178,11 @@ export function ActiveTableView(_props: ViewProps) {
     const handleFocusIn = (event: FocusEvent) => {
       if (isInGrid(event.target) && !isInGrid(event.relatedTarget)) {
         if (skipNextGridFocusGraceRef.current) {
+          // Studio moved focus here on purpose (Insert row): allow typing now,
+          // even if another focus arrival (e.g. the window) just started the
+          // grace period.
           skipNextGridFocusGraceRef.current = false;
+          gridFocusGainedAtRef.current = 0;
           return;
         }
 
@@ -1231,7 +1241,9 @@ export function ActiveTableView(_props: ViewProps) {
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (activeEditorCellKey) {
+      // A key another control already handled (e.g. Enter confirming a dialog
+      // that has closed by now) must not also act on the grid.
+      if (event.defaultPrevented || activeEditorCellKey) {
         return;
       }
 
@@ -1241,7 +1253,7 @@ export function ActiveTableView(_props: ViewProps) {
 
       if (
         document.querySelector(
-          '[role="dialog"]:not([data-studio-cell-editor="true"])',
+          '[role="dialog"]:not([data-studio-cell-editor="true"]), [role="alertdialog"]',
         )
       ) {
         return;
