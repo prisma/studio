@@ -1534,10 +1534,14 @@ export function DataGrid(props: DataGridProps) {
 
   useEffect(() => {
     setSelectionState((previous) =>
-      transitionGridSelectionMachine(previous, {
-        type: "row.select",
-        rowIds: selectedRowIds,
-      }),
+      transitionGridSelectionMachine(
+        previous,
+        // An empty row map only ends row mode, so a cell range set in the same
+        // step (e.g. Cmd/Ctrl+A replacing a row selection) survives.
+        selectedRowIds.length === 0
+          ? { type: "row.clear" }
+          : { type: "row.select", rowIds: selectedRowIds },
+      ),
     );
   }, [selectedRowIds, selectedRowIdsKey, setSelectionState]);
 
@@ -2374,7 +2378,7 @@ export function DataGrid(props: DataGridProps) {
             )
           : null);
 
-      if (!cellAnchor || rows.length === 0) {
+      if (!cellAnchor || cellAnchor.rowIndex < 0 || rows.length === 0) {
         return;
       }
 
@@ -2594,10 +2598,12 @@ export function DataGrid(props: DataGridProps) {
       return null;
     }
 
-    return toCellCoordinate(
-      focusedCell.rowIndex - focusRowIndexOffset,
-      focusedCell.columnId,
-    );
+    const rowIndex = focusedCell.rowIndex - focusRowIndexOffset;
+
+    // Staged (insert) rows sit above the grid rows; ranges only cover grid rows.
+    return rowIndex < 0
+      ? null
+      : toCellCoordinate(rowIndex, focusedCell.columnId);
   }
 
   function handleCellMouseDown(
@@ -2886,7 +2892,7 @@ export function DataGrid(props: DataGridProps) {
           const extendsSelection =
             event.shiftKey &&
             event.button === 0 &&
-            (selectionStartRef.current != null || focusedCell != null);
+            getCellShiftAnchor() != null;
 
           if (!isRowSelectorCell && !extendsSelection) {
             onFocusedCellChange?.({

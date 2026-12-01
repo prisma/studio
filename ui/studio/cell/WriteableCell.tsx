@@ -89,10 +89,20 @@ export function WriteableCell(props: WriteableCellProps) {
 
           composeOpenHandler(containerProps?.onClick, openEditor)(event);
         }}
-        onDoubleClick={composeOpenHandler(
-          containerProps?.onDoubleClick,
-          openEditor,
-        )}
+        onDoubleClick={(event) => {
+          // Modified double-clicks belong to selection, like modified clicks.
+          if (
+            event.shiftKey ||
+            event.metaKey ||
+            event.ctrlKey ||
+            event.altKey
+          ) {
+            containerProps?.onDoubleClick?.(event);
+            return;
+          }
+
+          composeOpenHandler(containerProps?.onDoubleClick, openEditor)(event);
+        }}
         onMouseDown={(event) => {
           wasFocusedAtPointerDownRef.current =
             containerProps?.["data-focused"] === true;

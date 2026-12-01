@@ -1254,10 +1254,11 @@ export function ActiveTableView(_props: ViewProps) {
 
       // Like a spreadsheet: typing on a focused cell starts editing it with
       // what was typed. Space stays free for row selection shortcuts. To keep
-      // stray keystrokes out of cells, only when the focused cell is on screen
-      // and not just after focus arrived in the grid from elsewhere.
+      // stray keystrokes out of cells, only while keyboard focus is in the
+      // grid, the focused cell is on screen, and focus didn't just arrive.
       if (event.key.length === 1 && event.key !== " " && !event.isComposing) {
         if (
+          !isKeyboardFocusInGrid() ||
           Date.now() - gridFocusGainedAtRef.current <
             TYPE_TO_EDIT_FOCUS_GRACE_MS ||
           !isFocusedCellInView(resolvedFocusedCell)
@@ -1769,9 +1770,11 @@ export function ActiveTableView(_props: ViewProps) {
           variant="ghost"
           className="h-8 gap-1.5 px-2.5 text-muted-foreground hover:text-foreground"
           onClick={(event) => {
-            // Hand focus to the new row so the button doesn't stay highlighted.
+            // Hand keyboard focus to the grid, where the new row's first cell
+            // is focused, so typing starts editing it straight away.
             event.currentTarget.blur();
             newStagedRow();
+            setGridFocusRequestId((previous) => previous + 1);
           }}
           disabled={isInserting > 0}
         >
@@ -1934,6 +1937,7 @@ export function ActiveTableView(_props: ViewProps) {
         getBeforeRows={(table) => (
           <StagedRows
             activeEditorCellKey={activeEditorCellKey}
+            editorDraft={editorDraft}
             focusedCell={resolvedFocusedCell}
             onEditorNavigate={handleEditorNavigate}
             onFocusedCellChange={handleFocusedCellChange}
@@ -2011,6 +2015,14 @@ export function ActiveTableView(_props: ViewProps) {
         title="Confirm large paste"
       />
     </>
+  );
+}
+
+/** Typing only edits a cell while keyboard focus is inside the grid. */
+function isKeyboardFocusInGrid(): boolean {
+  return (
+    document.activeElement?.closest('[data-grid-scroll-container="true"]') !=
+    null
   );
 }
 
