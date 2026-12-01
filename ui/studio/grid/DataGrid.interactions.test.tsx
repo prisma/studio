@@ -1193,35 +1193,38 @@ describe("DataGrid interactions", () => {
     cleanup();
   });
 
-  it("adds rows to the selection with plain clicks and removes only the clicked selected row", () => {
+  it("moves the selection to an unselected row on a plain click and unticks a selected row", () => {
     createSelection({ isCollapsed: true });
 
     const { cleanup, getCell, getSelectedRowCount } = renderGrid({
       columnDefs: createReadOnlyColumns({ includeRowSelector: true }),
     });
+    const isSelected = (rowIndex: number) =>
+      getCell(rowIndex, "__ps_select").closest("tr")?.dataset.rowSelected ===
+      "true";
 
-    for (const rowIndex of [0, 1, 2]) {
-      dispatchMouse(getCell(rowIndex, "__ps_select"), "mousedown", {
-        button: 0,
-      });
-      dispatchMouse(window, "mouseup");
-    }
-
-    expect(getSelectedRowCount()).toBe(3);
-
+    dispatchMouse(getCell(0, "__ps_select"), "mousedown", { button: 0 });
+    dispatchMouse(window, "mouseup");
     dispatchMouse(getCell(1, "__ps_select"), "mousedown", { button: 0 });
     dispatchMouse(window, "mouseup");
 
+    expect(getSelectedRowCount()).toBe(1);
+    expect(isSelected(0)).toBe(false);
+    expect(isSelected(1)).toBe(true);
+
+    dispatchMouse(getCell(2, "__ps_select"), "mousedown", {
+      button: 0,
+      shiftKey: true,
+    });
+    dispatchMouse(window, "mouseup");
     expect(getSelectedRowCount()).toBe(2);
-    expect(getCell(0, "__ps_select").closest("tr")?.dataset.rowSelected).toBe(
-      "true",
-    );
-    expect(
-      getCell(1, "__ps_select").closest("tr")?.dataset.rowSelected,
-    ).toBeUndefined();
-    expect(getCell(2, "__ps_select").closest("tr")?.dataset.rowSelected).toBe(
-      "true",
-    );
+
+    dispatchMouse(getCell(2, "__ps_select"), "mousedown", { button: 0 });
+    dispatchMouse(window, "mouseup");
+
+    expect(getSelectedRowCount()).toBe(1);
+    expect(isSelected(1)).toBe(true);
+    expect(isSelected(2)).toBe(false);
 
     cleanup();
   });
@@ -1272,7 +1275,10 @@ describe("DataGrid interactions", () => {
     dispatchMouse(window, "mouseup");
     expect(getAnnouncement()).toBe("1 row selected");
 
-    dispatchMouse(getCell(1, "__ps_select"), "mousedown", { button: 0 });
+    dispatchMouse(getCell(1, "__ps_select"), "mousedown", {
+      button: 0,
+      shiftKey: true,
+    });
     dispatchMouse(window, "mouseup");
     expect(getAnnouncement()).toBe("2 rows selected");
 
@@ -1301,7 +1307,7 @@ describe("DataGrid interactions", () => {
     cleanup();
   });
 
-  it("keeps the existing row selection when drag-selecting another range", () => {
+  it("replaces the selection with the dragged range when a drag starts on an unselected row", () => {
     createSelection({ isCollapsed: true });
 
     const { cleanup, getCell, getSelectedRowCount } = renderGrid({
@@ -1316,7 +1322,10 @@ describe("DataGrid interactions", () => {
     dispatchMouse(getCell(2, "__ps_select"), "mouseover", { button: 0 });
     dispatchMouse(window, "mouseup");
 
-    expect(getSelectedRowCount()).toBe(3);
+    expect(getSelectedRowCount()).toBe(2);
+    expect(
+      getCell(0, "__ps_select").closest("tr")?.dataset.rowSelected,
+    ).toBeUndefined();
 
     cleanup();
   });
@@ -1354,7 +1363,10 @@ describe("DataGrid interactions", () => {
 
     dispatchMouse(getCell(0, "__ps_select"), "mousedown", { button: 0 });
     dispatchMouse(window, "mouseup");
-    dispatchMouse(getCell(1, "__ps_select"), "mousedown", { button: 0 });
+    dispatchMouse(getCell(1, "__ps_select"), "mousedown", {
+      button: 0,
+      shiftKey: true,
+    });
     dispatchMouse(window, "mouseup");
     expect(getSelectedRowCount()).toBe(2);
 
@@ -1764,10 +1776,16 @@ describe("DataGrid interactions", () => {
         columnDefs: createReadOnlyColumns({ includeRowSelector: true }),
       });
 
-    dispatchMouse(getCell(2, "__ps_select"), "mousedown", { button: 0 });
-    dispatchMouse(window, "mouseup");
     dispatchMouse(getCell(0, "__ps_select"), "mousedown", { button: 0 });
-    expect(getSelectedRowCount()).toBe(2);
+    dispatchMouse(window, "mouseup");
+    dispatchMouse(getCell(2, "__ps_select"), "mousedown", {
+      button: 0,
+      shiftKey: true,
+    });
+    dispatchMouse(window, "mouseup");
+    // Start an unticking drag on row 0. Its saved base still holds row 2.
+    dispatchMouse(getCell(0, "__ps_select"), "mousedown", { button: 0 });
+    expect(getSelectedRowCount()).toBe(1);
 
     // A new result with fewer rows arrives mid-drag and the host clears the
     // selection; continuing the drag must not restore the removed row.

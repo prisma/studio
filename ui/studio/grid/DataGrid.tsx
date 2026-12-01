@@ -2232,10 +2232,11 @@ export function DataGrid(props: DataGridProps) {
       }
       event.stopPropagation();
 
-      // Like a checkbox: once any row is selected, a click (or Shift-click)
-      // adds or removes just that row. From an empty selection a plain click
-      // selects the row and can drag to extend a range.
-      if (event.shiftKey || selectedRowIds.length > 0) {
+      // Shift-click adds or removes just that row, and a plain click on a
+      // ticked row unticks it. A plain click on an unticked row falls through
+      // to select only that row (as on main), and a drag from there replaces
+      // the selection with the dragged range.
+      if (event.shiftKey || rowSelectionState[rowId] === true) {
         clearNativeTextSelection();
         clearCellSelectionState();
         const nextSelection = { ...rowSelectionState };
@@ -2266,7 +2267,6 @@ export function DataGrid(props: DataGridProps) {
     [
       clearCellSelectionState,
       rowSelectionState,
-      selectedRowIds,
       selectSingleRowMode,
       setRowSelection,
     ],
