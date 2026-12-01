@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { Table } from "../../../hooks/use-schema-visualization";
 import {
+  createSchemaEdges,
   createSchemaVisualizerPersistentStateScope,
   createSchemaVisualizerUiStateKey,
   doSchemaNodePositionsDiffer,
@@ -150,5 +151,13 @@ describe("schema-layout", () => {
     expect(unknownKey).toBe(
       "schema-visualizer:__unknown__:manual-layout:node-positions",
     );
+  });
+
+  it("draws relation labels on the themed background", () => {
+    const [edge] = createSchemaEdges([
+      { from: "posts", to: "users", type: "1:n" },
+    ]);
+
+    expect(edge?.labelBgStyle).toEqual({ fill: "var(--background)" });
   });
 });

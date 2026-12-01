@@ -453,7 +453,7 @@ const FilterCondition = ({
     >
       <div className="flex items-center gap-2 w-full">
         <div {...dragHandleProps} className="cursor-grab">
-          <GripVertical className="text-gray-500" size={16} />
+          <GripVertical className="text-muted-foreground" size={16} />
         </div>
 
         <div className="flex items-center gap-2">
@@ -575,7 +575,7 @@ const SqlFilterCondition = ({
     >
       <div className="flex items-center gap-2 w-full">
         <div {...dragHandleProps} className="cursor-grab">
-          <GripVertical className="text-gray-500" size={16} />
+          <GripVertical className="text-muted-foreground" size={16} />
         </div>
 
         <div className="flex items-center gap-2">
@@ -796,11 +796,11 @@ const FilterGroupComponent = ({
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="center" className="w-full">
                   {group.filters.length === 0 ? (
-                    <div className="p-4 text-center text-sm text-neutral-600">
+                    <div className="p-4 text-center text-sm text-muted-foreground">
                       No filters applied yet. Add filters to preview your query.
                     </div>
                   ) : (
-                    <div className="p-2 text-center text-sm bg-neutral-100 rounded-sm font-mono">
+                    <div className="p-2 text-center text-sm bg-muted rounded-sm font-mono">
                       <QueryVisualizer filter={group} />
                     </div>
                   )}

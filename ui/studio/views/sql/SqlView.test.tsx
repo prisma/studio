@@ -1118,7 +1118,7 @@ describe("SqlView", () => {
     harness.cleanup();
   });
 
-  it("scrolls the capped editor panel to reveal execution feedback after a failed query", async () => {
+  it("scrolls the feedback area to reveal execution feedback after a failed query", async () => {
     const raw: Adapter["raw"] = (details) => {
       const error = new Error(
         "relation missing_table does not exist",
@@ -1132,7 +1132,7 @@ describe("SqlView", () => {
 
     const harness = renderSqlView();
     const panel = harness.container.querySelector<HTMLDivElement>(
-      '[data-testid="sql-editor-panel"]',
+      '[data-testid="sql-feedback-panel"]',
     );
     const editor = harness.container.querySelector<HTMLTextAreaElement>(
       'textarea[aria-label="SQL editor"]',
@@ -1143,7 +1143,7 @@ describe("SqlView", () => {
 
     if (!panel || !editor || !runButton) {
       throw new Error(
-        "Expected SQL editor panel, SQL editor and Run SQL button",
+        "Expected SQL feedback panel, SQL editor and Run SQL button",
       );
     }
 
@@ -1469,7 +1469,7 @@ describe("SqlView", () => {
     harness.cleanup();
   });
 
-  it("scrolls the capped editor panel to reveal AI SQL generation errors", async () => {
+  it("scrolls the feedback area to reveal AI SQL generation errors", async () => {
     const { adapter } = createAdapterMock();
     const studio = createStudioMock(adapter);
     studio.llm = vi.fn(() =>
@@ -1479,7 +1479,7 @@ describe("SqlView", () => {
 
     const harness = renderSqlView();
     const panel = harness.container.querySelector<HTMLDivElement>(
-      '[data-testid="sql-editor-panel"]',
+      '[data-testid="sql-feedback-panel"]',
     );
     const promptInput = harness.container.querySelector<HTMLInputElement>(
       'input[aria-label="Generate SQL with AI"]',
@@ -1489,7 +1489,9 @@ describe("SqlView", () => {
     ].find((button) => button.textContent?.includes("Generate SQL"));
 
     if (!panel || !promptInput || !generateButton) {
-      throw new Error("Expected SQL editor panel and SQL generation controls");
+      throw new Error(
+        "Expected SQL feedback panel and SQL generation controls",
+      );
     }
 
     const scrollToMock = vi.fn();
@@ -1544,7 +1546,7 @@ describe("SqlView", () => {
 
     const harness = renderSqlView();
     const panel = harness.container.querySelector<HTMLDivElement>(
-      '[data-testid="sql-editor-panel"]',
+      '[data-testid="sql-feedback-panel"]',
     );
     const promptInput = harness.container.querySelector<HTMLInputElement>(
       'input[aria-label="Generate SQL with AI"]',
@@ -1554,7 +1556,9 @@ describe("SqlView", () => {
     ].find((button) => button.textContent?.includes("Generate SQL"));
 
     if (!panel || !promptInput || !generateButton) {
-      throw new Error("Expected SQL editor panel and SQL generation controls");
+      throw new Error(
+        "Expected SQL feedback panel and SQL generation controls",
+      );
     }
 
     const scrollToMock = vi.fn();
@@ -1892,7 +1896,7 @@ describe("SqlView", () => {
       harness.container.querySelector(
         '[data-testid="sql-result-grid-container"]',
       )?.className,
-    ).toContain("min-h-0");
+    ).toContain("min-h-32");
     expect(studio.onEvent).toHaveBeenCalledWith(
       expect.objectContaining({
         name: "studio_operation_success",
@@ -1932,26 +1936,49 @@ describe("SqlView", () => {
     harness.cleanup();
   });
 
-  it("caps and scrolls the SQL editor panel so results keep their space", () => {
+  it("keeps the SQL editor at its set height before and after running a query", async () => {
     const { adapter } = createAdapterMock();
-    const studio = createStudioMock(adapter);
-    useStudioMock.mockReturnValue(studio);
+    useStudioMock.mockReturnValue(createStudioMock(adapter));
 
     const harness = renderSqlView();
-    const editorPanel = harness.container.querySelector(
-      '[data-testid="sql-editor-panel"]',
+    const getPanel = () =>
+      harness.container.querySelector<HTMLElement>(
+        '[data-testid="sql-editor-panel"]',
+      );
+    const expectSetHeight = () => {
+      expect(getPanel()?.style.height).toBe("200px");
+      // Results start from no height of their own, so they never squeeze the
+      // editor; in short views it gives way to their minimum height instead.
+      expect(getPanel()?.className.split(/\s+/)).toEqual(
+        expect.arrayContaining(["shrink", "min-h-24", "max-h-[70%]"]),
+      );
+      expect(
+        harness.container
+          .querySelector('[data-testid="sql-result-grid-container"]')
+          ?.className.split(/\s+/),
+      ).toEqual(expect.arrayContaining(["grow", "basis-0", "min-h-32"]));
+    };
+
+    expectSetHeight();
+
+    const runButton = [...harness.container.querySelectorAll("button")].find(
+      (button) => button.textContent?.includes("Run SQL"),
+    );
+    act(() => {
+      runButton?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    await waitFor(
+      () =>
+        harness.container.querySelector(
+          '[data-testid="sql-result-summary"]',
+        ) !== null,
     );
 
-    expect(editorPanel).not.toBeNull();
-    const editorPanelClassList = editorPanel?.className.split(/\s+/) ?? [];
-    for (const requiredClass of [
-      "max-h-[60%]",
-      "min-h-0",
-      "overflow-y-auto",
-      "[&>*]:shrink-0",
-    ]) {
-      expect(editorPanelClassList).toContain(requiredClass);
-    }
+    expectSetHeight();
+    // Execution feedback lives outside the editor so it cannot take its space.
+    expect(
+      getPanel()?.querySelector('[data-testid="sql-result-summary"]'),
+    ).toBeNull();
 
     harness.cleanup();
   });

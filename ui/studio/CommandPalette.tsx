@@ -337,6 +337,7 @@ function StudioCommandPalette() {
   const {
     isDarkMode,
     isNavigationOpen,
+    isThemeModeLocked,
     setThemeMode,
     themeMode,
     toggleNavigation,
@@ -463,7 +464,7 @@ function StudioCommandPalette() {
     query,
   });
   const shouldShowAppearanceSection =
-    showSystemThemeControl || showExplicitThemeControl;
+    !isThemeModeLocked && (showSystemThemeControl || showExplicitThemeControl);
   const handleSystemThemeToggle = useCallback(
     (checked: boolean) => {
       if (checked) {

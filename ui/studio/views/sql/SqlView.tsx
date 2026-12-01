@@ -47,6 +47,7 @@ import {
 import { createSqlEditorKeybindings } from "./sql-editor-keybindings";
 import { sqlEditorTheme } from "./sql-editor-theme";
 import { createSqlLintSource } from "./sql-lint-source";
+import { SqlEditorPanel } from "./SqlEditorPanel";
 import {
   SqlResultVisualizationChart,
   useSqlResultVisualization,
@@ -274,7 +275,7 @@ export function SqlView(_props: ViewProps) {
   const aiPromptInputRef = useRef<HTMLInputElement | null>(null);
   const isMountedRef = useRef(true);
   const runCurrentSqlRef = useRef<() => void>(() => undefined);
-  const sqlEditorPanelRef = useRef<HTMLDivElement | null>(null);
+  const sqlFeedbackPanelRef = useRef<HTMLDivElement | null>(null);
   const persistedSqlDraftRef = useRef<string | null>(initialPersistedSqlDraft);
   const [editorValue, setEditorValue] = useState(() => {
     return initialPersistedSqlDraft ?? DEFAULT_SQL;
@@ -444,8 +445,8 @@ export function SqlView(_props: ViewProps) {
       return;
     }
 
-    sqlEditorPanelRef.current?.scrollTo({
-      top: sqlEditorPanelRef.current.scrollHeight,
+    sqlFeedbackPanelRef.current?.scrollTo({
+      top: sqlFeedbackPanelRef.current.scrollHeight,
     });
   }, [
     errorMessage,
@@ -1111,120 +1112,117 @@ export function SqlView(_props: ViewProps) {
         ) : null}
       </StudioHeader>
 
+      <SqlEditorPanel>
+        <CodeMirror
+          aria-label="SQL editor"
+          basicSetup={{
+            foldGutter: false,
+          }}
+          className="h-full [&_.cm-editor]:!border-0"
+          extensions={sqlEditorExtensions}
+          height="100%"
+          onCreateEditor={(view) => {
+            editorViewRef.current = view;
+            const cursorIndex = view.state.doc.length;
+            view.dispatch({
+              selection: {
+                anchor: cursorIndex,
+                head: cursorIndex,
+              },
+            });
+            view.focus();
+          }}
+          onChange={(value) => {
+            hasUserEditedEditorValueRef.current = true;
+            latestEditorValueRef.current = value;
+            setEditorValue(value);
+          }}
+          placeholder="Write SQL..."
+          theme={sqlEditorTheme}
+          value={editorValue}
+        />
+      </SqlEditorPanel>
+
       <div
-        data-testid="sql-editor-panel"
-        ref={sqlEditorPanelRef}
-        className="flex min-h-0 max-h-[60%] flex-col overflow-y-auto border-b border-border bg-background [&>*]:shrink-0"
+        className="flex max-h-[20%] shrink-0 flex-col gap-2 overflow-y-auto border-b border-border px-4 py-3 empty:hidden [&>*]:shrink-0"
+        data-testid="sql-feedback-panel"
+        ref={sqlFeedbackPanelRef}
       >
-        <div className="overflow-hidden bg-background">
-          <CodeMirror
-            aria-label="SQL editor"
-            basicSetup={{
-              foldGutter: false,
-            }}
-            className="[&_.cm-editor]:!border-0"
-            extensions={sqlEditorExtensions}
-            minHeight="128px"
-            onCreateEditor={(view) => {
-              editorViewRef.current = view;
-              const cursorIndex = view.state.doc.length;
-              view.dispatch({
-                selection: {
-                  anchor: cursorIndex,
-                  head: cursorIndex,
-                },
-              });
-              view.focus();
-            }}
-            onChange={(value) => {
-              hasUserEditedEditorValueRef.current = true;
-              latestEditorValueRef.current = value;
-              setEditorValue(value);
-            }}
-            placeholder="Write SQL..."
-            theme={sqlEditorTheme}
-            value={editorValue}
-          />
-        </div>
-        <div className="flex flex-col gap-2 px-4 pb-3 empty:hidden">
-          {aiGenerationErrorMessage ? (
-            <div className="text-sm text-destructive">
-              <strong>AI SQL generation error:</strong>{" "}
-              {aiGenerationErrorMessage}
+        {aiGenerationErrorMessage ? (
+          <div className="text-sm text-destructive">
+            <strong>AI SQL generation error:</strong> {aiGenerationErrorMessage}
+          </div>
+        ) : null}
+        {isCorrectingSql ? (
+          <div className="flex items-center gap-2 text-sm text-muted-foreground">
+            <Loader2 className="size-4 animate-spin" />
+            Correcting SQL with AI...
+          </div>
+        ) : null}
+        {aiGenerationRationale ? (
+          <div className="text-xs text-muted-foreground">
+            <strong>AI rationale:</strong> {aiGenerationRationale}
+          </div>
+        ) : null}
+        {errorMessage ? (
+          <div className="text-sm text-destructive">
+            <strong>Query error:</strong> {errorMessage}
+          </div>
+        ) : null}
+        {aiCorrectionErrorMessage ? (
+          <div className="text-sm text-destructive">
+            <strong>AI SQL correction error:</strong> {aiCorrectionErrorMessage}
+          </div>
+        ) : null}
+        {result ? (
+          <div
+            className="flex items-center justify-between gap-3 text-xs text-muted-foreground"
+            data-testid="sql-result-summary"
+          >
+            <div>
+              {result.rowCount} row(s) returned in {result.durationMs}ms
             </div>
-          ) : null}
-          {isCorrectingSql ? (
-            <div className="flex items-center gap-2 text-sm text-muted-foreground">
-              <Loader2 className="size-4 animate-spin" />
-              Correcting SQL with AI...
-            </div>
-          ) : null}
-          {aiGenerationRationale ? (
-            <div className="text-xs text-muted-foreground">
-              <strong>AI rationale:</strong> {aiGenerationRationale}
-            </div>
-          ) : null}
-          {errorMessage ? (
-            <div className="text-sm text-destructive">
-              <strong>Query error:</strong> {errorMessage}
-            </div>
-          ) : null}
-          {aiCorrectionErrorMessage ? (
-            <div className="text-sm text-destructive">
-              <strong>AI SQL correction error:</strong>{" "}
-              {aiCorrectionErrorMessage}
-            </div>
-          ) : null}
-          {result ? (
-            <div
-              className="flex items-center justify-between gap-3 text-xs text-muted-foreground"
-              data-testid="sql-result-summary"
-            >
-              <div>
-                {result.rowCount} row(s) returned in {result.durationMs}ms
+            {hasAiSql ? (
+              <div className="flex min-w-0 items-center justify-end">
+                {visualization.state.status === "idle" &&
+                visualization.canGenerate ? (
+                  <Button
+                    className="h-auto rounded-none px-0 py-0 text-xs text-muted-foreground shadow-none hover:bg-transparent hover:text-foreground"
+                    data-testid="sql-result-visualization-action"
+                    onClick={visualization.generateVisualization}
+                    size="sm"
+                    variant="ghost"
+                  >
+                    <Sparkles data-icon="inline-start" />
+                    Visualize data with AI
+                  </Button>
+                ) : null}
+                {visualization.state.status === "loading" ? (
+                  <div
+                    className="flex items-center gap-2 text-xs text-muted-foreground"
+                    data-testid="sql-result-visualization-action"
+                  >
+                    <Loader2 className="size-4 animate-spin" />
+                    Generating graph...
+                  </div>
+                ) : null}
+                {visualization.state.status === "error" ? (
+                  <div
+                    className="max-w-[32rem] text-right text-xs text-destructive"
+                    data-testid="sql-result-visualization-action"
+                  >
+                    {visualization.state.message}
+                  </div>
+                ) : null}
               </div>
-              {hasAiSql ? (
-                <div className="flex min-w-0 items-center justify-end">
-                  {visualization.state.status === "idle" &&
-                  visualization.canGenerate ? (
-                    <Button
-                      className="h-auto rounded-none px-0 py-0 text-xs text-muted-foreground shadow-none hover:bg-transparent hover:text-foreground"
-                      data-testid="sql-result-visualization-action"
-                      onClick={visualization.generateVisualization}
-                      size="sm"
-                      variant="ghost"
-                    >
-                      <Sparkles data-icon="inline-start" />
-                      Visualize data with AI
-                    </Button>
-                  ) : null}
-                  {visualization.state.status === "loading" ? (
-                    <div
-                      className="flex items-center gap-2 text-xs text-muted-foreground"
-                      data-testid="sql-result-visualization-action"
-                    >
-                      <Loader2 className="size-4 animate-spin" />
-                      Generating graph...
-                    </div>
-                  ) : null}
-                  {visualization.state.status === "error" ? (
-                    <div
-                      className="max-w-[32rem] text-right text-xs text-destructive"
-                      data-testid="sql-result-visualization-action"
-                    >
-                      {visualization.state.message}
-                    </div>
-                  ) : null}
-                </div>
-              ) : null}
-            </div>
-          ) : null}
-        </div>
+            ) : null}
+          </div>
+        ) : null}
       </div>
 
       <div
         data-testid="sql-result-grid-container"
-        className="grow min-h-0 flex flex-col"
+        className="grow basis-0 min-h-32 flex flex-col"
       >
         {result == null ? (
           <div

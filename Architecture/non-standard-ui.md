@@ -182,6 +182,16 @@ It deliberately excludes:
   - The same surface conditionally embeds AI recommendations when Studio's shared `llm` hook is available, while disappearing entirely when the embedder does not provide query-insights data.
   - No stock ShadCN component models that combined observability workflow, so Studio keeps a custom composite built from standard ShadCN primitives.
 
+### SQL Editor Resize Handle
+
+- Canonical component:
+  - [`ui/studio/views/sql/SqlEditorPanel.tsx`](../ui/studio/views/sql/SqlEditorPanel.tsx)
+- Closest standard ShadCN alternative:
+  - `Resizable`
+- Why it stays non-standard:
+  - The editor keeps a pixel height persisted in Studio UI state, while `Resizable` splits a panel group proportionally and would add a runtime dependency for every embedder.
+  - It follows the same drag-handle pattern as the sidebar and the migration details panel.
+
 ## Standardization Candidates
 
 These are the current high-signal places where Studio is bypassing a plausible standard ShadCN component or composition pattern.
@@ -195,7 +205,7 @@ These are the current high-signal places where Studio is bypassing a plausible s
   - `Card` with `Badge`
 - Why it stays non-standard:
   - Studio, Console, and MCP hosts share `ui/schema-diff/SchemaDiff.tsx`; the Migrations view renders model/enum diff cards as React Flow custom nodes on a pan/zoom canvas with ELK layout; ShadCN `Card` cannot express canvas nodes with connection handles, status-driven color systems, or per-field diff glyph rows.
-  - The FigJam-inspired treatment (status-colored sticky-note cards, tape accents, deterministic tilt, before → after change pills) is a deliberate product decision for this view so schema changes read as an approachable visual story rather than a table.
+  - Status-colored cards and before → after change pills are a deliberate product decision for this view so schema changes read as an approachable visual story rather than a table. Cards MUST stay axis-aligned and undecorated (no tilt or tape).
 - Required internals:
   - `Badge`, `Button`, `Skeleton` for the surrounding chrome; the timeline list items are custom buttons because they combine an index chip, name, timestamp, and diff-stat chips in one selectable row, which `Button` alone does not model.
 
@@ -238,7 +248,7 @@ These are the current high-signal places where Studio is bypassing a plausible s
 - Files:
   - [`ui/studio/Navigation.tsx`](ui/studio/Navigation.tsx)
 - Current UI:
-  - Custom sidebar sections, shared inline search-and-refresh disclosure for both tables and streams, custom sidebar item primitive, and a draggable resize separator on the sidebar edge.
+  - Custom sidebar sections, a fixed schema-and-views area above one scrolling table/stream list, shared inline search-and-refresh disclosure for both tables and streams, custom sidebar item primitive, and a draggable resize separator on the sidebar edge.
 - Plausible standard ShadCN alternative:
   - `Sidebar`
   - standard sidebar/menu composition

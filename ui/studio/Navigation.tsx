@@ -13,7 +13,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import PrismaWordmark from "../../assets/prisma-wordmark.svg";
-import PrismaWordmarkWhite from "../../assets/prisma-wordmark-white.svg";
+import PrismaWordmarkWhite from "../../assets/prisma-wordmark-full-color-white.svg";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import {
@@ -504,10 +504,13 @@ export function Navigation({ className }: NavigationProps) {
     [clampNavigationWidth, navigationWidth, setNavigationWidth],
   );
 
+  // Thin scrollbar that only appears on hover, so it never sits against the page edge.
+  const scrollbarClasses =
+    "[scrollbar-width:thin] [scrollbar-color:transparent_transparent] hover:[scrollbar-color:var(--border)_transparent]";
   const sideBarClasses = cn(
+    // Scrolls as a whole only when too short to fit the views and a usable list.
     "relative flex shrink-0 flex-col overflow-y-auto min-h-full h-0 text-card-foreground",
-    // Thin scrollbar that only appears on hover, so it never sits against the page edge.
-    "[scrollbar-width:thin] [scrollbar-color:transparent_transparent] hover:[scrollbar-color:var(--border)_transparent]",
+    scrollbarClasses,
     className,
   );
   // Views read as product chrome (sans + icon); tables are data identifiers (mono).
@@ -523,14 +526,14 @@ export function Navigation({ className }: NavigationProps) {
       style={{ width: `${resolvedNavigationWidth}px` }}
     >
       {/*
-        Product lockup: the official wordmark (prisma.io/brand; white variant on dark)
+        Product lockup: the official wordmark (prisma.io/brand; white text beside the colour mark on dark)
         followed by the product name, sized off the wordmark's own geometry so the
         two read as one line. At a 20px wordmark (67-unit viewBox, k = 20/67):
         - cap height 38.8k = 11.6px -> DM Sans (cap 0.7em) at 16.5px matches "P"
         - baseline 52.7k = 15.7px -> 16.5px text on a 20px line box lands at 15.6px
         - word space ~0.3em = 5px, weight 500 in the same ink as "Prisma"
       */}
-      <div className="flex min-w-0 items-start gap-[5px] px-4 pt-4 pb-1">
+      <div className="flex min-w-0 shrink-0 items-start gap-[5px] px-4 pt-4 pb-1">
         <img
           src={isDarkMode ? PrismaWordmarkWhite : PrismaWordmark}
           alt="Prisma"
@@ -546,7 +549,7 @@ export function Navigation({ className }: NavigationProps) {
         <>
           <Navigation.SchemaSelector />
 
-          <Navigation.Block label="Studio">
+          <Navigation.Block className="shrink-0" label="Studio">
             <Navigation.Item
               asChild
               isActive={viewParam === "schema"}
@@ -633,7 +636,14 @@ export function Navigation({ className }: NavigationProps) {
               </Navigation.Item>
             )}
           </Navigation.Block>
+        </>
+      ) : null}
 
+      <div
+        className={cn("min-h-40 flex-1 overflow-y-auto", scrollbarClasses)}
+        data-testid="navigation-scroll-area"
+      >
+        {hasDatabase ? (
           <Navigation.SearchableBlock
             blockKey="tables"
             icon={Table2}
@@ -724,6 +734,7 @@ export function Navigation({ className }: NavigationProps) {
                             viewParam: "table",
                           })}
                           className="w-full"
+                          title={table.table}
                           onClick={(event) => {
                             if (
                               event.button !== 0 ||
@@ -742,7 +753,9 @@ export function Navigation({ className }: NavigationProps) {
                             });
                           }}
                         >
-                          {table.table}
+                          <span className="min-w-0 truncate">
+                            {table.table}
+                          </span>
                         </a>
                       </Navigation.Item>
                     );
@@ -757,95 +770,97 @@ export function Navigation({ className }: NavigationProps) {
               </>
             )}
           </Navigation.SearchableBlock>
-        </>
-      ) : null}
+        ) : null}
 
-      {hasStreamsServer && (
-        <Navigation.SearchableBlock
-          blockKey="streams"
-          icon={Waves}
-          isSearchOpen={streamSearchUiState.isOpen}
-          onCloseSearch={closeStreamSearch}
-          onOpenSearch={openStreamSearch}
-          onRefresh={() => void refetchStreams()}
-          onSearchKeyDown={handleStreamSearchKeyDown}
-          refreshAriaLabel="Refresh streams"
-          searchAriaLabel="Search streams"
-          searchInputRef={streamSearchInputRef}
-          searchPlaceholder="Search streams..."
-          searchTerm={streamSearchUiState.term}
-          setSearchTerm={setStreamSearchTerm}
-          title="Streams"
-        >
-          {isStreamsLoading ? (
-            Array(2)
-              .fill(null)
-              .map((_, index) => (
-                <Navigation.Item key={index} wrapChildrenInSpan={false}>
-                  <Skeleton className="h-3 w-full" />
-                </Navigation.Item>
-              ))
-          ) : hasStreamsError ? (
-            <Navigation.Item>Streams unavailable</Navigation.Item>
-          ) : filteredStreams.length > 0 ? (
-            filteredStreams.map((stream, index) => (
-              <Navigation.Item
-                key={stream.name}
-                asChild
-                className={tableItemClasses}
-                data-search-highlighted={
-                  streamSearchUiState.isOpen && index === highlightedStreamIndex
-                    ? "true"
-                    : "false"
-                }
-                isActive={
-                  streamSearchUiState.isOpen
-                    ? index === highlightedStreamIndex
-                    : viewParam === "stream" && streamParam === stream.name
-                }
-                onMouseEnter={() => {
-                  if (!streamSearchUiState.isOpen) {
-                    return;
+        {hasStreamsServer && (
+          <Navigation.SearchableBlock
+            blockKey="streams"
+            icon={Waves}
+            isSearchOpen={streamSearchUiState.isOpen}
+            onCloseSearch={closeStreamSearch}
+            onOpenSearch={openStreamSearch}
+            onRefresh={() => void refetchStreams()}
+            onSearchKeyDown={handleStreamSearchKeyDown}
+            refreshAriaLabel="Refresh streams"
+            searchAriaLabel="Search streams"
+            searchInputRef={streamSearchInputRef}
+            searchPlaceholder="Search streams..."
+            searchTerm={streamSearchUiState.term}
+            setSearchTerm={setStreamSearchTerm}
+            title="Streams"
+          >
+            {isStreamsLoading ? (
+              Array(2)
+                .fill(null)
+                .map((_, index) => (
+                  <Navigation.Item key={index} wrapChildrenInSpan={false}>
+                    <Skeleton className="h-3 w-full" />
+                  </Navigation.Item>
+                ))
+            ) : hasStreamsError ? (
+              <Navigation.Item>Streams unavailable</Navigation.Item>
+            ) : filteredStreams.length > 0 ? (
+              filteredStreams.map((stream, index) => (
+                <Navigation.Item
+                  key={stream.name}
+                  asChild
+                  className={tableItemClasses}
+                  data-search-highlighted={
+                    streamSearchUiState.isOpen &&
+                    index === highlightedStreamIndex
+                      ? "true"
+                      : "false"
                   }
-
-                  setHighlightedStreamIndex(index);
-                }}
-                wrapChildrenInSpan={false}
-              >
-                <a
-                  href={createUrl({
-                    streamParam: stream.name,
-                    viewParam: "stream",
-                  })}
-                  className="w-full truncate"
-                  onClick={(event) => {
-                    if (
-                      event.button !== 0 ||
-                      event.altKey ||
-                      event.ctrlKey ||
-                      event.metaKey ||
-                      event.shiftKey
-                    ) {
+                  isActive={
+                    streamSearchUiState.isOpen
+                      ? index === highlightedStreamIndex
+                      : viewParam === "stream" && streamParam === stream.name
+                  }
+                  onMouseEnter={() => {
+                    if (!streamSearchUiState.isOpen) {
                       return;
                     }
 
-                    event.preventDefault();
-                    selectStream(stream.name);
+                    setHighlightedStreamIndex(index);
                   }}
+                  wrapChildrenInSpan={false}
                 >
-                  {stream.name}
-                </a>
+                  <a
+                    href={createUrl({
+                      streamParam: stream.name,
+                      viewParam: "stream",
+                    })}
+                    className="w-full"
+                    title={stream.name}
+                    onClick={(event) => {
+                      if (
+                        event.button !== 0 ||
+                        event.altKey ||
+                        event.ctrlKey ||
+                        event.metaKey ||
+                        event.shiftKey
+                      ) {
+                        return;
+                      }
+
+                      event.preventDefault();
+                      selectStream(stream.name);
+                    }}
+                  >
+                    <span className="min-w-0 truncate">{stream.name}</span>
+                  </a>
+                </Navigation.Item>
+              ))
+            ) : (
+              <Navigation.Item>
+                {isStreamSearchActive
+                  ? "No matching streams"
+                  : "No streams found"}
               </Navigation.Item>
-            ))
-          ) : (
-            <Navigation.Item>
-              {isStreamSearchActive
-                ? "No matching streams"
-                : "No streams found"}
-            </Navigation.Item>
-          )}
-        </Navigation.SearchableBlock>
-      )}
+            )}
+          </Navigation.SearchableBlock>
+        )}
+      </div>
 
       {/* Wide invisible grab area; only a hairline at the page edge shows on hover or drag. */}
       <button
@@ -875,7 +890,7 @@ function CommandMenuHint() {
   const commandPalette = useCommandPalette();
 
   return (
-    <div className="sticky bottom-0 mt-auto bg-canvas px-2 pt-2 pb-3">
+    <div className="sticky bottom-0 mt-auto shrink-0 bg-sidebar px-2 pt-2 pb-3">
       <Button
         aria-label="Open command menu"
         className="h-auto w-full justify-between px-2.5 py-1.5 font-normal text-muted-foreground hover:bg-sidebar-active/50 hover:text-foreground focus-visible:bg-sidebar-active/50 focus-visible:text-foreground"
@@ -907,7 +922,7 @@ const Block = ({
 }) => {
   return (
     <div className={className} {...props}>
-      <div className="flex items-center gap-1.5 pt-4 pb-1 px-4 sticky top-0 z-10 bg-canvas">
+      <div className="flex items-center gap-1.5 pt-4 pb-1 px-4 sticky top-0 z-10 bg-sidebar">
         <h2 className="font-mono text-2xs font-normal uppercase tracking-loose text-muted-foreground">
           {label}
         </h2>
@@ -963,7 +978,7 @@ const SearchableBlock = ({
       data-testid={`navigation-search-block-${blockKey}`}
       {...props}
     >
-      <div className="relative flex items-center gap-1 pt-4 pb-1 px-4 sticky top-0 z-10 bg-canvas min-h-10">
+      <div className="relative flex items-center gap-1 pt-4 pb-1 px-4 sticky top-0 z-10 bg-sidebar min-h-10">
         <div
           className={cn(
             "flex items-center gap-1 transition-opacity duration-200",

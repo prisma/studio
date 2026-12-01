@@ -7,8 +7,8 @@ import fixtureJson from "./fixtures/prisma-contract-migrations.json";
  * migrations-showcase example (see prisma-next repo,
  * examples/migrations-showcase) into the demo database:
  *
- * - restores `_prisma.marker` / `_prisma.ledger` plus the
- *   content-addressed `_prisma.contract` store (one row per
+ * - restores `prisma.signatures` / `prisma.ledger` plus the
+ *   content-addressed `prisma.contract` store (one row per
  *   distinct contract, keyed by its storage hash), and
  * - re-executes every migration operation's SQL in ledger order so the
  *   live schema matches the migration history exactly.
@@ -23,10 +23,6 @@ interface FixtureMarkerRow {
   space: string;
   core_hash: string;
   profile_hash: string;
-  contract_json: unknown;
-  canonical_version: number | null;
-  app_tag: string | null;
-  meta: unknown;
   invariants: string[];
   updated_at: string;
 }
@@ -74,22 +70,18 @@ export async function seedPrismaNextMigrations(
 ): Promise<void> {
   const fixture = loadFixture();
 
-  await sql.unsafe(`create schema if not exists _prisma`);
+  await sql.unsafe(`create schema if not exists prisma`);
   await sql.unsafe(`
-    create table if not exists _prisma.marker (
-      space text primary key default 'app',
+    create table if not exists prisma.signatures (
+      space text primary key,
       core_hash text not null,
       profile_hash text not null,
-      contract_json jsonb,
-      canonical_version int,
-      updated_at timestamptz not null default now(),
-      app_tag text,
-      meta jsonb not null default '{}',
-      invariants text[] not null default '{}'
+      invariants text[] not null default '{}',
+      signed_at timestamptz not null default now()
     )
   `);
   await sql.unsafe(`
-    create table if not exists _prisma.ledger (
+    create table if not exists prisma.ledger (
       id bigserial primary key,
       created_at timestamptz not null default now(),
       space text not null,
@@ -103,7 +95,7 @@ export async function seedPrismaNextMigrations(
     )
   `);
   await sql.unsafe(`
-    create table if not exists _prisma.contract (
+    create table if not exists prisma.contract (
       core_hash text not null primary key,
       created_at timestamptz not null default now(),
       contract_json jsonb not null
@@ -111,7 +103,7 @@ export async function seedPrismaNextMigrations(
   `);
 
   const [{ count }] = (await sql.unsafe(
-    `select count(*)::int as count from _prisma.ledger`,
+    `select count(*)::int as count from prisma.ledger`,
   )) as unknown as [{ count: number }];
 
   if (count > 0) {
@@ -139,7 +131,7 @@ export async function seedPrismaNextMigrations(
       // every edge resolve.
       if (row.contract_json_after !== null) {
         await tx.unsafe(
-          `insert into _prisma.contract (core_hash, created_at, contract_json)
+          `insert into prisma.contract (core_hash, created_at, contract_json)
            values ($1, $2, $3::jsonb)
            on conflict (core_hash) do nothing`,
           [
@@ -151,7 +143,7 @@ export async function seedPrismaNextMigrations(
       }
 
       await tx.unsafe(
-        `insert into _prisma.ledger (
+        `insert into prisma.ledger (
            created_at, space, migration_name, migration_hash,
            origin_core_hash, destination_core_hash, operations
          ) values ($1, $2, $3, $4, $5, $6, $7::jsonb)`,
@@ -169,21 +161,16 @@ export async function seedPrismaNextMigrations(
 
     for (const row of fixture.marker) {
       await tx.unsafe(
-        `insert into _prisma.marker (
-           space, core_hash, profile_hash, contract_json, canonical_version,
-           updated_at, app_tag, meta, invariants
-         ) values ($1, $2, $3, $4::jsonb, $5, $6, $7, $8::jsonb, $9::text[])
+        `insert into prisma.signatures (
+           space, core_hash, profile_hash, invariants, signed_at
+         ) values ($1, $2, $3, $4::text[], $5)
          on conflict (space) do nothing`,
         [
           row.space,
           row.core_hash,
           row.profile_hash,
-          row.contract_json === null ? null : JSON.stringify(row.contract_json),
-          row.canonical_version,
-          row.updated_at,
-          row.app_tag,
-          JSON.stringify(row.meta ?? {}),
           row.invariants,
+          row.updated_at,
         ] as never[],
       );
     }
