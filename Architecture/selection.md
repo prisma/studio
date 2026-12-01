@@ -133,6 +133,13 @@ Because `useUiState` is backed by a TanStack DB local collection (`uiLocalStateC
 - As soon as interaction commits to row selection, machine mode MUST become `row`.
 - At any commit point, there MUST be only one active mode in UI and state.
 
+## Cell Range Column Order
+
+- A cell coordinate's `columnIndex` is the column's position in the order the grid displays: left-pinned columns, then center columns, then right-pinned columns, without the row selector (`__ps_select`). `DataGrid` builds this list (`selectableColumnIds`) from `getLeftVisibleLeafColumns()`, `getCenterVisibleLeafColumns()` and `getRightVisibleLeafColumns()`.
+- Do not use `table.getVisibleLeafColumns()` for selection: in TanStack Table 8 it ignores pinning, so a pinned column would sit at its definition position in ranges while being drawn first.
+- Every consumer of a cell range uses the same list: range rendering (`isCellInRange`), Shift+Arrow, drag, Shift-click, Cmd/Ctrl+A, Cmd/Ctrl+Shift+Arrow, copy (`buildClipboardText`) and paste (`buildPasteChanges`). The table view's focused-cell navigation and selection export (`getSelectionExportColumnIds` in `ActiveTableView`) build the same pinned-first order from the grid's column order and pinning state.
+- Pinning or unpinning a column changes this list, so it resets the selection like any other column-set change.
+
 ## Cell Range Keyboard And Pointer Shortcuts
 
 - Shift-click on a cell selects the block from the active cell to the clicked cell: the start of the current cell range, or else the focused cell. Focus stays on the starting cell, like a spreadsheet.
