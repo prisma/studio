@@ -197,6 +197,39 @@ describe("cell editing", () => {
     expect(await stagedCellCount()).toBe(0);
   });
 
+  it("after Enter stages an edit, the keyboard still drives the grid", async () => {
+    await newPage();
+    await openTable();
+
+    await focusCell(6, "name");
+    await page.keyboard.type("abc");
+    await editorInput().waitFor();
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(400);
+    expect(await editorInput().count()).toBe(0);
+    expect(await stagedCellCount()).toBe(1);
+
+    // Focus must be back in the grid, not on <body>, so the next keystrokes
+    // edit the next cell instead of being ignored.
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.type("de");
+    await editorInput().waitFor({ timeout: 3000 });
+    await expect(editorInput().inputValue()).resolves.toBe("de");
+
+    // Tab stages this edit too and moves on to the next cell's editor,
+    // instead of jumping to a link somewhere else in the grid.
+    await page.keyboard.press("Tab");
+    await page.waitForTimeout(400);
+    expect(await stagedCellCount()).toBe(2);
+    // The next column is an array, whose editor is not a plain input.
+    await page
+      .locator('[data-studio-cell-editor="true"]')
+      .waitFor({ timeout: 3000 });
+
+    // Edits are only staged in this page and never saved.
+    await page.keyboard.press("Escape");
+  });
+
   it("typing right after Insert row edits the new row without losing the first character", async () => {
     await newPage();
     await openTable();

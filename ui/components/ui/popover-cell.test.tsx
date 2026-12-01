@@ -192,4 +192,50 @@ describe("PopoverCell", () => {
     expect(onSave).not.toHaveBeenCalled();
     editor.unmount();
   });
+
+  it("leaves focus where saving moved it instead of blurring it", async () => {
+    // Saving closes the table view's editor synchronously, and that hands
+    // focus back to the grid. The follow-up blur must not undo that, or
+    // keyboard focus lands on <body> and typing no longer reaches the grid.
+    const grid = document.createElement("div");
+    grid.tabIndex = 0;
+    document.body.appendChild(grid);
+    const onSave = vi.fn(() => {
+      grid.focus();
+      return true;
+    });
+    const editor = await renderOpenEditor(onSave);
+
+    act(() => {
+      editor.input.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          bubbles: true,
+          cancelable: true,
+          key: "Enter",
+        }),
+      );
+    });
+
+    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(grid);
+    editor.unmount();
+  });
+
+  it("still blurs the editor input when saving leaves focus on it", async () => {
+    const onSave = vi.fn(() => true);
+    const editor = await renderOpenEditor(onSave);
+
+    act(() => {
+      editor.input.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          bubbles: true,
+          cancelable: true,
+          key: "Enter",
+        }),
+      );
+    });
+
+    expect(document.activeElement).not.toBe(editor.input);
+    editor.unmount();
+  });
 });
