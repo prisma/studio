@@ -71,6 +71,7 @@ function createEditableColumns(): GridColumnDef[] {
 
 function renderGrid(args?: {
   columnDefs?: GridColumnDef[];
+  focusRowIndexOffset?: number;
   focusScrollContainerKey?: number;
   focusedCell?: {
     columnId: string;
@@ -126,6 +127,7 @@ function renderGrid(args?: {
               Record<string, unknown>
             >[]
           }
+          focusRowIndexOffset={args?.focusRowIndexOffset}
           focusScrollContainerKey={args?.focusScrollContainerKey}
           focusedCell={manageFocusedCell ? focusedCell : args?.focusedCell}
           isFetching={false}
@@ -392,6 +394,69 @@ describe("DataGrid interactions", () => {
     cleanup();
   });
 
+  it("selects the block from the focused cell to a Shift+clicked cell and keeps focus on the start, like Excel", () => {
+    createSelection({ isCollapsed: true });
+
+    const { cleanup, getCell, container } = renderGrid({
+      manageFocusedCell: true,
+    });
+
+    dispatchMouse(getCell(0, "id"), "mousedown", { button: 0 });
+    dispatchMouse(window, "mouseup");
+    expect(getCell(0, "id").dataset.focused).toBe("true");
+    expect(container.querySelectorAll('td[data-selected="true"]')).toHaveLength(
+      0,
+    );
+
+    dispatchMouse(getCell(2, "name"), "mousedown", {
+      button: 0,
+      shiftKey: true,
+    });
+    dispatchMouse(window, "mouseup");
+
+    // Rows 0–2 across id and name.
+    expect(container.querySelectorAll('td[data-selected="true"]')).toHaveLength(
+      6,
+    );
+    expect(getCell(0, "id").dataset.focused).toBe("true");
+    expect(getCell(2, "name").dataset.focused).toBeUndefined();
+
+    cleanup();
+  });
+
+  it("selects every cell with Cmd/Ctrl+A once the grid has focus, like Excel", () => {
+    createSelection({ isCollapsed: true });
+
+    const { cleanup, getCell, container } = renderGrid({
+      manageFocusedCell: true,
+    });
+    const dataCells = () =>
+      container.querySelectorAll(
+        'tbody td[data-grid-column-id]:not([data-grid-column-id="__ps_select"])',
+      );
+    const selectedCells = () =>
+      container.querySelectorAll('td[data-selected="true"]');
+
+    // Without focus in the grid, Cmd+A is left to the browser.
+    dispatchKeyboard("a", { metaKey: true });
+    expect(selectedCells()).toHaveLength(0);
+
+    dispatchMouse(getCell(1, "id"), "mousedown", { button: 0 });
+    dispatchMouse(window, "mouseup");
+
+    dispatchKeyboard("a", { metaKey: true });
+    expect(dataCells().length).toBeGreaterThan(0);
+    expect(selectedCells()).toHaveLength(dataCells().length);
+
+    dispatchKeyboard("Escape");
+    expect(selectedCells()).toHaveLength(0);
+
+    dispatchKeyboard("a", { ctrlKey: true });
+    expect(selectedCells()).toHaveLength(dataCells().length);
+
+    cleanup();
+  });
+
   it("selects the focused cell's row with Shift+Space and extends rows with Shift+Up/Down, like Excel", () => {
     createSelection({ isCollapsed: true });
 
@@ -500,6 +565,38 @@ describe("DataGrid interactions", () => {
     cleanup();
   });
 
+  it("extends a cell selection to the edge of the loaded rows and columns with Cmd/Ctrl+Shift+Arrow", () => {
+    createSelection({ isCollapsed: true });
+
+    const { cleanup, getCell, container } = renderGrid({
+      manageFocusedCell: true,
+    });
+    const selectedCells = () =>
+      [...container.querySelectorAll<HTMLElement>('td[data-selected="true"]')]
+        .map(
+          (cell) => `${cell.dataset.gridRowIndex}:${cell.dataset.gridColumnId}`,
+        )
+        .sort();
+
+    dispatchMouse(getCell(0, "id"), "mousedown", { button: 0 });
+    dispatchMouse(window, "mouseup");
+
+    dispatchKeyboard("ArrowDown", { metaKey: true, shiftKey: true });
+    expect(selectedCells()).toEqual(["0:id", "1:id", "2:id"]);
+
+    dispatchKeyboard("ArrowRight", { ctrlKey: true, shiftKey: true });
+    expect(selectedCells()).toEqual([
+      "0:id",
+      "0:name",
+      "1:id",
+      "1:name",
+      "2:id",
+      "2:name",
+    ]);
+
+    cleanup();
+  });
+
   it("extends a row selection to the first or last loaded row with Cmd/Ctrl+Shift+Up/Down", () => {
     createSelection({ isCollapsed: true });
 
@@ -524,6 +621,58 @@ describe("DataGrid interactions", () => {
 
     dispatchKeyboard("ArrowUp", { metaKey: true, shiftKey: true });
     expect(selectedRows()).toEqual([0, 1]);
+
+    cleanup();
+  });
+
+  it("keeps the new cell range when Cmd/Ctrl+A replaces a row selection", () => {
+    createSelection({ isCollapsed: true });
+
+    const { cleanup, getCell, container, getSelectedRowCount } = renderGrid({
+      columnDefs: createReadOnlyColumns({ includeRowSelector: true }),
+      manageFocusedCell: true,
+    });
+    const dataCells = () =>
+      container.querySelectorAll(
+        'tbody td[data-grid-column-id]:not([data-grid-column-id="__ps_select"])',
+      );
+
+    dispatchMouse(getCell(1, "__ps_select"), "mousedown", { button: 0 });
+    dispatchMouse(window, "mouseup");
+    expect(getSelectedRowCount()).toBe(1);
+
+    dispatchKeyboard("a", { metaKey: true });
+
+    expect(getSelectedRowCount()).toBe(0);
+    expect(container.querySelectorAll('td[data-selected="true"]')).toHaveLength(
+      dataCells().length,
+    );
+
+    cleanup();
+  });
+
+  it("does not build cell ranges from a focused staged (insert) row", () => {
+    createSelection({ isCollapsed: true });
+
+    // Two staged rows sit above the grid rows, so visual row 0 is staged.
+    const { cleanup, getCell, container } = renderGrid({
+      focusRowIndexOffset: 2,
+      focusedCell: { columnId: "id", rowIndex: 0 },
+    });
+    const selectedCells = () =>
+      container.querySelectorAll('td[data-selected="true"]');
+
+    dispatchKeyboard("ArrowRight", { metaKey: true, shiftKey: true });
+    expect(selectedCells()).toHaveLength(0);
+
+    // Shift-click from a staged focus acts like a plain click, not a range
+    // anchored at a negative row.
+    dispatchMouse(getCell(1, "name"), "mousedown", {
+      button: 0,
+      shiftKey: true,
+    });
+    dispatchMouse(window, "mouseup");
+    expect(selectedCells()).toHaveLength(0);
 
     cleanup();
   });

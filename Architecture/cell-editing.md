@@ -33,7 +33,8 @@ Editable cells MUST use `PopoverCell` composition:
 
 Open behavior rules:
 
-- Primary click/double-click can open editor.
+- Like a spreadsheet, the first primary click on a cell only focuses it (the grid sets focus on mousedown). A primary click on a cell that already had focus when the press started, a double-click, `Enter`, `F2`, or typing a character opens the editor. `WriteableCell` records whether the cell was focused at mousedown, because by `click` time every clicked cell looks focused.
+- Shift, Cmd/Ctrl and Alt clicks MUST NOT open the editor; they belong to selection.
 - Open MUST be suppressed when grid interaction suppression is active.
 - Non-primary pointer buttons MUST NOT open editor.
 
@@ -42,7 +43,7 @@ Close behavior rules:
 - Save action closes popover.
 - Cancel action closes popover.
 - Clicking or focusing outside the editor MUST close the popover and stage the current value when the input has a real change.
-- Escape handling is controlled by `usePopoverActions`.
+- Escape handling is controlled by `usePopoverActions`. Cancelling MUST NOT stage: closing blurs the input, which the popover reads as focus moving outside, so `usePopoverActions` ignores that interact-outside commit once cancel has started.
 
 Do not bypass these rules by manually toggling arbitrary local booleans.
 
@@ -109,7 +110,8 @@ Table views MUST keep a shared focused-cell coordinate outside edit mode:
 - Plain arrow keys MUST move the focused cell like a spreadsheet without changing the visible row set.
 - Keyboard focus movement MUST keep the focused cell scrolled into view in the grid container.
 - Arrow-key auto-repeat for focused-cell movement MUST be throttled enough to remain visually trackable (about 50ms minimum between moves).
-- `Enter` MUST reopen the currently focused editable cell.
+- `Enter` and `F2` MUST reopen the currently focused editable cell.
+- Typing a printable character (not Space, which belongs to row selection) on a focused editable cell MUST open its editor with that character as the draft (`initialDraft`, used by text and number inputs), with the caret after it so further typing adds to it. To keep stray keystrokes out of cells, typing only starts an edit when the focused cell is inside the visible grid area and at least `TYPE_TO_EDIT_FOCUS_GRACE_MS` (300ms) after focus arrived in the grid from elsewhere (another control, tab or window).
 - `Shift` + arrow keys MUST start or extend grid cell selection from the focused cell when the target rows are persisted grid rows.
 - Insert-row drafts MUST focus their first content cell when created.
 - When filtering, sorting, or pagination changes the visible rows, focus MUST stay at the same screen coordinate and clamp to the nearest remaining row when needed.

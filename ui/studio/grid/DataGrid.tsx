@@ -1534,10 +1534,14 @@ export function DataGrid(props: DataGridProps) {
 
   useEffect(() => {
     setSelectionState((previous) =>
-      transitionGridSelectionMachine(previous, {
-        type: "row.select",
-        rowIds: selectedRowIds,
-      }),
+      transitionGridSelectionMachine(
+        previous,
+        // An empty row map only ends row mode, so a cell range set in the same
+        // step (e.g. Cmd/Ctrl+A replacing a row selection) survives.
+        selectedRowIds.length === 0
+          ? { type: "row.clear" }
+          : { type: "row.select", rowIds: selectedRowIds },
+      ),
     );
   }, [selectedRowIds, selectedRowIdsKey, setSelectionState]);
 
@@ -2144,6 +2148,74 @@ export function DataGrid(props: DataGridProps) {
     [columnIndexById],
   );
 
+  // Like Excel: Cmd/Ctrl+A selects every cell once the grid is in use (a cell
+  // has focus or something is selected). Otherwise the browser keeps it.
+  useEffect(() => {
+    const handleSelectAllKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.key.toLowerCase() !== "a" ||
+        !(event.metaKey || event.ctrlKey) ||
+        event.altKey ||
+        event.shiftKey
+      ) {
+        return;
+      }
+
+      if (
+        isEditableElement(document.activeElement) ||
+        document.querySelector('[role="dialog"], [role="alertdialog"]')
+      ) {
+        return;
+      }
+
+      if (
+        !focusedCell &&
+        !hasAnySelection(selectionState) &&
+        !hasRowSelection
+      ) {
+        return;
+      }
+
+      const firstColumnId = selectableColumnIds[0];
+      const lastColumnId = selectableColumnIds[selectableColumnIds.length - 1];
+
+      if (rows.length === 0 || !firstColumnId || !lastColumnId) {
+        return;
+      }
+
+      const start = toCellCoordinate(0, firstColumnId);
+      const end = toCellCoordinate(rows.length - 1, lastColumnId);
+
+      if (!start || !end) {
+        return;
+      }
+
+      event.preventDefault();
+      clearNativeTextSelection();
+
+      if (hasRowSelection) {
+        clearRowSelectionMode();
+      }
+
+      setCellSelection(start, end);
+    };
+
+    window.addEventListener("keydown", handleSelectAllKeyDown);
+
+    return () => {
+      window.removeEventListener("keydown", handleSelectAllKeyDown);
+    };
+  }, [
+    clearRowSelectionMode,
+    focusedCell,
+    hasRowSelection,
+    rows.length,
+    selectableColumnIds,
+    selectionState,
+    setCellSelection,
+    toCellCoordinate,
+  ]);
+
   const selectRowsInRange = useCallback(
     (fromRowIndex: number, toRowIndex: number) => {
       const start = Math.min(fromRowIndex, toRowIndex);
@@ -2219,16 +2291,16 @@ export function DataGrid(props: DataGridProps) {
 
   // Like Excel: Shift+Space selects the focused cell's row, then Shift+Up and
   // Shift+Down move the far end of the row range (focus stays where the range
-  // started). Adding Cmd/Ctrl jumps to the first or last loaded row. Runs in
-  // the capture phase so the table view's own Shift+Arrow cell selection
-  // doesn't also handle these keys.
+  // started). Adding Cmd/Ctrl jumps to the edge of the loaded data, for rows
+  // and for cell ranges. Runs in the capture phase so the table view's own
+  // Shift+Arrow cell selection doesn't also handle these keys.
   useEffect(() => {
     const handleKeyboardSelection = (event: KeyboardEvent) => {
       if (
         !event.shiftKey ||
         event.altKey ||
         isEditableElement(document.activeElement) ||
-        document.querySelector('[role="dialog"]')
+        document.querySelector('[role="dialog"], [role="alertdialog"]')
       ) {
         return;
       }
@@ -2291,6 +2363,57 @@ export function DataGrid(props: DataGridProps) {
         setRowSelection(nextSelection);
         return;
       }
+
+      // Plain Shift+Arrow on cells is handled elsewhere; only the jump here.
+      if (!toEdge) {
+        return;
+      }
+
+      const cellAnchor =
+        selectionStart ??
+        (focusedCell
+          ? toCellCoordinate(
+              focusedCell.rowIndex - focusRowIndexOffset,
+              focusedCell.columnId,
+            )
+          : null);
+
+      if (!cellAnchor || cellAnchor.rowIndex < 0 || rows.length === 0) {
+        return;
+      }
+
+      const current = selectionEnd ?? cellAnchor;
+      const nextRowIndex =
+        delta.rowDelta === 0
+          ? current.rowIndex
+          : delta.rowDelta > 0
+            ? rows.length - 1
+            : 0;
+      const nextColumnIndex =
+        delta.columnDelta === 0
+          ? current.columnIndex
+          : delta.columnDelta > 0
+            ? selectableColumnIds.length - 1
+            : 0;
+      const nextColumnId = selectableColumnIds[nextColumnIndex];
+
+      if (!nextColumnId) {
+        return;
+      }
+
+      event.preventDefault();
+      event.stopPropagation();
+      clearNativeTextSelection();
+      setCellSelection(cellAnchor, {
+        columnId: nextColumnId,
+        columnIndex: nextColumnIndex,
+        rowIndex: nextRowIndex,
+      });
+      // Keep the moved-to edge in view, like plain Shift+Arrow does.
+      onFocusedCellChange?.({
+        columnId: nextColumnId,
+        rowIndex: nextRowIndex + focusRowIndexOffset,
+      });
     };
 
     window.addEventListener("keydown", handleKeyboardSelection, true);
@@ -2302,9 +2425,16 @@ export function DataGrid(props: DataGridProps) {
     focusRowIndexOffset,
     focusedCell,
     hasRowSelection,
+    onFocusedCellChange,
+    rows.length,
+    selectableColumnIds,
+    selectionEnd,
+    selectionStart,
     selectSingleRowMode,
+    setCellSelection,
     setRowSelection,
     table,
+    toCellCoordinate,
   ]);
 
   const handleRowSelectionMouseDown = useCallback(
@@ -2459,6 +2589,23 @@ export function DataGrid(props: DataGridProps) {
     [clearCellSelectionState, rowSelectionState, selectSingleRowMode],
   );
 
+  function getCellShiftAnchor(): GridCellCoordinate | null {
+    if (selectionStartRef.current) {
+      return selectionStartRef.current;
+    }
+
+    if (!focusedCell) {
+      return null;
+    }
+
+    const rowIndex = focusedCell.rowIndex - focusRowIndexOffset;
+
+    // Staged (insert) rows sit above the grid rows; ranges only cover grid rows.
+    return rowIndex < 0
+      ? null
+      : toCellCoordinate(rowIndex, focusedCell.columnId);
+  }
+
   function handleCellMouseDown(
     event: ReactMouseEvent<unknown>,
     rowIndex: number,
@@ -2482,12 +2629,16 @@ export function DataGrid(props: DataGridProps) {
       return;
     }
 
-    if (event.shiftKey && selectionStartRef.current) {
+    // Like Excel: Shift+click selects the block from the active cell (the
+    // start of the current selection, or else the focused cell) to here.
+    const shiftAnchor = event.shiftKey ? getCellShiftAnchor() : null;
+
+    if (shiftAnchor) {
       clearNativeTextSelection();
-      setCellSelection(selectionStartRef.current, coordinate);
+      setCellSelection(shiftAnchor, coordinate);
       pointerSelectionRef.current = {
         anchor: coordinate,
-        base: selectionStartRef.current,
+        base: shiftAnchor,
         cellSelectionMode: true,
       };
       return;
@@ -2736,7 +2887,14 @@ export function DataGrid(props: DataGridProps) {
         style={cellStyle}
         withContextMenu={false}
         onMouseDown={(event) => {
-          if (!isRowSelectorCell) {
+          // Shift+click extends the selection and, like Excel, keeps focus on
+          // the cell it started from.
+          const extendsSelection =
+            event.shiftKey &&
+            event.button === 0 &&
+            getCellShiftAnchor() != null;
+
+          if (!isRowSelectorCell && !extendsSelection) {
             onFocusedCellChange?.({
               columnId: cell.column.id,
               rowIndex: visualRowIndex,

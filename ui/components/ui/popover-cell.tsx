@@ -197,7 +197,14 @@ export function usePopoverActions(actions: {
   const context = useContext(PopoverCellContext);
   const onSaveRef = useRef(onSave);
   onSaveRef.current = onSave;
+  // Set once Escape cancels: closing blurs the input, which the popover reads
+  // as an interaction outside, and that must not commit the cancelled edit.
+  const isCancellingRef = useRef(false);
   const commitIfChanged = useCallback(() => {
+    if (isCancellingRef.current) {
+      return;
+    }
+
     onSaveRef.current?.();
   }, []);
 
@@ -220,6 +227,7 @@ export function usePopoverActions(actions: {
   }, [context, onSave]);
 
   const handleCancel = useCallback(() => {
+    isCancellingRef.current = true;
     onCancel?.();
     blurActiveElement();
     context?.setOpen(false);
