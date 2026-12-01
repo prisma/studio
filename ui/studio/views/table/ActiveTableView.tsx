@@ -123,6 +123,7 @@ import {
   type BackRelationColumnMeta,
   getBackRelationColumns,
 } from "./back-relation-columns";
+import { bindPasteChanges, type BoundPasteChange } from "./bind-paste-changes";
 import {
   getNextInfinitePageRowTarget,
   INFINITE_SCROLL_BATCH_SIZE,
@@ -1160,6 +1161,9 @@ export function ActiveTableView(_props: ViewProps) {
   // When focus last arrived in the grid from somewhere else (another control,
   // another tab). Typing right after that is probably meant for elsewhere.
   const gridFocusGainedAtRef = useRef(0);
+  // Set when Studio itself moves focus into the grid on purpose (Insert row),
+  // so typing straight away isn't treated as a stray keystroke.
+  const skipNextGridFocusGraceRef = useRef(false);
 
   useEffect(() => {
     const isInGrid = (target: EventTarget | null) =>
@@ -1167,6 +1171,11 @@ export function ActiveTableView(_props: ViewProps) {
       target.closest('[data-grid-scroll-container="true"]') != null;
     const handleFocusIn = (event: FocusEvent) => {
       if (isInGrid(event.target) && !isInGrid(event.relatedTarget)) {
+        if (skipNextGridFocusGraceRef.current) {
+          skipNextGridFocusGraceRef.current = false;
+          return;
+        }
+
         gridFocusGainedAtRef.current = Date.now();
       }
     };
@@ -1377,10 +1386,14 @@ export function ActiveTableView(_props: ViewProps) {
   }
 
   function handlePasteSelection(changes: GridPasteChange[]) {
-    pasteConfirmation.request(changes);
+    // Bind to the row objects now: a large paste waits for confirmation, and
+    // the rows on screen may change before it is applied.
+    pasteConfirmation.request(bindPasteChanges(changes, rows));
   }
 
-  function applyPasteSelection(changes: GridPasteChange[]) {
+  function applyPasteSelection(
+    changes: BoundPasteChange<Record<string, unknown>>[],
+  ) {
     if (!activeTable || changes.length === 0) {
       return;
     }
@@ -1391,12 +1404,7 @@ export function ActiveTableView(_props: ViewProps) {
     >();
 
     for (const change of changes) {
-      const row = rows[change.rowIndex];
-
-      if (!row) {
-        continue;
-      }
-
+      const { row } = change;
       const column = activeTable.columns[change.columnId];
 
       if (!column || !canWriteToCell({ columnId: column.name, row })) {
@@ -1774,6 +1782,7 @@ export function ActiveTableView(_props: ViewProps) {
             // is focused, so typing starts editing it straight away.
             event.currentTarget.blur();
             newStagedRow();
+            skipNextGridFocusGraceRef.current = true;
             setGridFocusRequestId((previous) => previous + 1);
           }}
           disabled={isInserting > 0}
