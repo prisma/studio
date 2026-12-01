@@ -44,6 +44,7 @@ Close behavior rules:
 - Cancel action closes popover.
 - Clicking or focusing outside the editor MUST close the popover and stage the current value when the input has a real change.
 - Escape handling is controlled by `usePopoverActions`. Cancelling MUST NOT stage: closing blurs the input, which the popover reads as focus moving outside, so `usePopoverActions` ignores that interact-outside commit once cancel has started.
+- Saving or cancelling from the keyboard MUST leave keyboard focus in the grid. Staging a changed value closes the table view's editor synchronously and focuses the grid scroll container, so `usePopoverActions` only blurs the editor element that had focus before the save, and only if it still has focus. Blurring whatever is active afterwards would drop focus onto `<body>`, where typing-to-edit is ignored and Tab leaves the grid.
 
 Do not bypass these rules by manually toggling arbitrary local booleans.
 
