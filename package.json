@@ -168,7 +168,7 @@
     "test:data": "vitest --project data",
     "test:data:mysql": "STUDIO_MYSQL_TEST_URL=${STUDIO_MYSQL_TEST_URL:-mysql://root@localhost:15306/studio} vitest --project data data/mysql-core/adapter.test.ts data/mysql-core/dml.test.ts data/mysql-core/introspection.test.ts",
     "test:demo": "vitest --project demo",
-    "test:e2e": "vitest --passWithNoTests --project e2e",
+    "test:e2e": "STUDIO_RUN_E2E=1 vitest --passWithNoTests --project e2e",
     "streams:use-local": "node scripts/dev/install-local-streams.mjs",
     "streams:use-npm": "node scripts/dev/install-npm-streams.mjs",
     "release:prepare": "node scripts/release/prepare-release.mjs",
@@ -253,6 +253,7 @@
     "mysql2": "^3.16.1",
     "nuqs": "2.8.6",
     "pathe": "2.0.3",
+    "playwright": "1.60.0",
     "postcss": "8.5.6",
     "postcss-nested": "7.0.2",
     "postcss-prefix-selector": "2.1.1",
@@ -291,7 +292,11 @@
   "packageManager": "pnpm@8.15.9+sha512.499434c9d8fdd1a2794ebf4552b3b25c0a633abcee5bb15e7b5de90f32f47b513aca98cd5cfd001c31f0db454bc3804edccd578501e4ca293a6816166bbd9f81",
   "pnpm": {
     "overrides": {
-      "@tanstack/query-core": "5.90.19"
+      "@tanstack/query-core": "5.90.19",
+      "@alchemy.run/sigil>react": "19.2.4",
+      "@prisma/orm-toolchain>prettier": "3.9.9",
+      "eslint-plugin-prettier>prettier": "3.8.1",
+      "react-reconciler>react": "19.2.4"
     }
   },
   "dependencies": {
