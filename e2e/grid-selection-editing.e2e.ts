@@ -215,6 +215,18 @@ describe("cell editing", () => {
     expect(await stagedCellCount()).toBe(0);
   });
 
+  it("typing immediately after Insert row is not swallowed", async () => {
+    await newPage();
+    await openTable();
+
+    await page.getByRole("button", { name: /Insert row/ }).click();
+    await page.keyboard.type("bc");
+    await editorInput().waitFor();
+
+    await expect(editorInput().inputValue()).resolves.toBe("bc");
+    await page.keyboard.press("Escape");
+  });
+
   it("ignores typing when the focused cell is scrolled out of view", async () => {
     // Narrow enough that scrolling sideways takes the name column off screen.
     await newPage({ height: 600, width: 800 });
@@ -256,6 +268,24 @@ describe("cell editing", () => {
     await page.getByRole("button", { name: "no, cancel" }).click();
     await page.waitForTimeout(300);
     expect(await stagedCellCount()).toBe(0);
+  });
+});
+
+describe("cell ranges", () => {
+  // Regression guard: this already worked when review flagged it (the grid's own
+  // Shift+Arrow handler extends from the range end).
+  it("Shift+Down after a Shift-click extends the range from its far end", async () => {
+    await newPage();
+    await openTable();
+
+    await focusCell(1, "created_at");
+    await cell(3, "name").click({ modifiers: ["Shift"] });
+    const selected = () => page.locator('td[data-selected="true"]').count();
+    expect(await selected()).toBe(6);
+
+    await page.keyboard.press("Shift+ArrowDown");
+    // Rows 1-4 across created_at and name.
+    expect(await selected()).toBe(8);
   });
 });
 
