@@ -229,7 +229,9 @@ export function DateInput(props: DateInputProps) {
       second: number;
     }>,
   ) => {
-    let baseDate = dayjs(selectedDate);
+    // With no day selected (an empty value, or an editor opened empty), work
+    // from the month on screen. `dayjs(undefined)` would mean today.
+    let baseDate = dayjs(selectedDate ?? currentMonth);
 
     if (
       selectedDate &&

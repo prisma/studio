@@ -124,4 +124,34 @@ describe("DateInput", () => {
     expect(document.querySelectorAll(SELECTED_DAY).length).toBe(0);
     view.cleanup();
   });
+
+  it("keeps a year change on the displayed month after opening empty", () => {
+    // With no day selected, the year field used to start from today's date
+    // instead of the month the calendar shows (the stored February 2026).
+    const view = renderDateInput(
+      createColumn({ format: "YYYY-MM-DD", group: "datetime" }),
+      true,
+    );
+    const yearInput = [...document.querySelectorAll("input")].find(
+      (input) => input.value === "2026",
+    );
+    const draftInput = document.querySelector("input");
+
+    if (!yearInput || !draftInput) {
+      throw new Error("Could not find the year and draft inputs");
+    }
+
+    const setNativeValue = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      "value",
+    )?.set;
+
+    act(() => {
+      setNativeValue?.call(yearInput, "2025");
+      yearInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+
+    expect(draftInput.value).toBe("2025-02-24");
+    view.cleanup();
+  });
 });
