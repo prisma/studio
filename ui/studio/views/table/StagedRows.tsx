@@ -5,6 +5,7 @@ import {
   type Dispatch,
   type SetStateAction,
   useCallback,
+  useRef,
 } from "react";
 import { flushSync } from "react-dom";
 import { omit } from "remeda";
@@ -90,8 +91,17 @@ export function StagedRows(props: Props) {
     ]);
   }
 
+  // See `closePersistedEditor` in ActiveTableView: a closed editor can ask
+  // to close again from inside a layout effect, where flushSync must not run.
+  const activeEditorCellKeyRef = useRef(activeEditorCellKey);
+  activeEditorCellKeyRef.current = activeEditorCellKey;
+
   const closeInsertEditor = useCallback(
     (params: { columnId: string; editorCellKey: string; rowIndex: number }) => {
+      if (activeEditorCellKeyRef.current !== params.editorCellKey) {
+        return;
+      }
+
       flushSync(() => {
         setActiveEditorCellKey((current) =>
           current === params.editorCellKey ? null : current,

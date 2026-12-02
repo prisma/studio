@@ -230,6 +230,71 @@ describe("cell editing", () => {
     await page.keyboard.press("Escape");
   });
 
+  it("Backspace and Delete open an empty editor on the focused cell", async () => {
+    await newPage();
+    await openTable();
+
+    for (const key of ["Backspace", "Delete"]) {
+      await focusCell(4, "name");
+      await page.keyboard.press(key);
+      await editorInput().waitFor({ timeout: 3000 });
+      await expect(editorInput().inputValue()).resolves.toBe("");
+
+      // Nothing is staged until the user confirms, and Escape backs out.
+      await page.keyboard.press("Escape");
+      await page.waitForTimeout(300);
+      expect(await stagedCellCount()).toBe(0);
+      await expect(cell(4, "name").textContent()).resolves.toBe(
+        "Lighthouse Health",
+      );
+      // Move away so the next click focuses the cell instead of opening it.
+      await focusCell(5, "name");
+    }
+
+    // Typing after Backspace adds to the empty draft; Enter stages it.
+    await focusCell(4, "name");
+    await page.keyboard.press("Backspace");
+    await page.keyboard.type("New name");
+    await expect(editorInput().inputValue()).resolves.toBe("New name");
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(300);
+    expect(await stagedCellCount()).toBe(1);
+    await expect(cell(4, "name").textContent()).resolves.toBe("New name");
+    // Edits are only staged in this page and never saved.
+  });
+
+  it("closing an editor with the keyboard logs no React flushSync warning", async () => {
+    await newPage();
+    const flushSyncWarnings: string[] = [];
+    page.on("console", (message) => {
+      if (message.type() === "error" && message.text().includes("flushSync")) {
+        flushSyncWarnings.push(message.text());
+      }
+    });
+    await openTable();
+
+    await focusCell(2, "name");
+    await page.keyboard.type("q");
+    await editorInput().waitFor();
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(300);
+
+    await page.keyboard.type("r");
+    await editorInput().waitFor();
+    await page.keyboard.press("Tab");
+    await page.waitForTimeout(300);
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(300);
+
+    await page.getByRole("button", { name: /Insert row/ }).click();
+    await page.keyboard.type("bc");
+    await editorInput().waitFor();
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(300);
+
+    expect(flushSyncWarnings).toEqual([]);
+  });
+
   it("typing right after Insert row edits the new row without losing the first character", async () => {
     await newPage();
     await openTable();
