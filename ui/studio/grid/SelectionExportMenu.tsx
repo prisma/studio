@@ -1,6 +1,6 @@
 import type { RowSelectionState } from "@tanstack/react-table";
 import { ChevronDown, Copy } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { Button } from "../../components/ui/button";
 import {
@@ -49,7 +49,17 @@ export function SelectionExportMenu(props: SelectionExportMenuProps) {
   const selectedRowCount =
     Object.values(rowSelectionState).filter(Boolean).length;
 
-  if (cellSelectionRange == null && selectedRowCount === 0) {
+  const hasSelection = cellSelectionRange != null || selectedRowCount > 0;
+
+  // The menu hides itself without a selection but stays mounted. Close it
+  // then, so it does not reopen by itself when a selection comes back.
+  useEffect(() => {
+    if (!hasSelection) {
+      setOpen(false);
+    }
+  }, [hasSelection]);
+
+  if (!hasSelection) {
     return null;
   }
 

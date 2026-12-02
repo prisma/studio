@@ -99,6 +99,20 @@ function renderMenu(
       });
       container.remove();
     },
+    rerender(nextProps: Partial<Parameters<typeof SelectionExportMenu>[0]>) {
+      act(() => {
+        root.render(
+          <SelectionExportMenu
+            cellSelectionRange={null}
+            columnIds={["id", "email"]}
+            filenameBase="sql-result"
+            rows={ROWS}
+            rowSelectionState={{}}
+            {...nextProps}
+          />,
+        );
+      });
+    },
   };
 }
 
@@ -185,6 +199,26 @@ describe("SelectionExportMenu", () => {
     }
 
     expect(await blobArg.text()).toBe("id\nuser_1\nuser_2");
+
+    view.cleanup();
+  });
+
+  it("does not reopen by itself when a selection comes back", async () => {
+    // The menu hides itself while nothing is selected but stays mounted, so
+    // an open state left behind would reopen it on the next selection.
+    const view = renderMenu({ rowSelectionState: { "row-1": true } });
+
+    dispatchPointerClick(findButtonByText("Copy as"));
+    await flush();
+    expect(findMenuItemByText("copy csv")).toBeDefined();
+
+    view.rerender({ rowSelectionState: {} });
+    await flush();
+    view.rerender({ rowSelectionState: { "row-2": true } });
+    await flush();
+
+    expect(findButtonByText("Copy as")).toBeDefined();
+    expect(findMenuItemByText("copy csv")).toBeUndefined();
 
     view.cleanup();
   });
