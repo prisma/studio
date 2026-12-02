@@ -98,6 +98,19 @@ export function TimeInput(props: TimeInputProps) {
   const { handleCancel, handleKeyDown, handleSave } = usePopoverActions({
     onNavigate,
     onSave: () => {
+      // An empty draft on an optional column means "no value". Decide that
+      // before formatting: an empty time formats as midnight, which would
+      // make clearing a stored 00:00:00 look like no change.
+      if (!inputValue && !(isRequired && !fkColumn)) {
+        if (value == null) {
+          return false;
+        }
+
+        onSubmit(emptyValue);
+
+        return true;
+      }
+
       const formattedInputValue =
         !inputValue && isRequired && !fkColumn
           ? getDate0(format)
