@@ -3,8 +3,11 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { Schema } from "../../data/adapter";
-import { PRISMA_TABLES_SCHEMAS } from "../../data/prisma-tables-schema";
+import type { Column, Schema } from "../../data/adapter";
+import {
+  PRISMA_LEDGER_COLUMNS,
+  PRISMA_TABLES_SCHEMAS,
+} from "../../data/prisma-tables-schema";
 import { useHasMigrationHistory, useMigrations } from "./use-migrations";
 
 const rawMock =
@@ -23,13 +26,50 @@ vi.mock("./use-introspection", () => ({
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true;
 
-function introspectedSchema(name: string, tableNames: string[]): Schema {
+function textColumn(
+  location: Pick<Column, "schema" | "table" | "name">,
+): Column {
+  return {
+    ...location,
+    datatype: {
+      group: "string",
+      isArray: false,
+      isNative: true,
+      name: "text",
+      options: [],
+      schema: "pg_catalog",
+    },
+    defaultValue: null,
+    fkColumn: null,
+    fkSchema: null,
+    fkTable: null,
+    isAutoincrement: false,
+    isComputed: false,
+    isRequired: true,
+    nullable: false,
+    pkPosition: null,
+  };
+}
+
+function introspectedSchema(
+  name: string,
+  tables: Record<string, readonly string[]>,
+): Schema {
   return {
     name,
     tables: Object.fromEntries(
-      tableNames.map((table) => [
+      Object.entries(tables).map(([table, columns]) => [
         table,
-        { columns: {}, name: table, schema: name },
+        {
+          columns: Object.fromEntries(
+            columns.map((column) => [
+              column,
+              textColumn({ schema: name, table, name: column }),
+            ]),
+          ),
+          name: table,
+          schema: name,
+        },
       ]),
     ),
   };
@@ -83,8 +123,11 @@ describe.each(PRISMA_TABLES_SCHEMAS)(
         (candidate) => candidate !== schema,
       );
       schemasMock.mockReturnValue({
-        public: introspectedSchema("public", ["User"]),
-        [schema]: introspectedSchema(schema, ["ledger", "contract"]),
+        public: introspectedSchema("public", { User: [] }),
+        [schema]: introspectedSchema(schema, {
+          ledger: PRISMA_LEDGER_COLUMNS,
+          contract: [],
+        }),
       });
       rawMock.mockResolvedValue([null, { rows: [] }]);
 

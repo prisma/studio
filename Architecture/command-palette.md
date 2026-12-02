@@ -42,7 +42,8 @@ This document is normative for the Studio `Cmd/Ctrl+K` command palette.
 
 ## Appearance Action Rules
 
-- Appearance palette controls MUST write through the shared Studio UI state in [`ui/studio/context.tsx`](../ui/studio/context.tsx); they MUST NOT introduce a second theme store.
+- Appearance palette controls MUST write through `setThemeMode` in [`ui/studio/context.tsx`](../ui/studio/context.tsx); they MUST NOT introduce a second theme store.
+- When the host sets `themeMode`, palette changes MUST go to the host through `onThemeModeChange`. If the host does not pass that callback, the appearance section MUST be hidden.
 - The `Match system theme` control MUST behave as an on/off toggle. Turning it on MUST switch Studio back to the persisted `system` theme mode. Turning it off MUST keep the current resolved appearance by persisting either `light` or `dark`.
 - When `Match system theme` is on, the manual `Studio theme` control MUST be disabled so the system color scheme is the only active theme source, with host document class fallback only when media queries are unavailable.
 - The `Studio theme` control MUST persist explicit Studio-local `light` and `dark` overrides so embedded hosts cannot immediately overwrite them through incidental document-class churn.

@@ -133,6 +133,33 @@ Because `useUiState` is backed by a TanStack DB local collection (`uiLocalStateC
 - As soon as interaction commits to row selection, machine mode MUST become `row`.
 - At any commit point, there MUST be only one active mode in UI and state.
 
+## Cell Range Column Order
+
+- A cell coordinate's `columnIndex` is the column's position in the order the grid displays: left-pinned columns, then center columns, then right-pinned columns, without the row selector (`__ps_select`). `DataGrid` builds this list (`selectableColumnIds`) from `getLeftVisibleLeafColumns()`, `getCenterVisibleLeafColumns()` and `getRightVisibleLeafColumns()`.
+- Do not use `table.getVisibleLeafColumns()` for selection: in TanStack Table 8 it ignores pinning, so a pinned column would sit at its definition position in ranges while being drawn first.
+- Every consumer of a cell range uses the same list: range rendering (`isCellInRange`), Shift+Arrow, drag, Shift-click, Cmd/Ctrl+A, Cmd/Ctrl+Shift+Arrow, copy (`buildClipboardText`) and paste (`buildPasteChanges`). The table view's focused-cell navigation and selection export (`getSelectionExportColumnIds` in `ActiveTableView`) build the same pinned-first order from the grid's column order and pinning state.
+- Pinning or unpinning a column changes this list, so it resets the selection like any other column-set change.
+
+## Cell Range Keyboard And Pointer Shortcuts
+
+- Shift-click on a cell selects the block from the active cell to the clicked cell: the start of the current cell range, or else the focused cell. Focus stays on the starting cell, like a spreadsheet.
+- Cmd/Ctrl+A selects every cell on the loaded page once the grid is in use (a cell has focus or something is selected); otherwise the browser keeps the shortcut. It selects cells, not rows, so it can be copied but never enables row actions such as delete.
+- Cmd/Ctrl+Shift+Arrow extends the cell range to the edge of the loaded rows or columns in that direction and moves focus there so it stays in view.
+- Pasting into a selection that would change more than `LARGE_PASTE_CELL_COUNT` (20) writable cells asks for confirmation first (`usePasteConfirmation` in the table view), because a single copied value fills the whole selection.
+
+## Row Selector Column
+
+- The grid owns the row-selector (`__ps_select`) cell's content: `DataGrid` renders a decorative `Checkbox` marker into it, so every view gets the same marker without defining it in its column defs.
+- The marker is non-interactive (`aria-hidden`, `tabIndex={-1}`, `pointer-events-none`). The cell's pointer handlers stay the only input path, and they go through the row transitions above.
+- The header selector cell shows the same marker: checked when every visible row is selected, indeterminate when some are, empty when none are. Clicking it clears row mode when any row is selected, and selects all rows otherwise.
+- A plain click on an unticked row selects only that row (replacing any selection) and can drag to select a range, which also replaces the selection. A plain click on a ticked row unticks just that row, but a drag that starts there selects the dragged range instead (replacing the selection), like a spreadsheet.
+- Cmd/Ctrl-click adds or removes just that row and may start a drag that repeats it over a range.
+- Shift-click selects every row from the range anchor to the clicked row. The anchor (`rowRangeAnchorRef`) survives mouseup, unlike the drag anchor, and stores the selection to keep beside the range (`base`), so a second Shift-click replaces the range instead of growing it while rows picked with Cmd/Ctrl-click stay selected. `rowRangeEndRef` remembers the far end of the range.
+- Keyboard row selection is a capture-phase `keydown` listener in `DataGrid`, so the table view's Shift+Arrow cell selection doesn't also run: Shift+Space selects the focused cell's row (setting the anchor), Shift+Up/Down moves the range end by one row, and Cmd/Ctrl+Shift+Up/Down moves it to the first or last loaded row. Focus stays on the cell where the range started.
+- Selection is exposed to assistive tech without making the marker interactive: the checkbox stays `aria-hidden`, each selector cell carries visually hidden text ("Selected" / "Not selected"), the selector header is named "Row selection", and `DataGrid` renders one polite `role="status"` region (`data-row-selection-status`) that announces the selected-row count after each change. The grid is a plain `<table>`, so `aria-selected` on rows is not used.
+- A drag is applied on top of the selection as it stood right after the press (`rowSelectionDragBaseRef`, empty for a plain press, which replaces the selection). With Cmd/Ctrl the drag repeats what the click did (`rowSelectionDragModeRef`): a click that ticks a row adds the dragged range, a click that unticks one removes it. Shift-click never starts a drag.
+- When the grid's set of row ids changes (for example a new SQL result), any row drag in progress is cancelled, because its saved base and anchor refer to the old rows.
+
 ## Testing Requirements
 
 Any change to selection behavior MUST update tests in both layers:

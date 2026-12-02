@@ -18,6 +18,9 @@ const maxWorkers =
   process.env.VITEST_MAX_WORKERS ?? (process.env.CI ? "50%" : "2");
 const includeHeavyLocalTests =
   process.env.STUDIO_INCLUDE_HEAVY_LOCAL_TESTS === "1";
+// Browser end-to-end tests start their own demo and Chromium, so they only run
+// through `pnpm test:e2e`, not the default `pnpm test`.
+const runE2eTests = process.env.STUDIO_RUN_E2E === "1";
 const localTestExcludes = includeHeavyLocalTests
   ? []
   : [
@@ -101,8 +104,10 @@ export default defineConfig({
         test: {
           environment: "node",
           exclude: [...configDefaults.exclude, ...localTestExcludes],
-          include: ["**/*.e2e.{ts,tsx}"],
+          hookTimeout: 300_000,
+          include: runE2eTests ? ["**/*.e2e.{ts,tsx}"] : [],
           name: "e2e",
+          testTimeout: 60_000,
           //   browser: {
           //     enabled: true,
           //     headless: true,

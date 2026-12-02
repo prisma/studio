@@ -1,3 +1,5 @@
+import { type FocusEvent, useRef } from "react";
+
 import type { Column } from "../../../data/adapter";
 import { Input } from "../../components/ui/input";
 import { usePopoverActions } from "../../components/ui/popover-cell";
@@ -8,6 +10,7 @@ import { useInput } from "./use-input";
 export interface RawInputProps {
   column: Column;
   context: "edit" | "insert";
+  initialDraft?: string;
   onNavigate?: (direction: CellEditNavigationDirection) => void;
   onSubmit: (value: string | null | undefined) => void;
   readonly: boolean;
@@ -19,6 +22,7 @@ export function RawInput(props: RawInputProps) {
   const {
     column,
     context,
+    initialDraft,
     onNavigate,
     onSubmit,
     readonly,
@@ -36,8 +40,23 @@ export function RawInput(props: RawInputProps) {
         : "";
 
   const { handleOnChange, value: inputValue } = useInput({
-    initialValue: valueAsString,
+    initialValue: initialDraft ?? valueAsString,
   });
+  // A typed first character opens the editor; keep the caret after it so
+  // the next keystrokes add to it instead of replacing the selected text.
+  const keepCaretAfterDraftRef = useRef(initialDraft !== undefined);
+  const handleFocus = (event: FocusEvent<HTMLInputElement>) => {
+    if (!keepCaretAfterDraftRef.current) {
+      return;
+    }
+
+    keepCaretAfterDraftRef.current = false;
+    const input = event.currentTarget;
+    requestAnimationFrame(() => {
+      const end = input.value.length;
+      input.setSelectionRange(end, end);
+    });
+  };
 
   const { handleSave, handleCancel, handleKeyDown } = usePopoverActions({
     onNavigate,
@@ -61,6 +80,7 @@ export function RawInput(props: RawInputProps) {
         disabled={readonly}
         onChange={handleOnChange}
         required={isRequired}
+        onFocus={handleFocus}
         type="text"
         value={inputValue}
       />
