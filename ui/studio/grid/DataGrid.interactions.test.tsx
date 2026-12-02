@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { TableHead } from "../../components/ui/table";
 import { Cell, type CellProps } from "../cell/Cell";
+import type { GridPasteChange } from "./cell-selection";
 import { DataGrid } from "./DataGrid";
 import {
   createReadOnlyColumns,
@@ -24,6 +25,25 @@ import {
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true;
 
+function EditableCell(props: {
+  cellProps: Omit<CellProps, "children" | "ref">;
+  editorKey: string;
+  value: string;
+}) {
+  const { cellProps, editorKey, value } = props;
+  const [isEditorOpen, setIsEditorOpen] = useState(false);
+
+  return (
+    <Cell {...cellProps} onClick={() => setIsEditorOpen(true)}>
+      {isEditorOpen ? (
+        <span data-editor-open={editorKey}>editor-open</span>
+      ) : (
+        value
+      )}
+    </Cell>
+  );
+}
+
 function createEditableColumns(): GridColumnDef[] {
   return [
     {
@@ -35,25 +55,16 @@ function createEditableColumns(): GridColumnDef[] {
         );
       },
       cell({ cell }) {
-        return function EditableCell(
-          props: Omit<CellProps, "children" | "ref">,
-        ) {
-          const [isEditorOpen, setIsEditorOpen] = useState(false);
-
-          return (
-            <Cell {...props} onClick={() => setIsEditorOpen(true)}>
-              {isEditorOpen ? (
-                <span
-                  data-editor-open={`editor-${cell.row.index}-${cell.column.id}`}
-                >
-                  editor-open
-                </span>
-              ) : (
-                String(cell.getValue() ?? "")
-              )}
-            </Cell>
-          );
-        };
+        // Column render functions must not call hooks (they are called as
+        // plain functions by GridCellRenderer), so editor state lives in a
+        // named component.
+        return (props: Omit<CellProps, "children" | "ref">) => (
+          <EditableCell
+            cellProps={props}
+            editorKey={`editor-${cell.row.index}-${cell.column.id}`}
+            value={String(cell.getValue() ?? "")}
+          />
+        );
       },
     },
   ];
@@ -61,6 +72,7 @@ function createEditableColumns(): GridColumnDef[] {
 
 function renderGrid(args?: {
   columnDefs?: GridColumnDef[];
+  focusRowIndexOffset?: number;
   focusScrollContainerKey?: number;
   focusedCell?: {
     columnId: string;
@@ -77,7 +89,9 @@ function renderGrid(args?: {
     } | null,
   ) => void;
   onLoadMoreRows?: () => void;
+  onPasteSelection?: (changes: GridPasteChange[]) => void;
   pageCount?: number;
+  pinnedColumnIds?: string[];
   rows?: GridRow[];
 }) {
   const container = document.createElement("div");
@@ -116,6 +130,7 @@ function renderGrid(args?: {
               Record<string, unknown>
             >[]
           }
+          focusRowIndexOffset={args?.focusRowIndexOffset}
           focusScrollContainerKey={args?.focusScrollContainerKey}
           focusedCell={manageFocusedCell ? focusedCell : args?.focusedCell}
           isFetching={false}
@@ -133,6 +148,7 @@ function renderGrid(args?: {
           onInfiniteScrollEnabledChange={args?.onInfiniteScrollEnabledChange}
           onLoadMoreRows={args?.onLoadMoreRows}
           onPaginationChange={vi.fn()}
+          onPasteSelection={args?.onPasteSelection}
           onRowSelectionChange={(updater) => {
             setRowSelectionState((previous) => {
               return typeof updater === "function"
@@ -142,6 +158,7 @@ function renderGrid(args?: {
           }}
           pageCount={args?.pageCount ?? 1}
           paginationState={{ pageIndex: 0, pageSize: 20 }}
+          pinnedColumnIds={args?.pinnedColumnIds}
           rows={args?.rows ?? rows}
           rowSelectionState={rowSelectionState}
         />
@@ -218,14 +235,22 @@ function renderGridWithSelectionScope(args?: {
   document.body.appendChild(container);
   const root = createRoot(container);
   let setSelectionScopeKey: ((nextKey: string) => void) | undefined;
+  let replaceRowsAndClearSelection: ((nextRows: GridRow[]) => void) | undefined;
 
   function GridHarness() {
     const [rowSelectionState, setRowSelectionState] =
       useState<RowSelectionState>({});
     const [selectionScopeKey, setSelectionScopeKeyState] = useState("table_a");
+    const [replacedRows, setReplacedRows] = useState<GridRow[] | null>(null);
     const scopeConfig = args?.scopeConfigs?.[selectionScopeKey];
 
     setSelectionScopeKey = setSelectionScopeKeyState;
+    // Like SqlView when a new result arrives: new rows, same scope key, and
+    // the row selection is cleared by the host.
+    replaceRowsAndClearSelection = (nextRows) => {
+      setReplacedRows(nextRows);
+      setRowSelectionState({});
+    };
 
     return (
       <div
@@ -253,7 +278,7 @@ function renderGridWithSelectionScope(args?: {
           }}
           pageCount={1}
           paginationState={{ pageIndex: 0, pageSize: 20 }}
-          rows={scopeConfig?.rows ?? args?.rows ?? rows}
+          rows={replacedRows ?? scopeConfig?.rows ?? args?.rows ?? rows}
           rowSelectionState={rowSelectionState}
           selectionScopeKey={selectionScopeKey}
         />
@@ -303,11 +328,22 @@ function renderGridWithSelectionScope(args?: {
     container.remove();
   }
 
+  function replaceRows(nextRows: GridRow[]) {
+    act(() => {
+      if (!replaceRowsAndClearSelection) {
+        throw new Error("Could not replace rows");
+      }
+
+      replaceRowsAndClearSelection(nextRows);
+    });
+  }
+
   return {
     cleanup,
     container,
     getCell,
     getSelectedRowCount,
+    replaceRows,
     switchSelectionScope,
   };
 }
@@ -359,6 +395,289 @@ describe("DataGrid interactions", () => {
     expect(container.querySelectorAll('td[data-selected="true"]')).toHaveLength(
       2,
     );
+
+    cleanup();
+  });
+
+  it("selects the block from the focused cell to a Shift+clicked cell and keeps focus on the start, like Excel", () => {
+    createSelection({ isCollapsed: true });
+
+    const { cleanup, getCell, container } = renderGrid({
+      manageFocusedCell: true,
+    });
+
+    dispatchMouse(getCell(0, "id"), "mousedown", { button: 0 });
+    dispatchMouse(window, "mouseup");
+    expect(getCell(0, "id").dataset.focused).toBe("true");
+    expect(container.querySelectorAll('td[data-selected="true"]')).toHaveLength(
+      0,
+    );
+
+    dispatchMouse(getCell(2, "name"), "mousedown", {
+      button: 0,
+      shiftKey: true,
+    });
+    dispatchMouse(window, "mouseup");
+
+    // Rows 0–2 across id and name.
+    expect(container.querySelectorAll('td[data-selected="true"]')).toHaveLength(
+      6,
+    );
+    expect(getCell(0, "id").dataset.focused).toBe("true");
+    expect(getCell(2, "name").dataset.focused).toBeUndefined();
+
+    cleanup();
+  });
+
+  it("selects every cell with Cmd/Ctrl+A once the grid has focus, like Excel", () => {
+    createSelection({ isCollapsed: true });
+
+    const { cleanup, getCell, container } = renderGrid({
+      manageFocusedCell: true,
+    });
+    const dataCells = () =>
+      container.querySelectorAll(
+        'tbody td[data-grid-column-id]:not([data-grid-column-id="__ps_select"])',
+      );
+    const selectedCells = () =>
+      container.querySelectorAll('td[data-selected="true"]');
+
+    // Without focus in the grid, Cmd+A is left to the browser.
+    dispatchKeyboard("a", { metaKey: true });
+    expect(selectedCells()).toHaveLength(0);
+
+    dispatchMouse(getCell(1, "id"), "mousedown", { button: 0 });
+    dispatchMouse(window, "mouseup");
+
+    dispatchKeyboard("a", { metaKey: true });
+    expect(dataCells().length).toBeGreaterThan(0);
+    expect(selectedCells()).toHaveLength(dataCells().length);
+
+    dispatchKeyboard("Escape");
+    expect(selectedCells()).toHaveLength(0);
+
+    dispatchKeyboard("a", { ctrlKey: true });
+    expect(selectedCells()).toHaveLength(dataCells().length);
+
+    cleanup();
+  });
+
+  it("selects the focused cell's row with Shift+Space and extends rows with Shift+Up/Down, like Excel", () => {
+    createSelection({ isCollapsed: true });
+
+    const { cleanup, getCell } = renderGrid({
+      columnDefs: createReadOnlyColumns({ includeRowSelector: true }),
+      manageFocusedCell: true,
+    });
+    const selectedRows = () =>
+      [0, 1, 2].filter(
+        (rowIndex) =>
+          getCell(rowIndex, "__ps_select").closest("tr")?.dataset
+            .rowSelected === "true",
+      );
+
+    dispatchMouse(getCell(1, "id"), "mousedown", { button: 0 });
+    dispatchMouse(window, "mouseup");
+    expect(selectedRows()).toEqual([]);
+
+    dispatchKeyboard(" ", { shiftKey: true });
+    expect(selectedRows()).toEqual([1]);
+
+    dispatchKeyboard("ArrowDown", { shiftKey: true });
+    expect(selectedRows()).toEqual([1, 2]);
+
+    // Going back past the start extends the other way, like Excel.
+    dispatchKeyboard("ArrowUp", { shiftKey: true });
+    dispatchKeyboard("ArrowUp", { shiftKey: true });
+    expect(selectedRows()).toEqual([0, 1]);
+
+    // Focus stays on the cell the selection started from.
+    expect(getCell(1, "id").dataset.focused).toBe("true");
+
+    cleanup();
+  });
+
+  it("does not bring back rows a drag dropped when Shift-clicking afterwards", () => {
+    createSelection({ isCollapsed: true });
+
+    const { cleanup, getCell } = renderGrid({
+      columnDefs: createReadOnlyColumns({ includeRowSelector: true }),
+    });
+    const selectedRows = () =>
+      [0, 1, 2].filter(
+        (rowIndex) =>
+          getCell(rowIndex, "__ps_select").closest("tr")?.dataset
+            .rowSelected === "true",
+      );
+
+    dispatchMouse(getCell(0, "__ps_select"), "mousedown", { button: 0 });
+    dispatchMouse(getCell(2, "__ps_select"), "mouseover", { button: 0 });
+    dispatchMouse(window, "mouseup");
+    expect(selectedRows()).toEqual([0, 1, 2]);
+
+    // A plain drag from ticked row 1 replaces the selection with rows 1–2.
+    dispatchMouse(getCell(1, "__ps_select"), "mousedown", { button: 0 });
+    dispatchMouse(getCell(2, "__ps_select"), "mouseover", { button: 0 });
+    dispatchMouse(window, "mouseup");
+    expect(selectedRows()).toEqual([1, 2]);
+
+    // Shift-click ranges from the drag's start and must not restore row 0.
+    dispatchMouse(getCell(2, "__ps_select"), "mousedown", {
+      button: 0,
+      shiftKey: true,
+    });
+    dispatchMouse(window, "mouseup");
+    expect(selectedRows()).toEqual([1, 2]);
+
+    cleanup();
+  });
+
+  it("extends a dragged row range from its far end with Shift+Down", () => {
+    createSelection({ isCollapsed: true });
+
+    const { cleanup, getCell } = renderGrid({
+      columnDefs: createReadOnlyColumns({ includeRowSelector: true }),
+    });
+    const selectedRows = () =>
+      [0, 1, 2].filter(
+        (rowIndex) =>
+          getCell(rowIndex, "__ps_select").closest("tr")?.dataset
+            .rowSelected === "true",
+      );
+
+    dispatchMouse(getCell(0, "__ps_select"), "mousedown", { button: 0 });
+    dispatchMouse(getCell(1, "__ps_select"), "mouseover", { button: 0 });
+    dispatchMouse(window, "mouseup");
+    expect(selectedRows()).toEqual([0, 1]);
+
+    dispatchKeyboard("ArrowDown", { shiftKey: true });
+    expect(selectedRows()).toEqual([0, 1, 2]);
+
+    cleanup();
+  });
+
+  it("leaves Shift+Space alone when no cell has focus", () => {
+    createSelection({ isCollapsed: true });
+
+    const { cleanup, getSelectedRowCount } = renderGrid({
+      columnDefs: createReadOnlyColumns({ includeRowSelector: true }),
+      manageFocusedCell: true,
+    });
+
+    dispatchKeyboard(" ", { shiftKey: true });
+    expect(getSelectedRowCount()).toBe(0);
+
+    cleanup();
+  });
+
+  it("extends a cell selection to the edge of the loaded rows and columns with Cmd/Ctrl+Shift+Arrow", () => {
+    createSelection({ isCollapsed: true });
+
+    const { cleanup, getCell, container } = renderGrid({
+      manageFocusedCell: true,
+    });
+    const selectedCells = () =>
+      [...container.querySelectorAll<HTMLElement>('td[data-selected="true"]')]
+        .map(
+          (cell) => `${cell.dataset.gridRowIndex}:${cell.dataset.gridColumnId}`,
+        )
+        .sort();
+
+    dispatchMouse(getCell(0, "id"), "mousedown", { button: 0 });
+    dispatchMouse(window, "mouseup");
+
+    dispatchKeyboard("ArrowDown", { metaKey: true, shiftKey: true });
+    expect(selectedCells()).toEqual(["0:id", "1:id", "2:id"]);
+
+    dispatchKeyboard("ArrowRight", { ctrlKey: true, shiftKey: true });
+    expect(selectedCells()).toEqual([
+      "0:id",
+      "0:name",
+      "1:id",
+      "1:name",
+      "2:id",
+      "2:name",
+    ]);
+
+    cleanup();
+  });
+
+  it("extends a row selection to the first or last loaded row with Cmd/Ctrl+Shift+Up/Down", () => {
+    createSelection({ isCollapsed: true });
+
+    const { cleanup, getCell } = renderGrid({
+      columnDefs: createReadOnlyColumns({ includeRowSelector: true }),
+      manageFocusedCell: true,
+    });
+    const selectedRows = () =>
+      [0, 1, 2].filter(
+        (rowIndex) =>
+          getCell(rowIndex, "__ps_select").closest("tr")?.dataset
+            .rowSelected === "true",
+      );
+
+    dispatchMouse(getCell(1, "id"), "mousedown", { button: 0 });
+    dispatchMouse(window, "mouseup");
+    dispatchKeyboard(" ", { shiftKey: true });
+    expect(selectedRows()).toEqual([1]);
+
+    dispatchKeyboard("ArrowDown", { metaKey: true, shiftKey: true });
+    expect(selectedRows()).toEqual([1, 2]);
+
+    dispatchKeyboard("ArrowUp", { metaKey: true, shiftKey: true });
+    expect(selectedRows()).toEqual([0, 1]);
+
+    cleanup();
+  });
+
+  it("keeps the new cell range when Cmd/Ctrl+A replaces a row selection", () => {
+    createSelection({ isCollapsed: true });
+
+    const { cleanup, getCell, container, getSelectedRowCount } = renderGrid({
+      columnDefs: createReadOnlyColumns({ includeRowSelector: true }),
+      manageFocusedCell: true,
+    });
+    const dataCells = () =>
+      container.querySelectorAll(
+        'tbody td[data-grid-column-id]:not([data-grid-column-id="__ps_select"])',
+      );
+
+    dispatchMouse(getCell(1, "__ps_select"), "mousedown", { button: 0 });
+    dispatchMouse(window, "mouseup");
+    expect(getSelectedRowCount()).toBe(1);
+
+    dispatchKeyboard("a", { metaKey: true });
+
+    expect(getSelectedRowCount()).toBe(0);
+    expect(container.querySelectorAll('td[data-selected="true"]')).toHaveLength(
+      dataCells().length,
+    );
+
+    cleanup();
+  });
+
+  it("does not build cell ranges from a focused staged (insert) row", () => {
+    createSelection({ isCollapsed: true });
+
+    // Two staged rows sit above the grid rows, so visual row 0 is staged.
+    const { cleanup, getCell, container } = renderGrid({
+      focusRowIndexOffset: 2,
+      focusedCell: { columnId: "id", rowIndex: 0 },
+    });
+    const selectedCells = () =>
+      container.querySelectorAll('td[data-selected="true"]');
+
+    dispatchKeyboard("ArrowRight", { metaKey: true, shiftKey: true });
+    expect(selectedCells()).toHaveLength(0);
+
+    // Shift-click from a staged focus acts like a plain click, not a range
+    // anchored at a negative row.
+    dispatchMouse(getCell(1, "name"), "mousedown", {
+      button: 0,
+      shiftKey: true,
+    });
+    dispatchMouse(window, "mouseup");
+    expect(selectedCells()).toHaveLength(0);
 
     cleanup();
   });
@@ -994,6 +1313,29 @@ describe("DataGrid interactions", () => {
     }
   });
 
+  it("shows a selected cell range as a tint with no borders, like row selection", () => {
+    createSelection({ isCollapsed: true });
+
+    const { cleanup, getCell, container } = renderGrid();
+
+    dispatchMouse(getCell(0, "id"), "mousedown", { button: 0 });
+    dispatchMouse(getCell(1, "name"), "mouseover", { button: 0 });
+    dispatchMouse(window, "mouseup");
+
+    const selectedCells = [
+      ...container.querySelectorAll<HTMLElement>('td[data-selected="true"]'),
+    ];
+
+    expect(selectedCells).toHaveLength(4);
+
+    for (const cell of selectedCells) {
+      expect(cell.className).not.toMatch(/\bring-/);
+      expect(cell.style.boxShadow).toBe("");
+    }
+
+    cleanup();
+  });
+
   it("clears selected cells with Escape when not editing", () => {
     createSelection({ isCollapsed: true });
 
@@ -1095,6 +1437,316 @@ describe("DataGrid interactions", () => {
     cleanup();
   });
 
+  it("marks selected rows with a checked checkbox in the row-selector cell", () => {
+    createSelection({ isCollapsed: true });
+
+    const { cleanup, getCell } = renderGrid({
+      columnDefs: createReadOnlyColumns({ includeRowSelector: true }),
+    });
+
+    dispatchMouse(getCell(1, "__ps_select"), "mousedown", { button: 0 });
+    dispatchMouse(window, "mouseup");
+
+    expect(
+      getCell(1, "__ps_select")
+        .querySelector('[role="checkbox"]')
+        ?.getAttribute("aria-checked"),
+    ).toBe("true");
+    expect(
+      getCell(0, "__ps_select")
+        .querySelector('[role="checkbox"]')
+        ?.getAttribute("aria-checked"),
+    ).toBe("false");
+
+    cleanup();
+  });
+
+  it("unselects the row when clicking the selector of the only selected row again", () => {
+    createSelection({ isCollapsed: true });
+
+    const { cleanup, container, getCell, getSelectedRowCount } = renderGrid({
+      columnDefs: createReadOnlyColumns({ includeRowSelector: true }),
+    });
+
+    dispatchMouse(getCell(1, "__ps_select"), "mousedown", { button: 0 });
+    dispatchMouse(window, "mouseup");
+    expect(getSelectedRowCount()).toBe(1);
+
+    dispatchMouse(getCell(1, "__ps_select"), "mousedown", { button: 0 });
+    dispatchMouse(window, "mouseup");
+
+    expect(getSelectedRowCount()).toBe(0);
+    expect(
+      container.querySelectorAll('tr[data-row-selected="true"]'),
+    ).toHaveLength(0);
+
+    cleanup();
+  });
+
+  it("moves the selection to an unselected row on a plain click and unticks a selected row", () => {
+    createSelection({ isCollapsed: true });
+
+    const { cleanup, getCell, getSelectedRowCount } = renderGrid({
+      columnDefs: createReadOnlyColumns({ includeRowSelector: true }),
+    });
+    const isSelected = (rowIndex: number) =>
+      getCell(rowIndex, "__ps_select").closest("tr")?.dataset.rowSelected ===
+      "true";
+
+    dispatchMouse(getCell(0, "__ps_select"), "mousedown", { button: 0 });
+    dispatchMouse(window, "mouseup");
+    dispatchMouse(getCell(1, "__ps_select"), "mousedown", { button: 0 });
+    dispatchMouse(window, "mouseup");
+
+    expect(getSelectedRowCount()).toBe(1);
+    expect(isSelected(0)).toBe(false);
+    expect(isSelected(1)).toBe(true);
+
+    dispatchMouse(getCell(2, "__ps_select"), "mousedown", {
+      button: 0,
+      metaKey: true,
+    });
+    dispatchMouse(window, "mouseup");
+    expect(getSelectedRowCount()).toBe(2);
+
+    dispatchMouse(getCell(2, "__ps_select"), "mousedown", { button: 0 });
+    dispatchMouse(window, "mouseup");
+
+    expect(getSelectedRowCount()).toBe(1);
+    expect(isSelected(1)).toBe(true);
+    expect(isSelected(2)).toBe(false);
+
+    cleanup();
+  });
+
+  it("tells screen readers which rows are selected", () => {
+    createSelection({ isCollapsed: true });
+
+    const { cleanup, getCell } = renderGrid({
+      columnDefs: createReadOnlyColumns({ includeRowSelector: true }),
+    });
+
+    const getSpokenState = (rowIndex: number) =>
+      getCell(rowIndex, "__ps_select")
+        .querySelector(".sr-only")
+        ?.textContent?.trim();
+
+    expect(getSpokenState(0)).toBe("Not selected");
+
+    dispatchMouse(getCell(0, "__ps_select"), "mousedown", { button: 0 });
+    dispatchMouse(window, "mouseup");
+
+    expect(getSpokenState(0)).toBe("Selected");
+    expect(getSpokenState(1)).toBe("Not selected");
+    expect(
+      getCell(0, "__ps_select")
+        .querySelector('[role="checkbox"]')
+        ?.closest('[aria-hidden="true"]'),
+    ).not.toBeNull();
+
+    cleanup();
+  });
+
+  it("announces row selection changes in a polite live region", () => {
+    createSelection({ isCollapsed: true });
+
+    const { cleanup, container, getCell } = renderGrid({
+      columnDefs: createReadOnlyColumns({ includeRowSelector: true }),
+    });
+
+    const getAnnouncement = () =>
+      container
+        .querySelector('[data-row-selection-status][aria-live="polite"]')
+        ?.textContent?.trim();
+
+    expect(getAnnouncement()).toBe("");
+
+    dispatchMouse(getCell(0, "__ps_select"), "mousedown", { button: 0 });
+    dispatchMouse(window, "mouseup");
+    expect(getAnnouncement()).toBe("1 row selected");
+
+    dispatchMouse(getCell(1, "__ps_select"), "mousedown", {
+      button: 0,
+      metaKey: true,
+    });
+    dispatchMouse(window, "mouseup");
+    expect(getAnnouncement()).toBe("2 rows selected");
+
+    dispatchKeyboard("Escape");
+    expect(getAnnouncement()).toBe("No rows selected");
+
+    cleanup();
+  });
+
+  it("updates cells in place instead of remounting them when row selection changes", () => {
+    createSelection({ isCollapsed: true });
+
+    const { cleanup, getCell } = renderGrid({
+      columnDefs: createReadOnlyColumns({ includeRowSelector: true }),
+    });
+
+    const dataCellBefore = getCell(2, "name");
+    const selectorCellBefore = getCell(2, "__ps_select");
+
+    dispatchMouse(getCell(0, "__ps_select"), "mousedown", { button: 0 });
+    dispatchMouse(window, "mouseup");
+
+    expect(getCell(2, "name")).toBe(dataCellBefore);
+    expect(getCell(2, "__ps_select")).toBe(selectorCellBefore);
+
+    cleanup();
+  });
+
+  it("replaces the selection with the dragged range when a drag starts on an unselected row", () => {
+    createSelection({ isCollapsed: true });
+
+    const { cleanup, getCell, getSelectedRowCount } = renderGrid({
+      columnDefs: createReadOnlyColumns({ includeRowSelector: true }),
+    });
+
+    dispatchMouse(getCell(0, "__ps_select"), "mousedown", { button: 0 });
+    dispatchMouse(window, "mouseup");
+    expect(getSelectedRowCount()).toBe(1);
+
+    dispatchMouse(getCell(1, "__ps_select"), "mousedown", { button: 0 });
+    dispatchMouse(getCell(2, "__ps_select"), "mouseover", { button: 0 });
+    dispatchMouse(window, "mouseup");
+
+    expect(getSelectedRowCount()).toBe(2);
+    expect(
+      getCell(0, "__ps_select").closest("tr")?.dataset.rowSelected,
+    ).toBeUndefined();
+
+    cleanup();
+  });
+
+  it("selects the dragged range, replacing the selection, when dragging from a selected row like Excel", () => {
+    createSelection({ isCollapsed: true });
+
+    const { cleanup, getCell } = renderGrid({
+      columnDefs: createReadOnlyColumns({ includeRowSelector: true }),
+    });
+    const selectedRows = () =>
+      [0, 1, 2].filter(
+        (rowIndex) =>
+          getCell(rowIndex, "__ps_select").closest("tr")?.dataset
+            .rowSelected === "true",
+      );
+
+    dispatchMouse(getCell(0, "__ps_select"), "mousedown", { button: 0 });
+    dispatchMouse(getCell(2, "__ps_select"), "mouseover", { button: 0 });
+    dispatchMouse(window, "mouseup");
+    expect(selectedRows()).toEqual([0, 1, 2]);
+
+    dispatchMouse(getCell(1, "__ps_select"), "mousedown", { button: 0 });
+    dispatchMouse(getCell(2, "__ps_select"), "mouseover", { button: 0 });
+    dispatchMouse(window, "mouseup");
+
+    expect(selectedRows()).toEqual([1, 2]);
+
+    cleanup();
+  });
+
+  it("unticks a range with Cmd/Ctrl+drag from a selected row", () => {
+    createSelection({ isCollapsed: true });
+
+    const { cleanup, getCell, getSelectedRowCount } = renderGrid({
+      columnDefs: createReadOnlyColumns({ includeRowSelector: true }),
+    });
+
+    dispatchMouse(getCell(0, "__ps_select"), "mousedown", { button: 0 });
+    dispatchMouse(getCell(2, "__ps_select"), "mouseover", { button: 0 });
+    dispatchMouse(window, "mouseup");
+    expect(getSelectedRowCount()).toBe(3);
+
+    dispatchMouse(getCell(1, "__ps_select"), "mousedown", {
+      button: 0,
+      metaKey: true,
+    });
+    dispatchMouse(getCell(2, "__ps_select"), "mouseover", {
+      button: 0,
+      metaKey: true,
+    });
+    dispatchMouse(window, "mouseup");
+
+    expect(getSelectedRowCount()).toBe(1);
+    expect(getCell(0, "__ps_select").closest("tr")?.dataset.rowSelected).toBe(
+      "true",
+    );
+
+    cleanup();
+  });
+
+  it("unticks a selected row on a plain click without dragging", () => {
+    createSelection({ isCollapsed: true });
+
+    const { cleanup, getCell, getSelectedRowCount } = renderGrid({
+      columnDefs: createReadOnlyColumns({ includeRowSelector: true }),
+    });
+
+    dispatchMouse(getCell(0, "__ps_select"), "mousedown", { button: 0 });
+    dispatchMouse(window, "mouseup");
+    dispatchMouse(getCell(1, "__ps_select"), "mousedown", {
+      button: 0,
+      metaKey: true,
+    });
+    dispatchMouse(window, "mouseup");
+    expect(getSelectedRowCount()).toBe(2);
+
+    dispatchMouse(getCell(1, "__ps_select"), "mousedown", { button: 0 });
+    dispatchMouse(window, "mouseup");
+
+    expect(getSelectedRowCount()).toBe(1);
+    expect(
+      getCell(1, "__ps_select").closest("tr")?.dataset.rowSelected,
+    ).toBeUndefined();
+
+    cleanup();
+  });
+
+  it("shows a partial header marker when some rows are selected and clears them all on click", () => {
+    createSelection({ isCollapsed: true });
+
+    const { cleanup, container, getCell, getSelectedRowCount } = renderGrid({
+      columnDefs: createReadOnlyColumns({ includeRowSelector: true }),
+    });
+
+    const getHeader = () => {
+      const header = container.querySelector('th[aria-label="Row selection"]');
+
+      if (!(header instanceof HTMLElement)) {
+        throw new Error("Could not find row selection spacer header");
+      }
+
+      return header;
+    };
+    const getHeaderState = () =>
+      getHeader()
+        .querySelector('[role="checkbox"]')
+        ?.getAttribute("data-state");
+
+    expect(getHeaderState()).toBe("unchecked");
+
+    dispatchMouse(getCell(0, "__ps_select"), "mousedown", { button: 0 });
+    dispatchMouse(window, "mouseup");
+    dispatchMouse(getCell(1, "__ps_select"), "mousedown", { button: 0 });
+    dispatchMouse(window, "mouseup");
+
+    expect(getHeaderState()).toBe("indeterminate");
+
+    dispatchMouse(getHeader(), "mousedown", { button: 0 });
+
+    expect(getSelectedRowCount()).toBe(0);
+    expect(getHeaderState()).toBe("unchecked");
+
+    dispatchMouse(getHeader(), "mousedown", { button: 0 });
+
+    expect(getSelectedRowCount()).toBe(rows.length);
+    expect(getHeaderState()).toBe("checked");
+
+    cleanup();
+  });
+
   it("selects all rows when clicking the top-left spacer header cell", () => {
     createSelection({ isCollapsed: true });
 
@@ -1103,7 +1755,7 @@ describe("DataGrid interactions", () => {
     });
 
     const spacerHeader = container.querySelector(
-      'th[aria-label="Row selection spacer"]',
+      'th[aria-label="Row selection"]',
     );
 
     if (!(spacerHeader instanceof HTMLElement)) {
@@ -1128,7 +1780,7 @@ describe("DataGrid interactions", () => {
     });
 
     const spacerHeader = container.querySelector(
-      'th[aria-label="Row selection spacer"]',
+      'th[aria-label="Row selection"]',
     );
 
     if (!(spacerHeader instanceof HTMLElement)) {
@@ -1139,7 +1791,7 @@ describe("DataGrid interactions", () => {
     expect(getSelectedRowCount()).toBe(rows.length);
 
     const rerenderedSpacerHeader = container.querySelector(
-      'th[aria-label="Row selection spacer"]',
+      'th[aria-label="Row selection"]',
     );
 
     if (!(rerenderedSpacerHeader instanceof HTMLElement)) {
@@ -1157,7 +1809,7 @@ describe("DataGrid interactions", () => {
     cleanup();
   });
 
-  it("supports non-adjacent row selection via Shift+click on first-column spacer cells", () => {
+  it("supports non-adjacent row selection via Cmd/Ctrl+click on first-column spacer cells", () => {
     createSelection({ isCollapsed: true });
 
     const { cleanup, getCell, getSelectedRowCount } = renderGrid({
@@ -1170,7 +1822,7 @@ describe("DataGrid interactions", () => {
 
     dispatchMouse(getCell(2, "__ps_select"), "mousedown", {
       button: 0,
-      shiftKey: true,
+      metaKey: true,
     });
     dispatchMouse(window, "mouseup");
 
@@ -1186,7 +1838,128 @@ describe("DataGrid interactions", () => {
     cleanup();
   });
 
-  it("supports Shift+click deselection of an already-selected row", () => {
+  it("adds a row with Ctrl+click as well as Cmd+click", () => {
+    createSelection({ isCollapsed: true });
+
+    const { cleanup, getCell, getSelectedRowCount } = renderGrid({
+      columnDefs: createReadOnlyColumns({ includeRowSelector: true }),
+    });
+
+    dispatchMouse(getCell(0, "__ps_select"), "mousedown", { button: 0 });
+    dispatchMouse(window, "mouseup");
+    dispatchMouse(getCell(2, "__ps_select"), "mousedown", {
+      button: 0,
+      ctrlKey: true,
+    });
+    dispatchMouse(window, "mouseup");
+
+    expect(getSelectedRowCount()).toBe(2);
+
+    cleanup();
+  });
+
+  it("selects the rows between the anchor and the clicked row with Shift+click, like Excel", () => {
+    createSelection({ isCollapsed: true });
+
+    const { cleanup, getCell } = renderGrid({
+      columnDefs: createReadOnlyColumns({ includeRowSelector: true }),
+    });
+    const selectedRows = () =>
+      [0, 1, 2].filter(
+        (rowIndex) =>
+          getCell(rowIndex, "__ps_select").closest("tr")?.dataset
+            .rowSelected === "true",
+      );
+
+    dispatchMouse(getCell(0, "__ps_select"), "mousedown", { button: 0 });
+    dispatchMouse(window, "mouseup");
+
+    dispatchMouse(getCell(2, "__ps_select"), "mousedown", {
+      button: 0,
+      shiftKey: true,
+    });
+    dispatchMouse(window, "mouseup");
+    expect(selectedRows()).toEqual([0, 1, 2]);
+
+    // The anchor stays on the first clicked row, so a second Shift+click
+    // replaces the range instead of adding to it.
+    dispatchMouse(getCell(1, "__ps_select"), "mousedown", {
+      button: 0,
+      shiftKey: true,
+    });
+    dispatchMouse(window, "mouseup");
+    expect(selectedRows()).toEqual([0, 1]);
+
+    cleanup();
+  });
+
+  it("keeps Cmd/Ctrl-picked rows when Shift+click extends from a later anchor", () => {
+    createSelection({ isCollapsed: true });
+
+    const { cleanup, getCell } = renderGrid({
+      columnDefs: createReadOnlyColumns({ includeRowSelector: true }),
+    });
+    const selectedRows = () =>
+      [0, 1, 2].filter(
+        (rowIndex) =>
+          getCell(rowIndex, "__ps_select").closest("tr")?.dataset
+            .rowSelected === "true",
+      );
+
+    dispatchMouse(getCell(0, "__ps_select"), "mousedown", { button: 0 });
+    dispatchMouse(window, "mouseup");
+    dispatchMouse(getCell(2, "__ps_select"), "mousedown", {
+      button: 0,
+      metaKey: true,
+    });
+    dispatchMouse(window, "mouseup");
+    expect(selectedRows()).toEqual([0, 2]);
+
+    // Cmd+click moved the anchor to row 2; Shift+click on row 1 adds 1–2 and
+    // keeps row 0.
+    dispatchMouse(getCell(1, "__ps_select"), "mousedown", {
+      button: 0,
+      shiftKey: true,
+    });
+    dispatchMouse(window, "mouseup");
+    expect(selectedRows()).toEqual([0, 1, 2]);
+
+    cleanup();
+  });
+
+  it("adds another block of rows with Cmd/Ctrl+drag, keeping the existing selection", () => {
+    createSelection({ isCollapsed: true });
+
+    const { cleanup, getCell } = renderGrid({
+      columnDefs: createReadOnlyColumns({ includeRowSelector: true }),
+    });
+    const selectedRows = () =>
+      [0, 1, 2].filter(
+        (rowIndex) =>
+          getCell(rowIndex, "__ps_select").closest("tr")?.dataset
+            .rowSelected === "true",
+      );
+
+    dispatchMouse(getCell(0, "__ps_select"), "mousedown", { button: 0 });
+    dispatchMouse(window, "mouseup");
+    expect(selectedRows()).toEqual([0]);
+
+    dispatchMouse(getCell(1, "__ps_select"), "mousedown", {
+      button: 0,
+      metaKey: true,
+    });
+    dispatchMouse(getCell(2, "__ps_select"), "mouseover", {
+      button: 0,
+      metaKey: true,
+    });
+    dispatchMouse(window, "mouseup");
+
+    expect(selectedRows()).toEqual([0, 1, 2]);
+
+    cleanup();
+  });
+
+  it("supports Cmd/Ctrl+click deselection of an already-selected row", () => {
     createSelection({ isCollapsed: true });
 
     const { cleanup, getCell, getSelectedRowCount } = renderGrid({
@@ -1200,7 +1973,7 @@ describe("DataGrid interactions", () => {
 
     dispatchMouse(getCell(0, "__ps_select"), "mousedown", {
       button: 0,
-      shiftKey: true,
+      metaKey: true,
     });
     dispatchMouse(window, "mouseup");
 
@@ -1291,7 +2064,7 @@ describe("DataGrid interactions", () => {
     dispatchMouse(window, "mouseup");
     dispatchMouse(getCell(2, "__ps_select"), "mousedown", {
       button: 0,
-      shiftKey: true,
+      metaKey: true,
     });
     dispatchMouse(window, "mouseup");
 
@@ -1321,7 +2094,7 @@ describe("DataGrid interactions", () => {
     dispatchMouse(window, "mouseup");
     dispatchMouse(getCell(2, "__ps_select"), "mousedown", {
       button: 0,
-      shiftKey: true,
+      metaKey: true,
     });
     dispatchMouse(window, "mouseup");
 
@@ -1412,7 +2185,7 @@ describe("DataGrid interactions", () => {
     });
 
     const spacerHeader = container.querySelector(
-      'th[aria-label="Row selection spacer"]',
+      'th[aria-label="Row selection"]',
     );
 
     if (!(spacerHeader instanceof HTMLElement)) {
@@ -1437,6 +2210,39 @@ describe("DataGrid interactions", () => {
     expect(getCell(1, "id").className).toContain(
       "group-even:!bg-table-row-selected-even",
     );
+
+    cleanup();
+  });
+
+  it("cancels an in-progress row drag when the grid rows are replaced", () => {
+    createSelection({ isCollapsed: true });
+
+    const { cleanup, getCell, getSelectedRowCount, replaceRows } =
+      renderGridWithSelectionScope({
+        columnDefs: createReadOnlyColumns({ includeRowSelector: true }),
+      });
+
+    dispatchMouse(getCell(0, "__ps_select"), "mousedown", { button: 0 });
+    dispatchMouse(window, "mouseup");
+    dispatchMouse(getCell(2, "__ps_select"), "mousedown", {
+      button: 0,
+      metaKey: true,
+    });
+    dispatchMouse(window, "mouseup");
+    // Start an unticking Cmd+drag on row 0. Its saved base still holds row 2.
+    dispatchMouse(getCell(0, "__ps_select"), "mousedown", {
+      button: 0,
+      metaKey: true,
+    });
+    expect(getSelectedRowCount()).toBe(1);
+
+    // A new result with fewer rows arrives mid-drag and the host clears the
+    // selection; continuing the drag must not restore the removed row.
+    replaceRows(rows.slice(0, 2));
+    dispatchMouse(getCell(1, "__ps_select"), "mouseover", { button: 0 });
+    dispatchMouse(window, "mouseup");
+
+    expect(getSelectedRowCount()).toBe(0);
 
     cleanup();
   });
@@ -1562,6 +2368,217 @@ describe("DataGrid interactions", () => {
     expect(scrollContainer.getAttribute("tabindex")).toBe("0");
     expect(scrollContainer.getAttribute("aria-label")).toBe("Table grid");
     expect(document.activeElement).toBe(scrollContainer);
+
+    cleanup();
+  });
+});
+
+// The grid shows pinned columns first, so cell ranges, copy and paste must
+// follow that displayed order rather than the column definition order.
+describe("DataGrid cell ranges with a pinned column", () => {
+  const cleanups: Array<() => void> = [];
+
+  afterEach(() => {
+    // Unmount even when an assertion failed, so a grid's window listeners
+    // never leak into the next test.
+    cleanups.splice(0).forEach((cleanup) => cleanup());
+    vi.restoreAllMocks();
+    document.body.innerHTML = "";
+  });
+
+  const threeColumnRows: GridRow[] = [
+    { __ps_rowid: "row_1", id: "org_acme", name: "Acme Labs", plan: "pro" },
+    {
+      __ps_rowid: "row_2",
+      id: "org_northwind",
+      name: "Northwind Retail",
+      plan: "free",
+    },
+    {
+      __ps_rowid: "row_3",
+      id: "org_globex",
+      name: "Globex Corp",
+      plan: "team",
+    },
+  ];
+
+  function renderPinnedGrid(args?: {
+    onPasteSelection?: (changes: GridPasteChange[]) => void;
+  }) {
+    // Definition order is id, name, plan. Pinning plan shows plan, id, name.
+    const grid = renderGrid({
+      columnDefs: createReadOnlyColumns({ columnIds: ["id", "name", "plan"] }),
+      manageFocusedCell: true,
+      onPasteSelection: args?.onPasteSelection,
+      pinnedColumnIds: ["plan"],
+      rows: threeColumnRows,
+    });
+    let isCleanedUp = false;
+    const cleanup = () => {
+      if (!isCleanedUp) {
+        isCleanedUp = true;
+        grid.cleanup();
+      }
+    };
+
+    cleanups.push(cleanup);
+
+    return { ...grid, cleanup };
+  }
+
+  function getSelectedCells(container: HTMLElement): string[] {
+    return [
+      ...container.querySelectorAll<HTMLElement>('td[data-selected="true"]'),
+    ]
+      .map(
+        (cell) => `${cell.dataset.gridRowIndex}:${cell.dataset.gridColumnId}`,
+      )
+      .sort();
+  }
+
+  function clickCell(cell: HTMLElement, init?: MouseEventInit) {
+    dispatchMouse(cell, "mousedown", { button: 0, ...init });
+    dispatchMouse(window, "mouseup");
+  }
+
+  it("shows the pinned column first", () => {
+    createSelection({ isCollapsed: true });
+    const { cleanup, container } = renderPinnedGrid();
+
+    const firstRowColumnIds = [
+      ...container.querySelectorAll<HTMLElement>(
+        'td[data-grid-row-index="0"][data-grid-column-id]',
+      ),
+    ].map((cell) => cell.dataset.gridColumnId);
+
+    expect(firstRowColumnIds).toEqual(["plan", "id", "name"]);
+
+    cleanup();
+  });
+
+  it("extends Shift+Arrow from the pinned column into the next displayed column", () => {
+    createSelection({ isCollapsed: true });
+    const { cleanup, container, getCell } = renderPinnedGrid();
+
+    dispatchMouse(getCell(0, "plan"), "mousedown", { button: 0 });
+    dispatchMouse(getCell(1, "plan"), "mouseover", { button: 0 });
+    dispatchMouse(window, "mouseup");
+    expect(getSelectedCells(container)).toEqual(["0:plan", "1:plan"]);
+
+    dispatchKeyboard("ArrowRight", { shiftKey: true });
+
+    expect(getSelectedCells(container)).toEqual([
+      "0:id",
+      "0:plan",
+      "1:id",
+      "1:plan",
+    ]);
+
+    cleanup();
+  });
+
+  it("extends Cmd/Ctrl+Shift+Arrow to the displayed edge of the row", () => {
+    createSelection({ isCollapsed: true });
+    const { cleanup, container, getCell } = renderPinnedGrid();
+
+    clickCell(getCell(0, "plan"));
+    dispatchKeyboard("ArrowRight", { metaKey: true, shiftKey: true });
+
+    expect(getSelectedCells(container)).toEqual(["0:id", "0:name", "0:plan"]);
+    expect(getCell(0, "name").dataset.focused).toBe("true");
+
+    dispatchKeyboard("Escape");
+    clickCell(getCell(1, "name"));
+    dispatchKeyboard("ArrowLeft", { ctrlKey: true, shiftKey: true });
+
+    expect(getSelectedCells(container)).toEqual(["1:id", "1:name", "1:plan"]);
+    expect(getCell(1, "plan").dataset.focused).toBe("true");
+
+    cleanup();
+  });
+
+  it("selects only the dragged-over columns when a drag starts in the pinned column", () => {
+    createSelection({ isCollapsed: true });
+    const { cleanup, container, getCell } = renderPinnedGrid();
+
+    dispatchMouse(getCell(0, "plan"), "mousedown", { button: 0 });
+    dispatchMouse(getCell(1, "id"), "mouseover", { button: 0 });
+    dispatchMouse(window, "mouseup");
+
+    expect(getSelectedCells(container)).toEqual([
+      "0:id",
+      "0:plan",
+      "1:id",
+      "1:plan",
+    ]);
+
+    cleanup();
+  });
+
+  it("selects the displayed block when Shift-clicking from the pinned column", () => {
+    createSelection({ isCollapsed: true });
+    const { cleanup, container, getCell } = renderPinnedGrid();
+
+    clickCell(getCell(0, "plan"));
+    clickCell(getCell(1, "id"), { shiftKey: true });
+
+    expect(getSelectedCells(container)).toEqual([
+      "0:id",
+      "0:plan",
+      "1:id",
+      "1:plan",
+    ]);
+
+    cleanup();
+  });
+
+  it("copies a Cmd/Ctrl+A selection in displayed column order", () => {
+    createSelection({ isCollapsed: true });
+    const { cleanup, getCell } = renderPinnedGrid();
+
+    clickCell(getCell(0, "id"));
+    dispatchKeyboard("a", { metaKey: true });
+
+    const { setData } = dispatchCopyEvent();
+
+    expect(setData).toHaveBeenCalledWith(
+      "text/plain",
+      [
+        "pro\torg_acme\tAcme Labs",
+        "free\torg_northwind\tNorthwind Retail",
+        "team\torg_globex\tGlobex Corp",
+      ].join("\n"),
+    );
+
+    cleanup();
+  });
+
+  it("pastes into the displayed columns of the selection", () => {
+    createSelection({ isCollapsed: true });
+    const onPasteSelection = vi.fn();
+    const { cleanup, getCell } = renderPinnedGrid({ onPasteSelection });
+
+    dispatchMouse(getCell(0, "plan"), "mousedown", { button: 0 });
+    dispatchMouse(getCell(0, "id"), "mouseover", { button: 0 });
+    dispatchMouse(window, "mouseup");
+
+    const pasteEvent = new Event("paste", {
+      bubbles: true,
+      cancelable: true,
+    }) as ClipboardEvent;
+    Object.defineProperty(pasteEvent, "clipboardData", {
+      configurable: true,
+      value: { getData: () => "enterprise\torg_new" },
+    });
+
+    act(() => {
+      window.dispatchEvent(pasteEvent);
+    });
+
+    expect(onPasteSelection).toHaveBeenCalledWith([
+      { columnId: "plan", rowIndex: 0, value: "enterprise" },
+      { columnId: "id", rowIndex: 0, value: "org_new" },
+    ]);
 
     cleanup();
   });

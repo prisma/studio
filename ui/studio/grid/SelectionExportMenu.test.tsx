@@ -106,7 +106,7 @@ describe("SelectionExportMenu", () => {
   it("stays hidden while nothing is selected", () => {
     const view = renderMenu();
 
-    expect(findButtonByText("copy as")).toBeUndefined();
+    expect(findButtonByText("Copy as")).toBeUndefined();
 
     view.cleanup();
   });
@@ -123,7 +123,7 @@ describe("SelectionExportMenu", () => {
       rowSelectionState: { "row-1": true, "row-2": true },
     });
 
-    dispatchPointerClick(findButtonByText("copy as"));
+    dispatchPointerClick(findButtonByText("Copy as"));
     await flush();
 
     dispatchPointerClick(findMenuItemByText("copy csv"));
@@ -169,7 +169,7 @@ describe("SelectionExportMenu", () => {
       },
     });
 
-    dispatchPointerClick(findButtonByText("copy as"));
+    dispatchPointerClick(findButtonByText("Copy as"));
     await flush();
 
     dispatchPointerClick(findMenuItemByText("save csv"));

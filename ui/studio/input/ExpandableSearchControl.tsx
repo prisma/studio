@@ -26,6 +26,7 @@ interface ExpandableSearchControlProps {
   placeholder?: string;
   rowSearch: {
     acceptSearchSuggestion: (value: string) => void;
+    appliedSearchTerm: string;
     closeRowSearch: () => void;
     isRowSearchOpen: boolean;
     isSearchInputInvalid: boolean;
@@ -57,6 +58,7 @@ export function ExpandableSearchControl(props: ExpandableSearchControlProps) {
   } = props;
   const {
     acceptSearchSuggestion,
+    appliedSearchTerm,
     closeRowSearch,
     isRowSearchOpen,
     isSearchInputInvalid,
@@ -114,8 +116,23 @@ export function ExpandableSearchControl(props: ExpandableSearchControlProps) {
       return;
     }
 
-    closeRowSearch();
-  }, [closeRowSearch, disabled]);
+    if (appliedSearchTerm.length === 0) {
+      closeRowSearch();
+      return;
+    }
+
+    // Clearing or replacing the applied term would swap the grid to a
+    // different rows collection while staged edits still belong to the
+    // searched rows, so keep it and drop any draft that is still debouncing.
+    rowSearchInputRef.current?.blur();
+    setSearchInput(appliedSearchTerm);
+  }, [
+    appliedSearchTerm,
+    closeRowSearch,
+    disabled,
+    rowSearchInputRef,
+    setSearchInput,
+  ]);
 
   useEffect(() => {
     setHighlightedSuggestionId((currentId) => {
@@ -232,8 +249,8 @@ export function ExpandableSearchControl(props: ExpandableSearchControlProps) {
   return (
     <div
       className={cn(
-        "relative h-9 transition-[width] duration-200 ease-out",
-        isRowSearchOpen ? expandedWidthClassName : "w-9",
+        "relative h-8 transition-[width] duration-200 ease-out",
+        isRowSearchOpen ? expandedWidthClassName : "w-8",
       )}
       data-row-search-open={isRowSearchOpen ? "true" : "false"}
     >
@@ -241,7 +258,7 @@ export function ExpandableSearchControl(props: ExpandableSearchControlProps) {
         aria-disabled={disabled || undefined}
         aria-label="Global search"
         className={cn(
-          "absolute top-0 min-w-9 w-auto px-2 transition-opacity duration-200",
+          "absolute top-0 size-8 min-w-8 px-2 text-muted-foreground transition-opacity duration-200 hover:text-foreground",
           alignment === "left" ? "left-0" : "right-0",
           disabled && "opacity-70",
           isRowSearchOpen && "pointer-events-none opacity-0",
@@ -257,7 +274,7 @@ export function ExpandableSearchControl(props: ExpandableSearchControlProps) {
         onMouseDown={handleBlockedMouseDown}
         size="icon"
         type="button"
-        variant="outline"
+        variant="ghost"
       >
         <Search />
       </Button>
@@ -271,13 +288,18 @@ export function ExpandableSearchControl(props: ExpandableSearchControlProps) {
         )}
         data-row-search-input-wrapper
       >
+        {/* Console-style search pill: magnifier inside, fully rounded ends. */}
         <div className="relative">
+          <Search
+            aria-hidden
+            className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
+          />
           <Input
             aria-disabled={disabled || undefined}
             aria-invalid={isSearchInputInvalid || undefined}
             aria-label="Global search"
             className={cn(
-              "h-9 w-full bg-background pr-10 shadow-none",
+              "h-8 w-full rounded-full bg-background pl-8 pr-9 shadow-none",
               disabled && "opacity-70",
             )}
             data-search-syntax-message={searchValidationMessage ?? undefined}
@@ -328,7 +350,7 @@ export function ExpandableSearchControl(props: ExpandableSearchControlProps) {
           <Button
             aria-disabled={disabled || undefined}
             aria-label="Close search"
-            className="absolute right-1 top-1/2 size-7 -translate-y-1/2 rounded-sm shadow-none"
+            className="absolute right-1 top-1/2 size-6 -translate-y-1/2 rounded-full shadow-none"
             data-testid="search-close-button"
             onClick={() => {
               if (disabled) {

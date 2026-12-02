@@ -208,7 +208,18 @@ export async function seedDatabase(connectionString: string): Promise<void> {
       `);
 
       await transaction.unsafe(`
+        create table if not exists infinite_timestamps (
+          id integer primary key,
+          label text not null,
+          ts timestamp,
+          ts_tz timestamptz,
+          day date
+        )
+      `);
+
+      await transaction.unsafe(`
         truncate table
+          infinite_timestamps,
           test_app.order_items,
           test_app.orders,
           test_app.products,
@@ -244,6 +255,14 @@ export async function seedDatabase(connectionString: string): Promise<void> {
           "joined_at",
         ])}
       `;
+
+      await transaction.unsafe(`
+        insert into infinite_timestamps (id, label, ts, ts_tz, day) values
+          (1, 'finite', '2026-11-28 09:30:00', '2026-11-28 09:30:00+00', '2026-11-28'),
+          (2, 'infinity', 'infinity', 'infinity', 'infinity'),
+          (3, '-infinity', '-infinity', '-infinity', '-infinity'),
+          (4, 'null', null, null, null)
+      `);
 
       await transaction.unsafe(`
         insert into test_app.customers (id, name, email) values

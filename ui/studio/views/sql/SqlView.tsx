@@ -30,6 +30,7 @@ import { TableHead, TableRow } from "../../../components/ui/table";
 import { useColumnPinning } from "../../../hooks/use-column-pinning";
 import { useIntrospection } from "../../../hooks/use-introspection";
 import { useNavigation } from "../../../hooks/use-navigation";
+import { isMacPlatform } from "../../../lib/platform";
 import { useUiState } from "../../../hooks/use-ui-state";
 import type { CellProps } from "../../cell/Cell";
 import { Cell } from "../../cell/Cell";
@@ -55,7 +56,9 @@ import {
   toCodeMirrorSqlNamespace,
 } from "./sql-editor-config";
 import { createSqlEditorKeybindings } from "./sql-editor-keybindings";
+import { sqlEditorTheme } from "./sql-editor-theme";
 import { createSqlLintSource } from "./sql-lint-source";
+import { SqlEditorPanel } from "./SqlEditorPanel";
 import {
   SqlResultVisualizationChart,
   useSqlResultVisualization,
@@ -121,7 +124,7 @@ const SQL_ROW_SELECTION_COLUMN_DEF = {
   header({ table }) {
     void table;
     return (props: Omit<CellProps, "children" | "ref">) => {
-      return <TableHead {...props} aria-label="Row selection spacer" />;
+      return <TableHead {...props} aria-label="Row selection" />;
     };
   },
   cell({ row }) {
@@ -329,14 +332,8 @@ const SqlResultGrid = memo(function SqlResultGrid(props: SqlResultGridProps) {
 });
 
 export function SqlView(_props: ViewProps) {
-  const {
-    adapter,
-    hasAiSql,
-    isDarkMode,
-    onEvent,
-    requestLlm,
-    sqlEditorStateCollection,
-  } = useStudio();
+  const { adapter, hasAiSql, onEvent, requestLlm, sqlEditorStateCollection } =
+    useStudio();
   const { data: introspection } = useIntrospection();
   const { schemaParam } = useNavigation();
   const { pinnedColumnIds, setPinnedColumnIds } = useColumnPinning();
@@ -352,6 +349,7 @@ export function SqlView(_props: ViewProps) {
   const aiPromptInputRef = useRef<HTMLInputElement | null>(null);
   const isMountedRef = useRef(true);
   const runCurrentSqlRef = useRef<() => void>(() => undefined);
+  const sqlFeedbackPanelRef = useRef<HTMLDivElement | null>(null);
   const persistedSqlDraftRef = useRef<string | null>(initialPersistedSqlDraft);
   const [editorValue, setEditorValue] = useState(() => {
     return initialPersistedSqlDraft ?? DEFAULT_SQL;
@@ -510,6 +508,26 @@ export function SqlView(_props: ViewProps) {
   useEffect(() => {
     aiPromptHistoryRef.current = aiPromptHistory;
   }, [aiPromptHistory]);
+
+  useEffect(() => {
+    if (
+      errorMessage === null &&
+      result === null &&
+      aiGenerationErrorMessage === null &&
+      aiCorrectionErrorMessage === null
+    ) {
+      return;
+    }
+
+    sqlFeedbackPanelRef.current?.scrollTo({
+      top: sqlFeedbackPanelRef.current.scrollHeight,
+    });
+  }, [
+    errorMessage,
+    result,
+    aiGenerationErrorMessage,
+    aiCorrectionErrorMessage,
+  ]);
 
   useEffect(() => {
     return () => {
@@ -926,6 +944,7 @@ export function SqlView(_props: ViewProps) {
 
     const statementAtCursor = getTopLevelSqlStatementAtCursor({
       cursorIndex: view.state.selection.main.head,
+      dialect: sqlEditorSchema.dialect,
       sql: editorValue,
     });
 
@@ -1103,7 +1122,7 @@ export function SqlView(_props: ViewProps) {
 
   return (
     <div className="flex flex-1 min-h-0 flex-col h-full overflow-hidden">
-      <StudioHeader endContent={sqlToolbarActions}>
+      <StudioHeader endContent={sqlToolbarActions} title="SQL">
         {hasAiSql ? (
           <div className="flex min-w-0 grow items-center gap-2">
             <Input
@@ -1176,41 +1195,42 @@ export function SqlView(_props: ViewProps) {
         ) : null}
       </StudioHeader>
 
-      <div className="flex flex-col gap-3 p-3 border-b border-border bg-background">
-        <div className="rounded-md border border-border overflow-hidden bg-background">
-          <CodeMirror
-            aria-label="SQL editor"
-            basicSetup={{
-              foldGutter: false,
-            }}
-            className={[
-              "[&_.cm-editor]:!border-0 [&_.cm-editor]:font-mono",
-              "[&_.cm-gutters]:border-r [&_.cm-gutters]:border-border [&_.cm-gutters]:bg-muted/30",
-              "[&_.cm-line]:text-[15px] [&_.cm-scroller]:font-mono",
-            ].join(" ")}
-            extensions={sqlEditorExtensions}
-            minHeight="128px"
-            onCreateEditor={(view) => {
-              editorViewRef.current = view;
-              const cursorIndex = view.state.doc.length;
-              view.dispatch({
-                selection: {
-                  anchor: cursorIndex,
-                  head: cursorIndex,
-                },
-              });
-              view.focus();
-            }}
-            onChange={(value) => {
-              hasUserEditedEditorValueRef.current = true;
-              latestEditorValueRef.current = value;
-              setEditorValue(value);
-            }}
-            placeholder="Write SQL..."
-            theme={isDarkMode ? "dark" : "light"}
-            value={editorValue}
-          />
-        </div>
+      <SqlEditorPanel>
+        <CodeMirror
+          aria-label="SQL editor"
+          basicSetup={{
+            foldGutter: false,
+          }}
+          className="h-full [&_.cm-editor]:!border-0"
+          extensions={sqlEditorExtensions}
+          height="100%"
+          onCreateEditor={(view) => {
+            editorViewRef.current = view;
+            const cursorIndex = view.state.doc.length;
+            view.dispatch({
+              selection: {
+                anchor: cursorIndex,
+                head: cursorIndex,
+              },
+            });
+            view.focus();
+          }}
+          onChange={(value) => {
+            hasUserEditedEditorValueRef.current = true;
+            latestEditorValueRef.current = value;
+            setEditorValue(value);
+          }}
+          placeholder="Write SQL..."
+          theme={sqlEditorTheme}
+          value={editorValue}
+        />
+      </SqlEditorPanel>
+
+      <div
+        className="flex max-h-[20%] shrink-0 flex-col gap-2 overflow-y-auto border-b border-border px-4 py-3 empty:hidden [&>*]:shrink-0"
+        data-testid="sql-feedback-panel"
+        ref={sqlFeedbackPanelRef}
+      >
         {aiGenerationErrorMessage ? (
           <div className="text-sm text-destructive">
             <strong>AI SQL generation error:</strong> {aiGenerationErrorMessage}
@@ -1222,11 +1242,6 @@ export function SqlView(_props: ViewProps) {
             Correcting SQL with AI...
           </div>
         ) : null}
-        {aiCorrectionErrorMessage ? (
-          <div className="text-sm text-destructive">
-            <strong>AI SQL correction error:</strong> {aiCorrectionErrorMessage}
-          </div>
-        ) : null}
         {aiGenerationRationale ? (
           <div className="text-xs text-muted-foreground">
             <strong>AI rationale:</strong> {aiGenerationRationale}
@@ -1235,6 +1250,11 @@ export function SqlView(_props: ViewProps) {
         {errorMessage ? (
           <div className="text-sm text-destructive">
             <strong>Query error:</strong> {errorMessage}
+          </div>
+        ) : null}
+        {aiCorrectionErrorMessage ? (
+          <div className="text-sm text-destructive">
+            <strong>AI SQL correction error:</strong> {aiCorrectionErrorMessage}
           </div>
         ) : null}
         {result ? (
@@ -1285,9 +1305,25 @@ export function SqlView(_props: ViewProps) {
 
       <div
         data-testid="sql-result-grid-container"
-        className="grow min-h-0 flex flex-col"
+        className="grow basis-0 min-h-32 flex flex-col"
       >
-        {result == null ? null : (
+        {result == null ? (
+          <div
+            className="flex grow flex-col items-center justify-center gap-1 text-center"
+            data-testid="sql-result-empty-state"
+          >
+            <p className="text-sm font-medium text-foreground">
+              No results yet
+            </p>
+            <p className="text-xs text-muted-foreground">
+              Press{" "}
+              <kbd className="rounded-sm border border-border bg-secondary px-1 py-px font-mono text-2xs text-foreground">
+                {isMacPlatform() ? "⌘" : "Ctrl"} Enter
+              </kbd>{" "}
+              to run the statement under the cursor.
+            </p>
+          </div>
+        ) : (
           <SqlResultGrid
             isRunning={isRunning}
             paginationState={paginationState}

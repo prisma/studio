@@ -11,6 +11,7 @@ This document is normative for the Studio `Cmd/Ctrl+K` command palette.
 ## UI Contract
 
 - `Cmd+K` and `Ctrl+K` MUST open the palette from any Studio view and focus the search input immediately.
+- The sidebar MUST end with a `Commands` hint row, pinned to the bottom, that shows the platform shortcut (`⌘K` on macOS, `Ctrl K` elsewhere) and opens the palette through `useCommandPalette().open()` when clicked. It MUST NOT keep any palette state of its own.
 - The palette shell MUST be composed from the standard ShadCN [`Dialog`](../ui/components/ui/dialog.tsx) and [`Command`](../ui/components/ui/command.tsx) primitives. Custom logic MAY shape the sections and query interpretation, but MUST NOT replace the modal shell or command-list primitives with bespoke markup.
 - The top section MUST contain actions registered by the active view. In table view this includes row search, AI filtering, staged save/discard actions when edits are pending, insert row, refresh, and pagination actions.
 - The next section MUST show table navigation results for the active schema. With no query it shows the first 3 tables; with a query it shows the top 3 matches.
@@ -41,7 +42,8 @@ This document is normative for the Studio `Cmd/Ctrl+K` command palette.
 
 ## Appearance Action Rules
 
-- Appearance palette controls MUST write through the shared Studio UI state in [`ui/studio/context.tsx`](../ui/studio/context.tsx); they MUST NOT introduce a second theme store.
+- Appearance palette controls MUST write through `setThemeMode` in [`ui/studio/context.tsx`](../ui/studio/context.tsx); they MUST NOT introduce a second theme store.
+- When the host sets `themeMode`, palette changes MUST go to the host through `onThemeModeChange`. If the host does not pass that callback, the appearance section MUST be hidden.
 - The `Match system theme` control MUST behave as an on/off toggle. Turning it on MUST switch Studio back to the persisted `system` theme mode. Turning it off MUST keep the current resolved appearance by persisting either `light` or `dark`.
 - When `Match system theme` is on, the manual `Studio theme` control MUST be disabled so the system color scheme is the only active theme source, with host document class fallback only when media queries are unavailable.
 - The `Studio theme` control MUST persist explicit Studio-local `light` and `dark` overrides so embedded hosts cannot immediately overwrite them through incidental document-class churn.

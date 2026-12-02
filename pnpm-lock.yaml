@@ -6,6 +6,10 @@ settings:
 
 overrides:
   '@tanstack/query-core': 5.90.19
+  '@alchemy.run/sigil>react': 19.2.4
+  '@prisma/orm-toolchain>prettier': 3.9.9
+  eslint-plugin-prettier>prettier: 3.8.1
+  react-reconciler>react: 19.2.4
 
 dependencies:
   '@radix-ui/react-toggle':
@@ -44,6 +48,9 @@ dependencies:
   elkjs:
     specifier: 0.11.1
     version: 0.11.1
+  kysely:
+    specifier: ^0.28.20
+    version: 0.28.20
   react:
     specifier: ^18.0.0 || ^19.0.0
     version: 19.2.4
@@ -64,6 +71,9 @@ devDependencies:
   '@codemirror/lang-sql':
     specifier: 6.10.0
     version: 6.10.0
+  '@codemirror/language':
+    specifier: 6.12.2
+    version: 6.12.2
   '@codemirror/lint':
     specifier: 6.9.5
     version: 6.9.5
@@ -91,6 +101,9 @@ devDependencies:
   '@eslint/js':
     specifier: 8.57.0
     version: 8.57.0
+  '@lezer/highlight':
+    specifier: 1.2.3
+    version: 1.2.3
   '@modelcontextprotocol/ext-apps':
     specifier: 2.0.3
     version: 2.0.3(@modelcontextprotocol/client@2.3.1)(@modelcontextprotocol/core@2.3.1)(react-dom@19.2.4)(react@19.2.4)(zod@4.6.5)
@@ -247,9 +260,6 @@ devDependencies:
   happy-dom:
     specifier: 20.8.9
     version: 20.8.9
-  kysely:
-    specifier: 0.28.10
-    version: 0.28.10
   lucide-react:
     specifier: 0.562.0
     version: 0.562.0(react@19.2.4)
@@ -268,6 +278,9 @@ devDependencies:
   pathe:
     specifier: 2.0.3
     version: 2.0.3
+  playwright:
+    specifier: 1.60.0
+    version: 1.60.0
   postcss:
     specifier: 8.5.6
     version: 8.5.6
@@ -7642,7 +7655,7 @@ packages:
       '@types/eslint': '>=8.0.0'
       eslint: '>=8.0.0'
       eslint-config-prettier: '*'
-      prettier: '>=3.0.0'
+      prettier: 3.8.1
     peerDependenciesMeta:
       '@types/eslint':
         optional: true
@@ -7652,27 +7665,6 @@ packages:
       eslint: 8.57.0
       eslint-config-prettier: 9.1.0(eslint@8.57.0)
       prettier: 3.8.1
-      prettier-linter-helpers: 1.0.1
-      synckit: 0.9.3
-    dev: true
-
-  /eslint-plugin-prettier@5.2.1(eslint-config-prettier@9.1.0)(eslint@8.57.0)(prettier@3.9.9):
-    resolution: {integrity: sha512-gH3iR3g4JfF+yYPaJYkN7jEl9QbweL/YfkoRlNnuIEHEz1vHVlCmWOS+eGGiRuzHQXdJFCOTxRgvju9b8VUmrw==}
-    engines: {node: ^14.18.0 || >=16.0.0}
-    peerDependencies:
-      '@types/eslint': '>=8.0.0'
-      eslint: '>=8.0.0'
-      eslint-config-prettier: '*'
-      prettier: '>=3.0.0'
-    peerDependenciesMeta:
-      '@types/eslint':
-        optional: true
-      eslint-config-prettier:
-        optional: true
-    dependencies:
-      eslint: 8.57.0
-      eslint-config-prettier: 9.1.0(eslint@8.57.0)
-      prettier: 3.9.9
       prettier-linter-helpers: 1.0.1
       synckit: 0.9.3
     dev: true
@@ -8179,6 +8171,14 @@ packages:
   /fs.realpath@1.0.0:
     resolution: {integrity: sha512-OO0pH2lK6a0hZnAdau5ItzHPI6pUlvI7jMVnxUQRtw4owF2wk8lOSabtGDCTP4Ggrg2MbGnWO9X8K1t4+fGMDw==}
     dev: true
+
+  /fsevents@2.3.2:
+    resolution: {integrity: sha512-xiqMQR4xAeHTuB9uWm+fFRcIOgKBMiOBP+eXiyT7jsgVCq1bkVygt00oASowB7EdtpOHaaPgKt812P9ab+DDKA==}
+    engines: {node: ^8.16.0 || ^10.6.0 || >=11.0.0}
+    os: [darwin]
+    requiresBuild: true
+    dev: true
+    optional: true
 
   /fsevents@2.3.3:
     resolution: {integrity: sha512-5xoDfX+fL7faATnagmWPpbFtwh/R77WmMMqqHGS65C3vvB0YHrgF+B1YmZ3441tMj5n63k0212XNoJwzlhffQw==}
@@ -8955,10 +8955,10 @@ packages:
       json-buffer: 3.0.1
     dev: true
 
-  /kysely@0.28.10:
-    resolution: {integrity: sha512-ksNxfzIW77OcZ+QWSAPC7yDqUSaIVwkTWnTPNiIy//vifNbwsSgQ57OkkncHxxpcBHM3LRfLAZVEh7kjq5twVA==}
+  /kysely@0.28.20:
+    resolution: {integrity: sha512-D7rXCs0Psxq2hqjg15PGzk/k2bsWY1ohT9o/Xzl8SzgWExT6GiHCz4Z0NP1z5uOE3WBG7gJ46kYdgLYCOlaLoA==}
     engines: {node: '>=20.0.0'}
-    dev: true
+    dev: false
 
   /language-subtag-registry@0.3.23:
     resolution: {integrity: sha512-0K65Lea881pHotoGEa5gDlMxt3pctLi2RplBb7Ezh4rRdLEOtgi7n4EwK9lamnUCkKBqaeKRVebTq6BAxSkpXQ==}
@@ -9941,6 +9941,22 @@ packages:
       pathe: 2.0.3
     dev: true
 
+  /playwright-core@1.60.0:
+    resolution: {integrity: sha512-9bW6zvX/m0lEbgTKJ6YppOKx8H3VOPBMOCFh2irXFOT4BbHgrx5hPjwJYLT40Lu+4qtD36qKc/Hn56StUW57IA==}
+    engines: {node: '>=18'}
+    hasBin: true
+    dev: true
+
+  /playwright@1.60.0:
+    resolution: {integrity: sha512-hheHdokM8cdqCb0lcE3s+zT4t4W+vvjpGxsZlDnikarzx8tSzMebh3UiFtgqwFwnTnjYQcsyMF8ei2mCO/tpeA==}
+    engines: {node: '>=18'}
+    hasBin: true
+    dependencies:
+      playwright-core: 1.60.0
+    optionalDependencies:
+      fsevents: 2.3.2
+    dev: true
+
   /pluralize@8.0.0:
     resolution: {integrity: sha512-Nc3IT5yHzflTfbjgqWcCPpo7DaKy4FnpB0l/zCAW0Tc7jxAiuqSxHasntB3D7887LSrA93kDJ9IXovxJYxyLCA==}
     engines: {node: '>=4'}
@@ -10203,7 +10219,7 @@ packages:
     resolution: {integrity: sha512-eVibvB1fc9j5Qf1KRkiM3GzRPBdjg2P6G6QV2f3P6Eb3OGMxRBhdg2rrUwjbV5JrQaJj8nOa8uajmmJA5tJWjQ==}
     engines: {node: '>=0.10.0'}
     peerDependencies:
-      react: ^19.3.0
+      react: 19.2.4
     dependencies:
       react: 19.2.4
       scheduler: 0.28.0

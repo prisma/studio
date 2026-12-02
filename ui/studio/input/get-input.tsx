@@ -26,6 +26,11 @@ export interface GetInputProps {
   onNavigate?: (direction: CellEditNavigationDirection) => void;
   readonly: boolean;
   showSaveAction?: boolean;
+  /**
+   * Text that replaces the value when the editor opens, e.g. the character a
+   * user typed on a focused cell. Only text and number editors use it.
+   */
+  initialDraft?: string;
 }
 
 export function getInput(props: GetInputProps) {
@@ -37,13 +42,25 @@ export function getInput(props: GetInputProps) {
 }
 
 function resolveInput(props: GetInputProps) {
-  const { cell, column, context, onNavigate, onSubmit, showSaveAction } = props;
+  const {
+    cell,
+    column,
+    context,
+    initialDraft,
+    onNavigate,
+    onSubmit,
+    showSaveAction,
+  } = props;
   const { datatype, isAutoincrement, isComputed, nullable } = column;
   const { format, group, isArray, options } = datatype;
 
   const readonly = props.readonly || isAutoincrement || isComputed;
 
   const value = cell.getValue();
+  // An empty draft means Backspace or Delete opened the editor. Text and
+  // number inputs take the draft itself; these editors only need to know
+  // they should start empty. Pick-list editors (boolean, enum) open as usual.
+  const startEmpty = initialDraft === "";
 
   if (isArray || group === "json") {
     return (
@@ -54,6 +71,7 @@ function resolveInput(props: GetInputProps) {
         onSubmit={onSubmit}
         readonly={readonly}
         showSaveAction={showSaveAction}
+        startEmpty={startEmpty}
         value={value}
       />
     );
@@ -68,6 +86,7 @@ function resolveInput(props: GetInputProps) {
         onSubmit={onSubmit}
         readonly={readonly}
         showSaveAction={showSaveAction}
+        startEmpty={startEmpty}
         value={value}
       />
     );
@@ -82,6 +101,7 @@ function resolveInput(props: GetInputProps) {
         onSubmit={onSubmit}
         readonly={readonly}
         showSaveAction={showSaveAction}
+        startEmpty={startEmpty}
         value={value}
       />
     );
@@ -121,6 +141,7 @@ function resolveInput(props: GetInputProps) {
       <NumericInput
         column={column}
         context={context}
+        initialDraft={initialDraft}
         onNavigate={onNavigate}
         onSubmit={onSubmit}
         readonly={readonly}
@@ -134,6 +155,7 @@ function resolveInput(props: GetInputProps) {
     <RawInput
       column={column}
       context={context}
+      initialDraft={initialDraft}
       onNavigate={onNavigate}
       onSubmit={onSubmit}
       readonly={readonly}

@@ -1,5 +1,5 @@
 import type { RowSelectionState } from "@tanstack/react-table";
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, Copy } from "lucide-react";
 import { useState } from "react";
 
 import { Button } from "../../components/ui/button";
@@ -137,14 +137,15 @@ export function SelectionExportMenu(props: SelectionExportMenuProps) {
         <Button
           aria-expanded={isOpen}
           aria-label="Copy selection as"
-          variant="outline"
+          variant="ghost"
           className={cn(
-            "h-9 shrink-0 gap-1.5 px-3 font-sans",
-            isOpen && "bg-accent text-accent-foreground",
+            "h-8 shrink-0 gap-1.5 px-2.5 font-sans text-muted-foreground hover:text-foreground",
+            isOpen && "bg-secondary text-foreground",
           )}
         >
-          <span>copy as</span>
-          <ChevronDown className="size-3.5 text-muted-foreground" />
+          <Copy data-icon="inline-start" />
+          <span>Copy as</span>
+          <ChevronDown className="size-3.5" />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent
@@ -176,12 +177,20 @@ export function SelectionExportMenu(props: SelectionExportMenuProps) {
               label: "copy csv",
             },
             {
+              action: () => handleCopySelectionExport("json"),
+              label: "copy json",
+            },
+            {
               action: () => handleSaveSelectionExport("markdown"),
               label: "save markdown",
             },
             {
               action: () => handleSaveSelectionExport("csv"),
               label: "save csv",
+            },
+            {
+              action: () => handleSaveSelectionExport("json"),
+              label: "save json",
             },
           ].map((item) => (
             <DropdownMenuItem

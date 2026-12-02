@@ -9,7 +9,11 @@ import { useNavigation } from "../hooks/use-navigation";
 import { CustomTheme } from "../hooks/use-theme";
 import { cn } from "../lib/utils";
 import { StudioCommandPaletteProvider } from "./CommandPalette";
-import { StudioContextProvider, useStudio } from "./context";
+import {
+  StudioContextProvider,
+  type StudioThemeMode,
+  useStudio,
+} from "./context";
 import { IntrospectionStatusNotice } from "./IntrospectionStatusNotice";
 import { Navigation } from "./Navigation";
 import { StudioHeader } from "./StudioHeader";
@@ -50,16 +54,14 @@ export type StudioOperationSuccessEventBase = {
 };
 
 export type StudioOperationEventBase =
-  | StudioOperationSuccessEventBase
-  | StudioOperationErrorEventBase;
+  StudioOperationSuccessEventBase | StudioOperationErrorEventBase;
 export type StudioOperationEvent = StudioOperationEventBase & {
   eventId: string;
   timestamp: string;
 };
 
 export type StudioEventBase =
-  | StudioLaunchedEventBase
-  | StudioOperationEventBase;
+  StudioLaunchedEventBase | StudioOperationEventBase;
 export type StudioEvent = StudioEventBase & {
   eventId: string;
   timestamp: string;
@@ -70,12 +72,22 @@ export interface StudioProps {
   hasDatabase?: boolean;
   llm?: StudioLlm;
   onEvent?: (error: StudioEvent) => void;
+  /**
+   * Called when the user picks a theme mode inside Studio while `themeMode` is
+   * set. Without it, Studio hides its appearance controls.
+   */
+  onThemeModeChange?: (themeMode: StudioThemeMode) => void;
   streamsUrl?: string;
   /**
    * Custom theme configuration or CSS string from shadcn
    * Supports both parsed theme object and raw CSS string
    */
   theme?: CustomTheme | string;
+  /**
+   * Theme mode selected in the host. It takes precedence over the preference
+   * stored in Studio; `system` follows the operating system.
+   */
+  themeMode?: StudioThemeMode;
 }
 
 /**
@@ -87,8 +99,10 @@ export function Studio(props: StudioProps) {
     hasDatabase = true,
     llm,
     onEvent,
+    onThemeModeChange,
     streamsUrl,
     theme,
+    themeMode,
   } = props;
 
   if (!adapter) {
@@ -102,8 +116,10 @@ export function Studio(props: StudioProps) {
       hasDatabase={hasDatabase}
       llm={llm}
       onEvent={onEvent}
+      onThemeModeChange={onThemeModeChange}
       streamsUrl={streamsUrl}
       theme={theme}
+      themeMode={themeMode}
     >
       <StudioContent />
     </StudioContextProvider>
@@ -153,12 +169,14 @@ function StudioContent() {
       <StudioCommandPaletteProvider>
         <div className={containerClasses}>
           <div
-            className="relative flex h-full min-h-0 w-full min-w-0 gap-0 overflow-hidden rounded-lg bg-background"
+            className="relative flex h-full min-h-0 w-full min-w-0 gap-0 overflow-hidden rounded-lg bg-sidebar"
             data-testid="studio-shell"
           >
             <AnimatePresence mode="wait">
               {isNavigationOpen && (
                 <motion.div
+                  // Clip while animating so the sidebar never slides under the page.
+                  className="shrink-0 overflow-hidden"
                   initial={{ width: 0, opacity: 0 }}
                   animate={{ width: "auto", opacity: 1 }}
                   exit={{ width: 0, opacity: 0 }}
@@ -170,7 +188,9 @@ function StudioContent() {
             </AnimatePresence>
 
             <motion.div
-              className="flex h-full min-h-0 min-w-0 flex-1 flex-col self-stretch overflow-hidden rounded-lg bg-secondary p-px"
+              // Desk and sheet: the page is a white card on the frame, inset so it
+              // never butts against the sidebar.
+              className="m-1.5 flex min-h-0 min-w-0 flex-1 flex-col self-stretch overflow-hidden rounded-lg border border-border bg-background shadow-xs"
               data-testid="studio-main-pane"
               transition={{ duration: 0.14 }}
             >

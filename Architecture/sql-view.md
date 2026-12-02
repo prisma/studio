@@ -24,6 +24,7 @@ SQL result visualization is governed by:
 ## Canonical Components
 
 - [`ui/studio/views/sql/SqlView.tsx`](../ui/studio/views/sql/SqlView.tsx)
+- [`ui/studio/views/sql/SqlEditorPanel.tsx`](../ui/studio/views/sql/SqlEditorPanel.tsx)
 - [`ui/studio/grid/DataGrid.tsx`](../ui/studio/grid/DataGrid.tsx)
 - [`ui/studio/grid/DataGridHeader.tsx`](../ui/studio/grid/DataGridHeader.tsx)
 - [`ui/studio/grid/DataGridDraggableHeaderCell.tsx`](../ui/studio/grid/DataGridDraggableHeaderCell.tsx)
@@ -47,6 +48,8 @@ SQL result visualization is governed by:
 - SQL result grid MUST keep column pinning enabled and URL-backed using existing `pin` navigation state.
 - SQL execution MUST remain cancellable via `AbortController`.
 - SQL editor lines MUST soft-wrap within the available editor width instead of forcing page-level horizontal overflow while typing long queries.
+- The SQL editor panel MUST keep its set height (the user's saved height, or the default) whatever the query or result size, and MUST scroll internally. Its height MUST be capped relative to the view, and in views too short for everything it MUST shrink (down to its minimum) so the result area keeps its own minimum height; the saved height applies again when there is room.
+- Execution feedback (result summary, errors, AI notes) MUST render in its own height-capped, scrolling area between the editor panel and the result grid, so it takes no space from the editor.
 
 ## Result Rendering Contract
 
@@ -82,6 +85,7 @@ SQL result visualization is governed by:
 - SQL editor initialization MUST read persisted draft from collection state, and
   MUST fall back to the underlying localStorage snapshot if collection state is
   temporarily unavailable during view mount.
+- The user-set editor height MUST be persisted through `useUiState` with `{ persistent: true }` under `sql-editor:height`. The in-progress drag height is transient and MUST stay local to `SqlEditorPanel`, so dragging does not rerender the SQL view.
 - Default SQL text (`select * from `) is a UI fallback only and MUST NOT be
   persisted unless the user edits the editor value.
 - Synchronization from local editor state to persisted draft MUST be debounced.
@@ -99,6 +103,8 @@ SQL result visualization is governed by:
 
 Changes to SQL view MUST include tests for:
 
+- the editor panel keeping its set height when results arrive
+- editor resizing (drag, keyboard, limits, and persistence)
 - query execution success and cancellation behavior
 - query execution with an active non-public schema
 - read-only grid rendering (pin control present, sorting controls disabled)

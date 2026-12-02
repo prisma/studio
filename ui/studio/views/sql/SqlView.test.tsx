@@ -1176,6 +1176,61 @@ describe("SqlView", () => {
     harness.cleanup();
   });
 
+  it("scrolls the feedback area to reveal execution feedback after a failed query", async () => {
+    const raw: Adapter["raw"] = (details) => {
+      const error = new Error(
+        "relation missing_table does not exist",
+      ) as AdapterError;
+      error.query = { parameters: [], sql: details.sql };
+      return Promise.resolve([error]);
+    };
+    const { adapter } = createAdapterMock({ raw });
+    const studio = createStudioMock(adapter);
+    useStudioMock.mockReturnValue(studio);
+
+    const harness = renderSqlView();
+    const panel = harness.container.querySelector<HTMLDivElement>(
+      '[data-testid="sql-feedback-panel"]',
+    );
+    const editor = harness.container.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="SQL editor"]',
+    );
+    const runButton = [...harness.container.querySelectorAll("button")].find(
+      (button) => button.textContent?.includes("Run SQL"),
+    );
+
+    if (!panel || !editor || !runButton) {
+      throw new Error(
+        "Expected SQL feedback panel, SQL editor and Run SQL button",
+      );
+    }
+
+    const scrollToMock = vi.fn();
+    panel.scrollTo = scrollToMock;
+
+    act(() => {
+      editor.value = "select * from missing_table";
+      mockCodeMirrorOnChange?.("select * from missing_table");
+    });
+
+    act(() => {
+      runButton.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+
+    await waitFor(() => {
+      return (
+        harness.container.textContent?.includes(
+          "relation missing_table does not exist",
+        ) ?? false
+      );
+    });
+
+    expect(harness.container.textContent).toContain("Query error:");
+    expect(scrollToMock).toHaveBeenCalledWith({ top: panel.scrollHeight });
+
+    harness.cleanup();
+  });
+
   it("aborts in-flight SQL execution when the view unmounts", async () => {
     let executionSignal: AbortSignal | undefined;
     const pendingExecution =
@@ -1472,6 +1527,147 @@ describe("SqlView", () => {
     harness.cleanup();
   });
 
+  it("scrolls the feedback area to reveal AI SQL generation errors", async () => {
+    const { adapter } = createAdapterMock();
+    const studio = createStudioMock(adapter);
+    studio.llm = vi.fn(() =>
+      Promise.reject(new Error("AI SQL generation exploded.")),
+    );
+    useStudioMock.mockReturnValue(studio);
+
+    const harness = renderSqlView();
+    const panel = harness.container.querySelector<HTMLDivElement>(
+      '[data-testid="sql-feedback-panel"]',
+    );
+    const promptInput = harness.container.querySelector<HTMLInputElement>(
+      'input[aria-label="Generate SQL with AI"]',
+    );
+    const generateButton = [
+      ...harness.container.querySelectorAll("button"),
+    ].find((button) => button.textContent?.includes("Generate SQL"));
+
+    if (!panel || !promptInput || !generateButton) {
+      throw new Error(
+        "Expected SQL feedback panel and SQL generation controls",
+      );
+    }
+
+    const scrollToMock = vi.fn();
+    panel.scrollTo = scrollToMock;
+
+    act(() => {
+      setInputValue(promptInput, "show me organizations");
+    });
+
+    act(() => {
+      generateButton.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+
+    await waitFor(() => {
+      return (
+        harness.container.textContent?.includes(
+          "AI SQL generation exploded.",
+        ) ?? false
+      );
+    });
+
+    expect(harness.container.textContent).toContain(
+      "AI SQL generation exploded.",
+    );
+    expect(scrollToMock).toHaveBeenCalledWith({ top: panel.scrollHeight });
+
+    harness.cleanup();
+  });
+
+  it("renders the AI SQL correction error after the query error so scrolling reveals it", async () => {
+    const raw: Adapter["raw"] = (details) => {
+      const error = new Error(
+        'relation "public.missing_table" does not exist',
+      ) as AdapterError;
+      error.query = { parameters: [], sql: details.sql };
+      return Promise.resolve([error]);
+    };
+    const { adapter } = createAdapterMock({ raw });
+    const studio = createStudioMock(adapter);
+    const llmMock = vi
+      .fn<(request: StudioLlmRequest) => Promise<string>>()
+      .mockResolvedValueOnce(
+        JSON.stringify({
+          rationale: "Uses the missing table.",
+          sql: "select * from public.missing_table;",
+          shouldGenerateVisualization: false,
+        }),
+      )
+      .mockRejectedValueOnce(new Error("AI SQL correction exploded."));
+    studio.llm = llmMock;
+    useStudioMock.mockReturnValue(studio);
+
+    const harness = renderSqlView();
+    const panel = harness.container.querySelector<HTMLDivElement>(
+      '[data-testid="sql-feedback-panel"]',
+    );
+    const promptInput = harness.container.querySelector<HTMLInputElement>(
+      'input[aria-label="Generate SQL with AI"]',
+    );
+    const generateButton = [
+      ...harness.container.querySelectorAll("button"),
+    ].find((button) => button.textContent?.includes("Generate SQL"));
+
+    if (!panel || !promptInput || !generateButton) {
+      throw new Error(
+        "Expected SQL feedback panel and SQL generation controls",
+      );
+    }
+
+    const scrollToMock = vi.fn();
+    panel.scrollTo = scrollToMock;
+
+    act(() => {
+      setInputValue(promptInput, "show me the missing table");
+    });
+
+    act(() => {
+      generateButton.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+
+    await waitFor(() => {
+      return (
+        harness.container.querySelector<HTMLTextAreaElement>(
+          'textarea[aria-label="SQL editor"]',
+        )?.value === "select * from public.missing_table;"
+      );
+    });
+
+    const runButton = [...harness.container.querySelectorAll("button")].find(
+      (button) => button.textContent?.includes("Run SQL"),
+    );
+
+    if (!runButton) {
+      throw new Error("Expected Run SQL button");
+    }
+
+    act(() => {
+      runButton.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+
+    await waitFor(() => {
+      return (
+        harness.container.textContent?.includes(
+          "AI SQL correction exploded.",
+        ) ?? false
+      );
+    });
+
+    expect(harness.container.textContent).toContain("Query error:");
+    expect(harness.container.textContent).toContain("AI SQL correction error:");
+    expect(panel.lastElementChild?.textContent).toContain(
+      "AI SQL correction error:",
+    );
+    expect(scrollToMock).toHaveBeenCalledWith({ top: panel.scrollHeight });
+
+    harness.cleanup();
+  });
+
   it("renders an in-grid graph action and swaps it for a chart after generation", async () => {
     const { adapter } = createAdapterMock();
     const studio = createStudioMock(adapter);
@@ -1758,7 +1954,7 @@ describe("SqlView", () => {
       harness.container.querySelector(
         '[data-testid="sql-result-grid-container"]',
       )?.className,
-    ).toContain("min-h-0");
+    ).toContain("min-h-32");
     expect(studio.onEvent).toHaveBeenCalledWith(
       expect.objectContaining({
         name: "studio_operation_success",
@@ -1815,13 +2011,13 @@ describe("SqlView", () => {
       );
     });
 
-    expect(findButtonByText("copy as")).toBeUndefined();
+    expect(findButtonByText("Copy as")).toBeUndefined();
 
     selectResultRow(harness.container, 0);
     selectResultRow(harness.container, 1, { shiftKey: true });
     await flush();
 
-    dispatchPointerClick(findButtonByText("copy as"));
+    dispatchPointerClick(findButtonByText("Copy as"));
     await flush();
 
     dispatchPointerClick(findMenuItemByText("copy csv"));
@@ -1859,6 +2055,53 @@ describe("SqlView", () => {
     const harness = renderSqlView();
 
     expect(mockCodeMirrorExtensions).toContain(EditorView.lineWrapping);
+
+    harness.cleanup();
+  });
+
+  it("keeps the SQL editor at its set height before and after running a query", async () => {
+    const { adapter } = createAdapterMock();
+    useStudioMock.mockReturnValue(createStudioMock(adapter));
+
+    const harness = renderSqlView();
+    const getPanel = () =>
+      harness.container.querySelector<HTMLElement>(
+        '[data-testid="sql-editor-panel"]',
+      );
+    const expectSetHeight = () => {
+      expect(getPanel()?.style.height).toBe("200px");
+      // Results start from no height of their own, so they never squeeze the
+      // editor; in short views it gives way to their minimum height instead.
+      expect(getPanel()?.className.split(/\s+/)).toEqual(
+        expect.arrayContaining(["shrink", "min-h-24", "max-h-[70%]"]),
+      );
+      expect(
+        harness.container
+          .querySelector('[data-testid="sql-result-grid-container"]')
+          ?.className.split(/\s+/),
+      ).toEqual(expect.arrayContaining(["grow", "basis-0", "min-h-32"]));
+    };
+
+    expectSetHeight();
+
+    const runButton = [...harness.container.querySelectorAll("button")].find(
+      (button) => button.textContent?.includes("Run SQL"),
+    );
+    act(() => {
+      runButton?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    await waitFor(
+      () =>
+        harness.container.querySelector(
+          '[data-testid="sql-result-summary"]',
+        ) !== null,
+    );
+
+    expectSetHeight();
+    // Execution feedback lives outside the editor so it cannot take its space.
+    expect(
+      getPanel()?.querySelector('[data-testid="sql-result-summary"]'),
+    ).toBeNull();
 
     harness.cleanup();
   });
@@ -1951,6 +2194,49 @@ describe("SqlView", () => {
 
     expect(rawSpy).toHaveBeenCalledWith(
       { schema: "public", sql: "select 2 as two" },
+      expect.any(Object),
+    );
+
+    harness.cleanup();
+  });
+
+  it("splits MySQL scripts with MySQL string escapes when running the statement at the cursor", async () => {
+    const { adapter, rawSpy } = createAdapterMock({
+      capabilities: {
+        sqlDialect: "mysql",
+      },
+    });
+    const studio = createStudioMock(adapter);
+    useStudioMock.mockReturnValue(studio);
+
+    const harness = renderSqlView();
+    const runButton = [...harness.container.querySelectorAll("button")].find(
+      (button) => button.textContent?.includes("Run SQL"),
+    );
+
+    if (!runButton || !mockCodeMirrorOnChange) {
+      throw new Error("SQL editor controls not rendered");
+    }
+
+    const sql = String.raw`select * from users where name = 'O\'Brien';
+select 2 as two;`;
+
+    act(() => {
+      mockCodeMirrorOnChange?.(sql);
+    });
+    mockEditorCursorHead = sql.indexOf("users");
+
+    await act(async () => {
+      runButton.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await Promise.resolve();
+    });
+
+    await waitFor(() => rawSpy.mock.calls.length > 0);
+
+    expect(rawSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sql: String.raw`select * from users where name = 'O\'Brien'`,
+      }),
       expect.any(Object),
     );
 

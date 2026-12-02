@@ -28,6 +28,11 @@ export interface DateInputProps {
   onSubmit: (value: string | null | undefined) => void;
   readonly: boolean;
   showSaveAction?: boolean;
+  /**
+   * Open with an empty draft instead of the stored value. Set when the user
+   * pressed Backspace or Delete on the cell, so confirming clears it.
+   */
+  startEmpty?: boolean;
   value: unknown;
 }
 
@@ -48,6 +53,17 @@ function getLocalUtcOffsetLabel(date: Date = new Date()): string {
   return `UTC${sign}${hours}:${minutes}`;
 }
 
+/**
+ * Formats a value for change detection. Text dayjs cannot parse, such as
+ * Postgres's `infinity` and `-infinity`, is compared as typed so switching
+ * between two such values still counts as a change.
+ */
+function formatComparableDateValue(value: string, format: string): string {
+  const date = dayjs(value);
+
+  return date.isValid() ? date.format(format) : value.trim();
+}
+
 export function DateInput(props: DateInputProps) {
   const {
     column,
@@ -56,6 +72,7 @@ export function DateInput(props: DateInputProps) {
     onSubmit,
     readonly,
     showSaveAction,
+    startEmpty,
     value,
   } = props;
   const { datatype, defaultValue, fkColumn, isRequired } = column;
@@ -87,7 +104,10 @@ export function DateInput(props: DateInputProps) {
   const statePrefix = useStableUiStateKey("date-input");
   const [selectedDate, setSelectedDate] = useUiState<Date | undefined>(
     `${statePrefix}:selected-date`,
-    initialSelectedDate,
+    // An empty draft has no day selected. Otherwise a click on the stored
+    // day, meant to restore it, would deselect it and saving would stage
+    // the empty value.
+    startEmpty ? undefined : initialSelectedDate,
     { cleanupOnUnmount: true },
   );
   const [currentMonth, setCurrentMonth] = useUiState<Date>(
@@ -116,7 +136,7 @@ export function DateInput(props: DateInputProps) {
     setValue,
     value: inputValue,
   } = useInput({
-    initialValue: valueAsString,
+    initialValue: startEmpty ? "" : valueAsString,
     stateKey: `${statePrefix}:input`,
   });
 
@@ -156,7 +176,9 @@ export function DateInput(props: DateInputProps) {
     let newSelectedDate = dayjs(date);
 
     if (hasTimePrecision) {
-      const timeSourceNativeDate = selectedDate ?? new Date();
+      // After a clear, a picked day keeps the stored time of day.
+      const timeSourceNativeDate =
+        selectedDate ?? (startEmpty ? initialSelectedDate : new Date());
       const timeSourceDate = dayjs(timeSourceNativeDate);
 
       newSelectedDate = newSelectedDate
@@ -186,8 +208,8 @@ export function DateInput(props: DateInputProps) {
       const formattedInputValue =
         !inputValue && isRequired && !fkColumn
           ? getDate0(format)
-          : dayjs(inputValue).format(format);
-      const formattedValue = dayjs(valueAsString).format(format);
+          : formatComparableDateValue(inputValue, format);
+      const formattedValue = formatComparableDateValue(valueAsString, format);
 
       if (formattedInputValue !== formattedValue) {
         onSubmit(!inputValue ? emptyValue : inputValue);
@@ -218,7 +240,9 @@ export function DateInput(props: DateInputProps) {
       second: number;
     }>,
   ) => {
-    let baseDate = dayjs(selectedDate);
+    // With no day selected (an empty value, or an editor opened empty), work
+    // from the month on screen. `dayjs(undefined)` would mean today.
+    let baseDate = dayjs(selectedDate ?? currentMonth);
 
     if (
       selectedDate &&
@@ -376,15 +400,15 @@ export function DateInput(props: DateInputProps) {
           value={inputValue}
         />
       </div>
-      <div className="flex flex-col gap-0 p-2 border-t border-table-border">
-        <div className="flex items-center justify-between mb-1 gap-2">
+      <div className="flex flex-col gap-2 border-t border-border-weak px-3 pt-2 pb-3">
+        <div className="flex items-center justify-between gap-2">
           <Select
             onValueChange={(value) =>
               updateDateFromInputs({ month: parseInt(value) })
             }
             value={currentMonthValue}
           >
-            <SelectTrigger className="text-xs data-[state=open]:border-primary shadow-none">
+            <SelectTrigger className="h-8 w-auto gap-1 border-transparent bg-transparent px-2 text-sm font-medium hover:bg-secondary">
               <SelectValue placeholder="Month" />
             </SelectTrigger>
             <SelectContent>
@@ -396,7 +420,7 @@ export function DateInput(props: DateInputProps) {
             </SelectContent>
           </Select>
           <Input
-            className="text-xs w-20 text-right shadow-none"
+            className="h-8 w-16 border-transparent bg-transparent text-center text-sm font-medium tabular-nums shadow-none hover:bg-secondary focus-visible:bg-secondary [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
             max={MAX_JS_DATE.getFullYear()}
             min={MIN_JS_DATE.getFullYear()}
             onChange={handleYearChange}
@@ -418,10 +442,11 @@ export function DateInput(props: DateInputProps) {
           startMonth={MIN_JS_DATE}
         />
         {hasTimePrecision && (
-          <div className="mt-1">
-            <div className="flex items-center justify-start gap-1">
+          // One quiet time field (HH:mm:ss) with the zone beside it.
+          <div className="flex items-center justify-between gap-2 border-t border-border-weak pt-2">
+            <div className="inline-flex h-8 items-center rounded-md px-0.5 transition-colors hover:bg-secondary focus-within:bg-secondary">
               <Input
-                className="text-xs w-16 text-right shadow-none"
+                className="h-7 w-7 rounded-sm border-0 bg-transparent px-0 text-center font-mono text-xs tabular-nums shadow-none focus-visible:bg-background [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
                 type="number"
                 value={hourValue}
                 onChange={(e) => handleTimeChange("hour", e.target.value)}
@@ -433,7 +458,7 @@ export function DateInput(props: DateInputProps) {
               />
               <span className="text-xs text-muted-foreground">:</span>
               <Input
-                className="text-xs w-16 text-right shadow-none"
+                className="h-7 w-7 rounded-sm border-0 bg-transparent px-0 text-center font-mono text-xs tabular-nums shadow-none focus-visible:bg-background [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
                 type="number"
                 value={minuteValue}
                 onChange={(e) => handleTimeChange("minute", e.target.value)}
@@ -445,7 +470,7 @@ export function DateInput(props: DateInputProps) {
               />
               <span className="text-xs text-muted-foreground">:</span>
               <Input
-                className="text-xs w-16 text-right shadow-none "
+                className="h-7 w-7 rounded-sm border-0 bg-transparent px-0 text-center font-mono text-xs tabular-nums shadow-none focus-visible:bg-background [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
                 type="number"
                 value={secondValue}
                 onChange={(e) => handleTimeChange("second", e.target.value)}
@@ -457,7 +482,7 @@ export function DateInput(props: DateInputProps) {
               />
               {/* TODO: milliseconds. */}
             </div>
-            <p className="mt-1 text-[11px] text-muted-foreground">
+            <p className="text-[11px] leading-4 text-muted-foreground">
               Editing in local time ({localTimezoneLabel})
             </p>
           </div>

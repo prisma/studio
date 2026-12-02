@@ -15,6 +15,11 @@ export interface JsonInputProps {
   value: unknown;
   readonly: boolean;
   showSaveAction?: boolean;
+  /**
+   * Open with an empty draft instead of the stored value. Set when the user
+   * pressed Backspace or Delete on the cell, so confirming clears it.
+   */
+  startEmpty?: boolean;
 }
 
 export function JsonInput(props: JsonInputProps) {
@@ -25,6 +30,7 @@ export function JsonInput(props: JsonInputProps) {
     onSubmit,
     readonly,
     showSaveAction,
+    startEmpty,
     value,
   } = props;
   const { datatype, defaultValue, fkColumn, isRequired, nullable } = column;
@@ -51,7 +57,7 @@ export function JsonInput(props: JsonInputProps) {
           : DEFAULT_JSON;
 
   const { handleOnChange, value: currentValue } = useInput({
-    initialValue: valueAsString,
+    initialValue: startEmpty ? "" : valueAsString,
   });
 
   const { handleSave, handleCancel, handleKeyDown } = usePopoverActions({

@@ -1,6 +1,14 @@
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 import type {
   AdapterSqlLintDetails,
@@ -475,10 +483,15 @@ vi.mock("../../grid/DataGrid", async () => {
       onSortingChange?: (
         next: Array<{ column: string; direction: string }>,
       ) => void;
+      onPasteSelection?: (
+        changes: Array<{ columnId: string; rowIndex: number; value: string }>,
+      ) => unknown;
       paginationState?: { pageIndex: number; pageSize: number };
       rows?: Record<string, unknown>[];
       totalRowCount?: number | bigint | string;
     }) => {
+      // Lets tests drive the grid's callbacks the way the real grid would.
+      (globalThis as { __studioGridProps?: unknown }).__studioGridProps = props;
       const table = useReactTable({
         columns: props.columnDefs as never,
         data: props.rows ?? [],
@@ -786,10 +799,10 @@ function queryConfirmationDialog() {
 }
 
 function expectConfirmationFocusRing(button: HTMLButtonElement | undefined) {
-  expect(button?.className).toContain("focus:ring-2");
-  expect(button?.className).toContain("focus:ring-ring");
-  expect(button?.className).toContain("focus:ring-offset-2");
-  expect(button?.className).toContain("focus:ring-offset-background");
+  // Focus ring shared with every other button (no offset ring), in the ring
+  // token so it stays visible against the dialog surface.
+  expect(button?.className).toContain("focus-visible:ring-2");
+  expect(button?.className).toContain("focus-visible:ring-ring");
 }
 
 function getOpenEditorInput(): HTMLInputElement | HTMLTextAreaElement {
@@ -836,6 +849,75 @@ function dispatchKeyboard(key: string, init?: KeyboardEventInit) {
       }),
     );
   });
+}
+
+/**
+ * jsdom has no layout. Gives the grid a viewport and puts every cell inside
+ * it, or puts cells below it when `cellsOutOfView` is true, so typing-to-edit
+ * can tell whether the focused cell is visible.
+ */
+function stubGridLayout(args?: { cellsOutOfView?: boolean }) {
+  const toRect = (top: number, height: number) =>
+    ({
+      bottom: top + height,
+      height,
+      left: 0,
+      right: 600,
+      top,
+      width: 600,
+      x: 0,
+      y: top,
+      toJSON: () => ({}),
+    }) as DOMRect;
+
+  const spy = vi
+    .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+    .mockImplementation(function (this: HTMLElement) {
+      if (this.matches('[data-grid-scroll-container="true"]')) {
+        return toRect(0, 400);
+      }
+
+      return args?.cellsOutOfView ? toRect(900, 30) : toRect(40, 30);
+    });
+
+  onTestFinished(() => spy.mockRestore());
+
+  return spy;
+}
+
+/**
+ * The grid is mocked in this suite, so stand in for its scroll area and move
+ * keyboard focus into it, like clicking a cell does in the real grid.
+ *
+ * Focus arriving in the grid starts the typing-to-edit grace period, so by
+ * default the clock then moves past it; pass `{ skipGrace: false }` to test the
+ * grace period itself. The stand-in and clock are cleaned up after the test.
+ */
+function focusGridArea(options?: { skipGrace?: boolean }) {
+  let area = document.querySelector<HTMLElement>(
+    '[data-grid-scroll-container="true"]',
+  );
+
+  if (!area) {
+    const standIn = document.createElement("div");
+    standIn.dataset.gridScrollContainer = "true";
+    standIn.tabIndex = 0;
+    document.body.appendChild(standIn);
+    onTestFinished(() => standIn.remove());
+    area = standIn;
+  }
+
+  const focusTarget = area;
+
+  act(() => {
+    focusTarget.focus();
+  });
+
+  if (options?.skipGrace !== false) {
+    const later = Date.now() + 1_000;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => later);
+    onTestFinished(() => clock.mockRestore());
+  }
 }
 
 function renderView() {
@@ -1498,8 +1580,8 @@ describe("ActiveTableView filtering", () => {
     expect(dialog).not.toBeNull();
     expect(dialog?.className).toContain("font-sans");
     expect(dialog?.className).toContain("max-w-[280px]");
-    expect(dialog?.className).toContain("gap-2.5");
-    expect(dialog?.className).toContain("p-3");
+    expect(dialog?.className).toContain("gap-4");
+    expect(dialog?.className).toContain("p-4");
 
     const prompt = dialog?.querySelector("p");
 
@@ -1727,6 +1809,312 @@ describe("ActiveTableView filtering", () => {
     expect(getOpenEditorInput().value).toBe("alice@example.com");
 
     view.cleanup();
+  });
+
+  it("opens the focused cell with F2, like a spreadsheet", async () => {
+    useActiveTableQueryMock.mockReturnValue({
+      data: {
+        filteredRowCount: 1,
+        rows: [
+          {
+            __ps_rowid: "row-1",
+            created_at: "2026-03-11T00:00:00.000Z",
+            email: "alice@example.com",
+            id: "user_1",
+          },
+        ],
+      },
+      isFetching: false,
+      refetch: vi.fn(),
+    });
+
+    const view = renderView();
+    await flush();
+
+    dispatchKeyboard("ArrowRight");
+    await flush();
+    dispatchKeyboard("ArrowRight");
+    await flush();
+    dispatchKeyboard("F2");
+    await flush();
+
+    expect(getOpenEditorInput().value).toBe("alice@example.com");
+
+    view.cleanup();
+  });
+
+  it("starts editing the focused cell with the typed character, like a spreadsheet", async () => {
+    useActiveTableQueryMock.mockReturnValue({
+      data: {
+        filteredRowCount: 1,
+        rows: [
+          {
+            __ps_rowid: "row-1",
+            created_at: "2026-03-11T00:00:00.000Z",
+            email: "alice@example.com",
+            id: "user_1",
+          },
+        ],
+      },
+      isFetching: false,
+      refetch: vi.fn(),
+    });
+
+    const layout = stubGridLayout();
+    const view = renderView();
+    await flush();
+
+    dispatchKeyboard("ArrowRight");
+    await flush();
+    dispatchKeyboard("ArrowRight");
+    await flush();
+    focusGridArea();
+
+    // Shortcuts with Cmd/Ctrl are not typing.
+    dispatchKeyboard("b", { metaKey: true });
+    await flush();
+    expect(document.body.textContent).not.toContain("Cancel changes");
+
+    dispatchKeyboard("b");
+    await flush();
+
+    expect(getOpenEditorInput().value).toBe("b");
+
+    view.cleanup();
+    layout.mockRestore();
+  });
+
+  it("cancels a typed edit with Escape without staging it", async () => {
+    useActiveTableQueryMock.mockReturnValue({
+      data: {
+        filteredRowCount: 1,
+        rows: [
+          {
+            __ps_rowid: "row-1",
+            created_at: "2026-03-11T00:00:00.000Z",
+            email: "alice@example.com",
+            id: "user_1",
+          },
+        ],
+      },
+      isFetching: false,
+      refetch: vi.fn(),
+    });
+
+    const layout = stubGridLayout();
+    const view = renderView();
+    await flush();
+
+    dispatchKeyboard("ArrowRight");
+    await flush();
+    dispatchKeyboard("ArrowRight");
+    await flush();
+    focusGridArea();
+    dispatchKeyboard("b");
+    await flush();
+
+    const input = getOpenEditorInput();
+    expect(input.value).toBe("b");
+
+    act(() => {
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          bubbles: true,
+          cancelable: true,
+          key: "Escape",
+        }),
+      );
+    });
+    await flush();
+
+    expect(document.body.textContent).not.toContain("Cancel changes");
+    expect(findButtonByText("Save 1 row")).toBeUndefined();
+
+    view.cleanup();
+    layout.mockRestore();
+  });
+
+  it("ignores typing when the focused cell is scrolled out of view", async () => {
+    useActiveTableQueryMock.mockReturnValue({
+      data: {
+        filteredRowCount: 1,
+        rows: [
+          {
+            __ps_rowid: "row-1",
+            created_at: "2026-03-11T00:00:00.000Z",
+            email: "alice@example.com",
+            id: "user_1",
+          },
+        ],
+      },
+      isFetching: false,
+      refetch: vi.fn(),
+    });
+    const layout = stubGridLayout({ cellsOutOfView: true });
+
+    const view = renderView();
+    await flush();
+
+    dispatchKeyboard("ArrowRight");
+    await flush();
+    dispatchKeyboard("ArrowRight");
+    await flush();
+    focusGridArea();
+    dispatchKeyboard("b");
+    await flush();
+
+    expect(document.body.textContent).not.toContain("Cancel changes");
+
+    view.cleanup();
+    layout.mockRestore();
+  });
+
+  it("ignores typing just after focus moves into the grid from elsewhere", async () => {
+    useActiveTableQueryMock.mockReturnValue({
+      data: {
+        filteredRowCount: 1,
+        rows: [
+          {
+            __ps_rowid: "row-1",
+            created_at: "2026-03-11T00:00:00.000Z",
+            email: "alice@example.com",
+            id: "user_1",
+          },
+        ],
+      },
+      isFetching: false,
+      refetch: vi.fn(),
+    });
+    const layout = stubGridLayout();
+    let now = 1_000_000;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    onTestFinished(() => clock.mockRestore());
+
+    const view = renderView();
+    await flush();
+
+    dispatchKeyboard("ArrowRight");
+    await flush();
+    dispatchKeyboard("ArrowRight");
+    await flush();
+
+    // Focus arrives in the grid from elsewhere just before typing.
+    focusGridArea({ skipGrace: false });
+
+    dispatchKeyboard("b");
+    await flush();
+    expect(document.body.textContent).not.toContain("Cancel changes");
+
+    now += 1_000;
+    dispatchKeyboard("c");
+    await flush();
+    expect(getOpenEditorInput().value).toBe("c");
+
+    view.cleanup();
+    clock.mockRestore();
+    layout.mockRestore();
+  });
+
+  it("ignores typing while keyboard focus is on a control outside the grid", async () => {
+    useActiveTableQueryMock.mockReturnValue({
+      data: {
+        filteredRowCount: 1,
+        rows: [
+          {
+            __ps_rowid: "row-1",
+            created_at: "2026-03-11T00:00:00.000Z",
+            email: "alice@example.com",
+            id: "user_1",
+          },
+        ],
+      },
+      isFetching: false,
+      refetch: vi.fn(),
+    });
+    stubGridLayout();
+    let now = 1_000_000;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    onTestFinished(() => clock.mockRestore());
+
+    const view = renderView();
+    await flush();
+
+    dispatchKeyboard("ArrowRight");
+    await flush();
+    dispatchKeyboard("ArrowRight");
+    await flush();
+
+    const toolbarButton = document.createElement("button");
+    toolbarButton.textContent = "Refresh table";
+    document.body.appendChild(toolbarButton);
+    act(() => {
+      toolbarButton.focus();
+    });
+    now += 1_000;
+
+    dispatchKeyboard("x");
+    await flush();
+    expect(document.body.textContent).not.toContain("Cancel changes");
+
+    view.cleanup();
+  });
+
+  it("drops a pending large paste when the page changes before it is confirmed", async () => {
+    useActiveTableQueryMock.mockReturnValue({
+      data: {
+        filteredRowCount: 50,
+        rows: Array.from({ length: 25 }, (_, index) => ({
+          __ps_rowid: `row-${index}`,
+          created_at: "2026-03-11T00:00:00.000Z",
+          email: `user${index}@example.com`,
+          id: `user_${index}`,
+        })),
+      },
+      isFetching: false,
+      refetch: vi.fn(),
+    });
+
+    const view = renderView();
+
+    try {
+      await flush();
+
+      const paste = (
+        globalThis as {
+          __studioGridProps?: {
+            onPasteSelection?: (
+              changes: Array<{
+                columnId: string;
+                rowIndex: number;
+                value: string;
+              }>,
+            ) => unknown;
+          };
+        }
+      ).__studioGridProps?.onPasteSelection;
+
+      act(() => {
+        void paste?.(
+          Array.from({ length: 21 }, (_, rowIndex) => ({
+            columnId: "email",
+            rowIndex,
+            value: "pasted@example.com",
+          })),
+        );
+      });
+      await flush();
+      expect(document.body.textContent).toContain("Paste into 21 cells?");
+
+      // The page changes (pagination is mocked here, so set it directly).
+      paginationStateValue = { pageIndex: 1, pageSize: 25 };
+      view.rerender();
+      await flush();
+
+      expect(document.body.textContent).not.toContain("Paste into 21 cells?");
+      expect(findButtonByText("yes, paste")).toBeUndefined();
+    } finally {
+      view.cleanup();
+    }
   });
 
   it("starts cell selection from the focused cell with Shift+Arrow", async () => {
@@ -2025,7 +2413,7 @@ describe("ActiveTableView filtering", () => {
         "ps-staged-cell",
       );
       expect(view.getGridCell("email", 0).className).toContain(
-        "after:border-amber-300",
+        "before:bg-staged-cell-background",
       );
 
       dispatchKeyboard("Enter");
@@ -2135,7 +2523,7 @@ describe("ActiveTableView filtering", () => {
     try {
       act(() => {
         view.getGridCell("email", 0).dispatchEvent(
-          new MouseEvent("click", {
+          new MouseEvent("dblclick", {
             bubbles: true,
             cancelable: true,
             button: 0,
@@ -2552,6 +2940,143 @@ describe("ActiveTableView filtering", () => {
     }
   });
 
+  it("keeps an applied row search while edits are staged so the save targets the searched rows", async () => {
+    studioSupportsFullTableSearch = true;
+    navigationSearchParam = "alice";
+    useActiveTableQueryMock.mockReturnValue({
+      data: {
+        filteredRowCount: 1,
+        rows: [
+          {
+            __ps_rowid: "row-1",
+            created_at: "2026-01-01T10:00:00.000Z",
+            email: "alice@example.com",
+            id: "user_1",
+          },
+        ],
+      },
+      isFetching: false,
+      refetch: vi.fn(),
+    });
+
+    const view = renderView();
+
+    try {
+      await flush();
+
+      act(() => {
+        view.getGridCell("email", 0).dispatchEvent(
+          new MouseEvent("click", {
+            bubbles: true,
+            cancelable: true,
+            button: 0,
+          }),
+        );
+      });
+      await flush();
+
+      const input = getOpenEditorInput();
+
+      act(() => {
+        setEditorValue(input, "alice+draft@example.com");
+        input.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            bubbles: true,
+            cancelable: true,
+            key: "Enter",
+          }),
+        );
+      });
+      await flush();
+
+      const searchInput = view.container.querySelector<HTMLInputElement>(
+        'input[aria-label="Global search"]',
+      );
+
+      expect(findButtonByText("Save 1 row")).toBeDefined();
+      expect(setSearchParamMock).not.toHaveBeenCalledWith("");
+      expect(useActiveTableQueryMock).toHaveBeenLastCalledWith(
+        expect.objectContaining({ searchTerm: "alice" }),
+      );
+      expect(searchInput?.value).toBe("alice");
+      expect(searchInput?.readOnly).toBe(true);
+    } finally {
+      view.cleanup();
+    }
+  });
+
+  it("drops a row-search draft that is still debouncing when an edit is staged", async () => {
+    studioSupportsFullTableSearch = true;
+    navigationSearchParam = "alice";
+    useActiveTableQueryMock.mockReturnValue({
+      data: {
+        filteredRowCount: 1,
+        rows: [
+          {
+            __ps_rowid: "row-1",
+            created_at: "2026-01-01T10:00:00.000Z",
+            email: "alice@example.com",
+            id: "user_1",
+          },
+        ],
+      },
+      isFetching: false,
+      refetch: vi.fn(),
+    });
+
+    const view = renderView();
+
+    try {
+      await flush();
+
+      const searchInput = view.container.querySelector<HTMLInputElement>(
+        'input[aria-label="Global search"]',
+      );
+
+      if (!searchInput) {
+        throw new Error("Expected the applied row search to be open");
+      }
+
+      act(() => {
+        setEditorValue(searchInput, "alice smith");
+      });
+
+      act(() => {
+        view.getGridCell("email", 0).dispatchEvent(
+          new MouseEvent("click", {
+            bubbles: true,
+            cancelable: true,
+            button: 0,
+          }),
+        );
+      });
+      await flush();
+
+      const input = getOpenEditorInput();
+
+      act(() => {
+        setEditorValue(input, "alice+draft@example.com");
+        input.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            bubbles: true,
+            cancelable: true,
+            key: "Enter",
+          }),
+        );
+      });
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 450));
+      });
+
+      expect(findButtonByText("Save 1 row")).toBeDefined();
+      expect(setSearchParamMock).not.toHaveBeenCalledWith("alice smith");
+      expect(setSearchParamMock).not.toHaveBeenCalledWith("");
+      expect(searchInput.value).toBe("alice");
+    } finally {
+      view.cleanup();
+    }
+  });
+
   it("confirms before discarding staged edits", async () => {
     useActiveTableQueryMock.mockReturnValue({
       data: {
@@ -2628,7 +3153,7 @@ describe("ActiveTableView filtering", () => {
       expect(dialog?.className).toContain("border-border");
       expect(dialog?.className).toContain("bg-card");
       expect(dialog?.className).toContain("text-card-foreground");
-      expect(dialog?.className).toContain("shadow-2xl");
+      expect(dialog?.className).toContain("shadow-lg");
       expect(dialogButtons).toHaveLength(2);
       expect(dialogButtons[0]?.textContent?.trim()).toBe("yes, discard");
       expect(dialogButtons[1]?.textContent?.trim()).toBe("no, keep editing");
@@ -2636,10 +3161,8 @@ describe("ActiveTableView filtering", () => {
       expect(dialogButtons[0]?.className).toContain(
         "text-destructive-foreground",
       );
-      expect(dialogButtons[1]?.className).toContain("bg-secondary");
-      expect(dialogButtons[1]?.className).toContain(
-        "text-secondary-foreground",
-      );
+      expect(dialogButtons[1]?.className).toContain("border-input");
+      expect(dialogButtons[1]?.className).toContain("text-foreground");
       expectConfirmationFocusRing(dialogButtons[0]);
       expect(document.activeElement).toBe(dialogButtons[0]);
 
@@ -2969,16 +3492,14 @@ describe("ActiveTableView filtering", () => {
       expect(dialog?.className).toContain("border-border");
       expect(dialog?.className).toContain("bg-card");
       expect(dialog?.className).toContain("text-card-foreground");
-      expect(dialog?.className).toContain("shadow-2xl");
+      expect(dialog?.className).toContain("shadow-lg");
       expect(dialogButtons).toHaveLength(2);
       expect(dialogButtons[0]?.textContent?.trim()).toBe("yes, write to db");
       expect(dialogButtons[1]?.textContent?.trim()).toBe("no, keep editing");
-      expect(dialogButtons[0]?.className).toContain("bg-primary");
-      expect(dialogButtons[0]?.className).toContain("text-primary-foreground");
-      expect(dialogButtons[1]?.className).toContain("bg-secondary");
-      expect(dialogButtons[1]?.className).toContain(
-        "text-secondary-foreground",
-      );
+      expect(dialogButtons[0]?.className).toContain("bg-foreground");
+      expect(dialogButtons[0]?.className).toContain("text-background");
+      expect(dialogButtons[1]?.className).toContain("border-input");
+      expect(dialogButtons[1]?.className).toContain("text-foreground");
       expectConfirmationFocusRing(dialogButtons[0]);
       expect(document.activeElement).toBe(dialogButtons[0]);
 
@@ -3069,7 +3590,7 @@ describe("ActiveTableView filtering", () => {
 
   it("only shows copy-as actions while rows or cells are selected", () => {
     const view = renderView();
-    const copyAsTrigger = findButtonByText("copy as");
+    const copyAsTrigger = findButtonByText("Copy as");
 
     expect(copyAsTrigger).toBeUndefined();
 
@@ -3123,7 +3644,7 @@ describe("ActiveTableView filtering", () => {
     gridColumnOrderState = ["id", "email", "created_at"];
 
     const view = renderView();
-    const copyAsTrigger = findButtonByText("copy as");
+    const copyAsTrigger = findButtonByText("Copy as");
 
     expect(copyAsTrigger).toBeDefined();
     expect(copyAsTrigger?.className).toContain("font-sans");
@@ -3134,8 +3655,10 @@ describe("ActiveTableView filtering", () => {
     expect(document.body.textContent).toContain("include column header");
     expect(document.body.textContent).toContain("copy markdown");
     expect(document.body.textContent).toContain("copy csv");
+    expect(document.body.textContent).toContain("copy json");
     expect(document.body.textContent).toContain("save markdown");
     expect(document.body.textContent).toContain("save csv");
+    expect(document.body.textContent).toContain("save json");
 
     const checkedCheckbox = findMenuCheckboxByText("include column header");
 
@@ -3151,6 +3674,354 @@ describe("ActiveTableView filtering", () => {
 
     expect(writeText).toHaveBeenCalledWith(
       "id,email\nuser_1,alice@example.com\nuser_2,bob@example.com",
+    );
+
+    view.cleanup();
+  });
+
+  it("copies row selections as json using the current visible column order", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const activeTable = {
+      columns: {
+        created_at: {
+          ...createColumn({
+            datatypeName: "timestamptz",
+            group: "datetime",
+            name: "created_at",
+          }),
+          datatype: {
+            format: "YYYY-MM-DD HH:mm:ss.SSSZZ",
+            group: "datetime",
+            isArray: false,
+            isNative: true,
+            name: "timestamptz",
+            options: [],
+            schema: "pg_catalog",
+          },
+        },
+        email: createColumn({
+          datatypeName: "character varying(64)",
+          group: "string",
+          name: "email",
+        }),
+        id: createColumn({
+          datatypeName: "uuid",
+          group: "string",
+          name: "id",
+          pkPosition: 1,
+        }),
+        is_active: createColumn({
+          datatypeName: "boolean",
+          group: "string",
+          name: "is_active",
+        }),
+        meta: createColumn({
+          datatypeName: "jsonb",
+          group: "string",
+          name: "meta",
+        }),
+        score: createColumn({
+          datatypeName: "integer",
+          group: "numeric",
+          name: "score",
+        }),
+        tags: createColumn({
+          datatypeName: "jsonb",
+          group: "string",
+          name: "tags",
+        }),
+      },
+      name: "users",
+      schema: "public",
+    };
+
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText,
+      },
+    });
+    useNavigationMock.mockImplementation(() => ({
+      createUrl: vi.fn(() => "#"),
+      metadata: {
+        activeTable,
+      },
+      searchParam: navigationSearchParam,
+      setPageIndexParam: setPageIndexParamMock,
+      setSearchParam: setSearchParamMock,
+    }));
+    useIntrospectionMock.mockReturnValue({
+      data: {
+        filterOperators: [
+          "=",
+          "!=",
+          ">",
+          ">=",
+          "<",
+          "<=",
+          "is",
+          "is not",
+          "like",
+          "not like",
+          "ilike",
+          "not ilike",
+        ],
+        query: {
+          parameters: [],
+          sql: "",
+        },
+        schemas: {
+          public: {
+            name: "public",
+            tables: {
+              users: activeTable,
+            },
+          },
+        },
+        timezone: "UTC",
+      },
+      refetch: vi.fn(),
+    });
+
+    useActiveTableQueryMock.mockReturnValue({
+      data: {
+        filteredRowCount: 2,
+        rows: [
+          {
+            __ps_rowid: "row-1",
+            created_at: "2026-03-11T00:00:00.000Z",
+            email: "alice@example.com",
+            id: "user_1",
+            is_active: true,
+            meta: { owner: "alice" },
+            score: 42,
+            tags: ["vip", "beta"],
+          },
+          {
+            __ps_rowid: "row-2",
+            created_at: "2026-03-12T00:00:00.000Z",
+            email: "bob@example.com",
+            id: "user_2",
+            is_active: false,
+            meta: null,
+            score: 0,
+            tags: [],
+          },
+        ],
+      },
+      isFetching: false,
+      refetch: vi.fn(),
+    });
+    useSelectionMock.mockReturnValue({
+      deleteSelection: vi.fn(),
+      isSelecting: true,
+      rowSelectionState: {
+        "row-2": true,
+        "row-1": true,
+      },
+      setRowSelectionState: vi.fn(),
+    });
+    gridColumnOrderState = [
+      "email",
+      "id",
+      "is_active",
+      "score",
+      "tags",
+      "meta",
+      "created_at",
+    ];
+
+    const view = renderView();
+    const copyAsTrigger = findButtonByText("copy as");
+
+    expect(copyAsTrigger).toBeDefined();
+
+    dispatchPointerClick(copyAsTrigger);
+    await flush();
+
+    const copyJsonButton = findMenuItemByText("copy json");
+
+    expect(copyJsonButton).toBeDefined();
+
+    dispatchPointerClick(copyJsonButton);
+
+    expect(writeText).toHaveBeenCalledWith(
+      JSON.stringify(
+        [
+          {
+            email: "alice@example.com",
+            id: "user_1",
+            is_active: true,
+            score: 42,
+            tags: ["vip", "beta"],
+            meta: { owner: "alice" },
+            created_at: "2026-03-11T00:00:00.000Z",
+          },
+          {
+            email: "bob@example.com",
+            id: "user_2",
+            is_active: false,
+            score: 0,
+            tags: [],
+            meta: null,
+            created_at: "2026-03-12T00:00:00.000Z",
+          },
+        ],
+        null,
+        2,
+      ),
+    );
+
+    view.cleanup();
+  });
+
+  it("copies a single selected row as one json object", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const activeTable = {
+      columns: {
+        created_at: {
+          ...createColumn({
+            datatypeName: "timestamptz",
+            group: "datetime",
+            name: "created_at",
+          }),
+          datatype: {
+            format: "YYYY-MM-DD HH:mm:ss.SSSZZ",
+            group: "datetime",
+            isArray: false,
+            isNative: true,
+            name: "timestamptz",
+            options: [],
+            schema: "pg_catalog",
+          },
+        },
+        email: createColumn({
+          datatypeName: "character varying(64)",
+          group: "string",
+          name: "email",
+        }),
+        id: createColumn({
+          datatypeName: "uuid",
+          group: "string",
+          name: "id",
+          pkPosition: 1,
+        }),
+        is_active: createColumn({
+          datatypeName: "boolean",
+          group: "string",
+          name: "is_active",
+        }),
+      },
+      name: "users",
+      schema: "public",
+    };
+
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText,
+      },
+    });
+    useNavigationMock.mockImplementation(() => ({
+      createUrl: vi.fn(() => "#"),
+      metadata: {
+        activeTable,
+      },
+      searchParam: navigationSearchParam,
+      setPageIndexParam: setPageIndexParamMock,
+      setSearchParam: setSearchParamMock,
+    }));
+    useIntrospectionMock.mockReturnValue({
+      data: {
+        filterOperators: [
+          "=",
+          "!=",
+          ">",
+          ">=",
+          "<",
+          "<=",
+          "is",
+          "is not",
+          "like",
+          "not like",
+          "ilike",
+          "not ilike",
+        ],
+        query: {
+          parameters: [],
+          sql: "",
+        },
+        schemas: {
+          public: {
+            name: "public",
+            tables: {
+              users: activeTable,
+            },
+          },
+        },
+        timezone: "UTC",
+      },
+      refetch: vi.fn(),
+    });
+
+    useActiveTableQueryMock.mockReturnValue({
+      data: {
+        filteredRowCount: 2,
+        rows: [
+          {
+            __ps_rowid: "row-1",
+            created_at: "2026-03-11T00:00:00.000Z",
+            email: "alice@example.com",
+            id: "user_1",
+            is_active: true,
+          },
+          {
+            __ps_rowid: "row-2",
+            created_at: "2026-03-12T00:00:00.000Z",
+            email: "bob@example.com",
+            id: "user_2",
+            is_active: false,
+          },
+        ],
+      },
+      isFetching: false,
+      refetch: vi.fn(),
+    });
+    useSelectionMock.mockReturnValue({
+      deleteSelection: vi.fn(),
+      isSelecting: true,
+      rowSelectionState: {
+        "row-2": true,
+      },
+      setRowSelectionState: vi.fn(),
+    });
+    gridColumnOrderState = ["email", "id", "is_active", "created_at"];
+
+    const view = renderView();
+    const copyAsTrigger = findButtonByText("copy as");
+
+    expect(copyAsTrigger).toBeDefined();
+
+    dispatchPointerClick(copyAsTrigger);
+    await flush();
+
+    const copyJsonButton = findMenuItemByText("copy json");
+
+    expect(copyJsonButton).toBeDefined();
+
+    dispatchPointerClick(copyJsonButton);
+
+    expect(writeText).toHaveBeenCalledWith(
+      JSON.stringify(
+        {
+          email: "bob@example.com",
+          id: "user_2",
+          is_active: false,
+          created_at: "2026-03-12T00:00:00.000Z",
+        },
+        null,
+        2,
+      ),
     );
 
     view.cleanup();
@@ -3200,7 +4071,7 @@ describe("ActiveTableView filtering", () => {
     gridColumnOrderState = ["id", "email", "created_at"];
 
     const view = renderView();
-    const copyAsTrigger = findButtonByText("copy as");
+    const copyAsTrigger = findButtonByText("Copy as");
 
     expect(copyAsTrigger).toBeDefined();
 
@@ -3289,7 +4160,7 @@ describe("ActiveTableView filtering", () => {
     };
 
     const view = renderView();
-    const copyAsTrigger = findButtonByText("copy as");
+    const copyAsTrigger = findButtonByText("Copy as");
 
     expect(copyAsTrigger).toBeDefined();
 
@@ -3570,9 +4441,10 @@ describe("ActiveTableView filtering", () => {
     expect(aiFilterShell.className).toContain("overflow-hidden");
     expect(aiFilterShell.className).toContain("border");
     expect(aiInput.className).toContain("border-0");
-    expect(insertRowButton.className).toContain("h-9");
+    expect(insertRowButton.className).toContain("h-8");
     expect(headerEndControls.className).toContain("pl-2");
-    expect(headerEndControls.querySelectorAll("button")).toHaveLength(1);
+    // Refresh schema and Refresh rows.
+    expect(headerEndControls.querySelectorAll("button")).toHaveLength(2);
     expect(filterChevron).not.toBeNull();
     expect(
       container.querySelector('button[aria-label="Apply AI filter"]'),

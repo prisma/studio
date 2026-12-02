@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -148,6 +151,12 @@ vi.mock("../hooks/use-navigation-table-list", () => ({
   },
 }));
 
+const openCommandPaletteMock = vi.fn<() => void>();
+
+vi.mock("./CommandPalette", () => ({
+  useCommandPalette: () => ({ open: openCommandPaletteMock }),
+}));
+
 vi.mock("./context", () => ({
   MAX_NAVIGATION_WIDTH: 520,
   MIN_NAVIGATION_WIDTH: 192,
@@ -265,6 +274,7 @@ function getSearchBlock(
 describe("Navigation", () => {
   beforeEach(() => {
     isDarkMode = false;
+    openCommandPaletteMock.mockReset();
     useHasMigrationHistoryMock.mockReturnValue(false);
     setNavigationWidthMock.mockReset();
     refetchIntrospectionMock.mockReset();
@@ -367,7 +377,100 @@ describe("Navigation", () => {
     window.location.hash = "";
   });
 
-  it("uses the dark-mode Prisma logo asset when Studio is dark", () => {
+  it("hints at the command palette at the bottom of the sidebar", () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    act(() => {
+      root.render(<Navigation />);
+    });
+
+    const sidebar = container.querySelector(
+      '[data-testid="studio-navigation"]',
+    );
+    const hint = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Open command menu"]',
+    );
+
+    // Last thing in the sidebar, pinned while the lists scroll.
+    expect(hint).not.toBeNull();
+    expect(sidebar?.lastElementChild?.contains(hint)).toBe(true);
+    expect(sidebar?.lastElementChild?.className).toContain("sticky");
+    expect(hint?.textContent).toContain("Commands");
+    expect(hint?.querySelector("kbd")?.textContent).toMatch(/(⌘|Ctrl) ?K/);
+
+    act(() => {
+      hint!.click();
+    });
+    expect(openCommandPaletteMock).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
+  });
+
+  it("keeps sticky sidebar headers from sliding over each other", () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    act(() => {
+      root.render(<Navigation />);
+    });
+
+    // The schema picker sits above the scrolling lists; only section headings stick.
+    const schemaPicker = container
+      .querySelector('[role="combobox"]')
+      ?.closest("div.px-4");
+    expect(schemaPicker).not.toBeNull();
+    expect(schemaPicker?.className).not.toContain("sticky");
+
+    // Sticky headings are opaque, so the list scrolling under them never shows through.
+    const stickyHeadings = [
+      ...container.querySelectorAll<HTMLElement>(".sticky.top-0"),
+    ];
+    expect(stickyHeadings.length).toBeGreaterThan(0);
+    for (const heading of stickyHeadings) {
+      expect(heading.className).toContain("bg-sidebar");
+      expect(heading.className).not.toContain("backdrop-blur");
+    }
+
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
+  });
+
+  it("keeps the Studio views visible while the table list scrolls", () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    act(() => {
+      root.render(<Navigation />);
+    });
+
+    const lists = container.querySelector(
+      '[data-testid="navigation-scroll-area"]',
+    );
+
+    expect(lists?.className.split(/\s+/)).toEqual(
+      expect.arrayContaining(["overflow-y-auto", "flex-1"]),
+    );
+    expect(lists?.contains(getSearchBlock(container, "tables"))).toBe(true);
+    expect(container.querySelector('nav[aria-label="Studio"]')).not.toBeNull();
+    expect(lists?.querySelector('nav[aria-label="Studio"]')).toBeNull();
+    expect(lists?.querySelector('[role="combobox"]')).toBeNull();
+
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
+  });
+
+  it("keeps the colour mark and turns the Prisma wordmark white when Studio is dark", () => {
     const lightContainer = document.createElement("div");
     document.body.appendChild(lightContainer);
     const lightRoot = createRoot(lightContainer);
@@ -377,7 +480,7 @@ describe("Navigation", () => {
     });
 
     const lightLogo = lightContainer.querySelector<HTMLImageElement>(
-      'img[alt="Prisma Logo"]',
+      'img[data-testid="studio-logo"]',
     );
 
     expect(lightLogo).not.toBeNull();
@@ -397,19 +500,63 @@ describe("Navigation", () => {
     });
 
     const logo = darkContainer.querySelector<HTMLImageElement>(
-      'img[alt="Prisma Logo"]',
+      'img[data-testid="studio-logo"]',
     );
 
     expect(logo).not.toBeNull();
     expect(logo?.getAttribute("src")).not.toBe(lightLogo?.getAttribute("src"));
-    expect(decodeURIComponent(logo?.getAttribute("src") ?? "")).toContain(
-      "fill='white'",
+    const darkSvg = readFileSync(
+      join(process.cwd(), logo?.getAttribute("src") ?? ""),
+      "utf8",
     );
+    for (const markColor of ["#04D5E7", "#FE4352", "#FEBE29"]) {
+      expect(darkSvg).toContain(markColor);
+    }
+    expect(darkSvg).not.toContain('fill="black"');
 
     act(() => {
       darkRoot.unmount();
     });
     darkContainer.remove();
+  });
+
+  it("follows the Eclipse type roles: label-style group headings, one body size per list", () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    act(() => {
+      root.render(<Navigation />);
+    });
+
+    const headings = [...container.querySelectorAll("h2")];
+    expect(headings.map((heading) => heading.textContent)).toContain("Tables");
+    for (const heading of headings) {
+      for (const utility of [
+        "font-mono",
+        "text-2xs",
+        "uppercase",
+        "tracking-loose",
+        "text-muted-foreground",
+      ]) {
+        expect(heading.className).toContain(utility);
+      }
+    }
+
+    const links = [...container.querySelectorAll<HTMLAnchorElement>("a")];
+    const tableLink = links.find(
+      (link) => link.textContent?.trim() === "all_data_types",
+    );
+    const viewLink = links.find(
+      (link) => link.textContent?.trim() === "Console",
+    );
+    expect(tableLink?.className).toContain("text-sm");
+    expect(viewLink?.className).toContain("text-sm");
+
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
   });
 
   it("renders table navigation hitboxes on the actual links", () => {
@@ -559,9 +706,9 @@ describe("Navigation", () => {
   });
 
   it("shows Migrations only when the ledger holds applied migrations", () => {
-    // useHasMigrationHistory resolves false for a missing prisma_contract
-    // schema, a missing ledger table, or an empty ledger — all three hide
-    // the item (mock default from beforeEach).
+    // useHasMigrationHistory resolves false when neither prisma nor
+    // prisma_contract holds a ledger table, or the ledger is empty — both
+    // hide the item (mock default from beforeEach).
     const withoutHistoryContainer = document.createElement("div");
     document.body.appendChild(withoutHistoryContainer);
     const withoutHistoryRoot = createRoot(withoutHistoryContainer);
@@ -1237,6 +1384,33 @@ describe("Navigation", () => {
       requestId: 1,
       tableId: "public.team_members",
     });
+
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
+  });
+
+  it("truncates long table names with an ellipsis and keeps the full name on hover", () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    act(() => {
+      root.render(<Navigation />);
+    });
+
+    const link = [...container.querySelectorAll("a")].find(
+      (anchor) => anchor.textContent === "team_members",
+    );
+    // `text-overflow` has no effect on the flex link itself, so the name needs
+    // its own truncating element.
+    const name = link?.querySelector("span");
+
+    expect(name?.className.split(/\s+/)).toEqual(
+      expect.arrayContaining(["min-w-0", "truncate"]),
+    );
+    expect(link?.title).toBe("team_members");
 
     act(() => {
       root.unmount();

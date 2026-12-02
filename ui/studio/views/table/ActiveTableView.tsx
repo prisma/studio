@@ -1,6 +1,14 @@
 import { useIsMutating } from "@tanstack/react-query";
 import { type ColumnDef, type ColumnPinningState } from "@tanstack/react-table";
-import { DatabaseZap, History, RefreshCw } from "lucide-react";
+import {
+  Check,
+  Columns3Cog,
+  History,
+  Plus,
+  RefreshCw,
+  Trash2,
+  Undo2,
+} from "lucide-react";
 import {
   type Dispatch,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -107,6 +115,7 @@ import {
   type BackRelationColumnMeta,
   getBackRelationColumns,
 } from "./back-relation-columns";
+import { bindPasteChanges, type BoundPasteChange } from "./bind-paste-changes";
 import {
   getNextInfinitePageRowTarget,
   INFINITE_SCROLL_BATCH_SIZE,
@@ -119,6 +128,7 @@ import {
 import { StagedRows } from "./StagedRows";
 import { applyAiTableFilterRequest } from "./table-ai-filter";
 import { useActiveTableRowSearch } from "./use-active-table-row-search";
+import { usePasteConfirmation } from "./use-paste-confirmation";
 
 const FOCUSED_CELL_REPEAT_DELAY_MS = 50;
 
@@ -374,11 +384,18 @@ export function ActiveTableView(_props: ViewProps) {
   const [activeEditorCellKey, setActiveEditorCellKey] = useState<string | null>(
     null,
   );
+  // The character typed to start editing a focused cell, for that cell only.
+  const [editorDraft, setEditorDraft] = useState<{
+    cellKey: string;
+    text: string;
+  } | null>(null);
   const [aiFocusRequestKey, setAiFocusRequestKey] = useState(0);
   const [gridFocusRequestId, setGridFocusRequestId] = useState(0);
   const [discardWiggleCount, setDiscardWiggleCount] = useState(0);
   const [isSaveDialogOpen, setSaveDialogOpen] = useState(false);
   const [isDiscardDialogOpen, setDiscardDialogOpen] = useState(false);
+  // Large pastes (e.g. after Cmd/Ctrl+A) ask before staging anything.
+  const pasteConfirmation = usePasteConfirmation(applyPasteSelection);
   const [isDeleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const selectedRowCount =
     Object.values(rowSelectionState).filter(Boolean).length;
@@ -423,6 +440,7 @@ export function ActiveTableView(_props: ViewProps) {
       : `Open history for ${activeTable.schema}.${activeTable.name}`;
   }, [activeTable, hasPrismaWalStream, selectedRowHistoryClause]);
   const cellSelectionRange = getCellSelectionRange(gridSelectionState);
+  const hasSelectionExport = cellSelectionRange != null || selectedRowCount > 0;
   const deleteSelectionLabel = getDeleteSelectionLabel(selectedRowCount);
   const deleteConfirmationPrompt =
     getDeleteConfirmationPrompt(selectedRowCount);
@@ -500,11 +518,17 @@ export function ActiveTableView(_props: ViewProps) {
         ? "ps-discard-wiggle-b"
         : "ps-discard-wiggle-a";
 
+  const cancelPendingPaste = pasteConfirmation.cancel;
+
   useEffect(() => {
     setActiveEditorCellKey(null);
+    // A paste waiting for confirmation belongs to the rows it was made on;
+    // never apply it to another table or page.
+    cancelPendingPaste();
   }, [
     activeTable?.name,
     activeTable?.schema,
+    cancelPendingPaste,
     paginationState.pageIndex,
     paginationState.pageSize,
   ]);
@@ -993,8 +1017,20 @@ export function ActiveTableView(_props: ViewProps) {
     );
   }
 
+  // The editor that is open as of the last render. Closing an editor hands
+  // focus back to the grid in a layout effect, which the closing popover
+  // reads as a dismissal and reports as a second close request.
+  const activeEditorCellKeyRef = useRef(activeEditorCellKey);
+  activeEditorCellKeyRef.current = activeEditorCellKey;
+
   const closePersistedEditor = useCallback(
     (params: { columnId: string; editorCellKey: string; rowIndex: number }) => {
+      // Already closed: nothing to flush, and flushSync must not run from
+      // inside the layout effect that the repeated request arrives in.
+      if (activeEditorCellKeyRef.current !== params.editorCellKey) {
+        return;
+      }
+
       flushSync(() => {
         handleFocusedCellChange({
           columnId: params.columnId,
@@ -1009,7 +1045,7 @@ export function ActiveTableView(_props: ViewProps) {
   );
 
   const openFocusedCellEditor = useCallback(
-    (focusedCell: GridFocusedCell | null) => {
+    (focusedCell: GridFocusedCell | null, initialDraft?: string) => {
       if (!focusedCell || !editableColumnIds.includes(focusedCell.columnId)) {
         return;
       }
@@ -1020,19 +1056,59 @@ export function ActiveTableView(_props: ViewProps) {
         return;
       }
 
-      setActiveEditorCellKey(
-        createEditorCellKey({
-          columnId: focusedCell.columnId,
-          rowKey: targetRow.rowKey,
-          rowKind: targetRow.rowKind,
-        }),
+      const cellKey = createEditorCellKey({
+        columnId: focusedCell.columnId,
+        rowKey: targetRow.rowKey,
+        rowKind: targetRow.rowKind,
+      });
+
+      setEditorDraft(
+        initialDraft === undefined ? null : { cellKey, text: initialDraft },
       );
+      setActiveEditorCellKey(cellKey);
     },
     [editableColumnIds, editorRows],
   );
 
   const previousActiveEditorCellKeyRef = useRef<string | null>(null);
   const lastFocusedCellNavigationAtRef = useRef(0);
+  // When focus last arrived in the grid from somewhere else (another control,
+  // another tab). Typing right after that is probably meant for elsewhere.
+  const gridFocusGainedAtRef = useRef(0);
+  // Set when Studio itself moves focus into the grid on purpose (Insert row),
+  // so typing straight away isn't treated as a stray keystroke.
+  const skipNextGridFocusGraceRef = useRef(false);
+
+  useEffect(() => {
+    const isInGrid = (target: EventTarget | null) =>
+      target instanceof Element &&
+      target.closest('[data-grid-scroll-container="true"]') != null;
+    const handleFocusIn = (event: FocusEvent) => {
+      if (isInGrid(event.target) && !isInGrid(event.relatedTarget)) {
+        if (skipNextGridFocusGraceRef.current) {
+          // Studio moved focus here on purpose (Insert row): allow typing now,
+          // even if another focus arrival (e.g. the window) just started the
+          // grace period.
+          skipNextGridFocusGraceRef.current = false;
+          gridFocusGainedAtRef.current = 0;
+          return;
+        }
+
+        gridFocusGainedAtRef.current = Date.now();
+      }
+    };
+    const handleWindowFocus = () => {
+      gridFocusGainedAtRef.current = Date.now();
+    };
+
+    document.addEventListener("focusin", handleFocusIn);
+    window.addEventListener("focus", handleWindowFocus);
+
+    return () => {
+      document.removeEventListener("focusin", handleFocusIn);
+      window.removeEventListener("focus", handleWindowFocus);
+    };
+  }, []);
   const lastAppliedNavigationGridFocusRequestRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -1055,6 +1131,10 @@ export function ActiveTableView(_props: ViewProps) {
   ]);
 
   useLayoutEffect(() => {
+    if (!activeEditorCellKey) {
+      setEditorDraft(null);
+    }
+
     if (previousActiveEditorCellKeyRef.current && !activeEditorCellKey) {
       document
         .querySelector<HTMLElement>('[data-grid-scroll-container="true"]')
@@ -1069,7 +1149,9 @@ export function ActiveTableView(_props: ViewProps) {
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (activeEditorCellKey) {
+      // A key another control already handled (e.g. Enter confirming a dialog
+      // that has closed by now) must not also act on the grid.
+      if (event.defaultPrevented || activeEditorCellKey) {
         return;
       }
 
@@ -1079,7 +1161,7 @@ export function ActiveTableView(_props: ViewProps) {
 
       if (
         document.querySelector(
-          '[role="dialog"]:not([data-studio-cell-editor="true"])',
+          '[role="dialog"]:not([data-studio-cell-editor="true"]), [role="alertdialog"]',
         )
       ) {
         return;
@@ -1093,9 +1175,35 @@ export function ActiveTableView(_props: ViewProps) {
         return;
       }
 
-      if (event.key === "Enter") {
+      if (event.key === "Enter" || event.key === "F2") {
         event.preventDefault();
         openFocusedCellEditor(resolvedFocusedCell);
+        return;
+      }
+
+      // Like a spreadsheet: typing on a focused cell starts editing it with
+      // what was typed. Space stays free for row selection shortcuts. To keep
+      // stray keystrokes out of cells, only while keyboard focus is in the
+      // grid, the focused cell is on screen, and focus didn't just arrive.
+      // Backspace and Delete start the same edit with an empty draft, so
+      // the cell is only cleared once the user saves that edit.
+      const isClearKey = event.key === "Backspace" || event.key === "Delete";
+
+      if (
+        (isClearKey || (event.key.length === 1 && event.key !== " ")) &&
+        !event.isComposing
+      ) {
+        if (
+          !isKeyboardFocusInGrid() ||
+          Date.now() - gridFocusGainedAtRef.current <
+            TYPE_TO_EDIT_FOCUS_GRACE_MS ||
+          !isFocusedCellInView(resolvedFocusedCell)
+        ) {
+          return;
+        }
+
+        event.preventDefault();
+        openFocusedCellEditor(resolvedFocusedCell, isClearKey ? "" : event.key);
         return;
       }
 
@@ -1205,6 +1313,14 @@ export function ActiveTableView(_props: ViewProps) {
   }
 
   function handlePasteSelection(changes: GridPasteChange[]) {
+    // Bind to the row objects now: a large paste waits for confirmation, and
+    // the rows on screen may change before it is applied.
+    pasteConfirmation.request(bindPasteChanges(changes, rows));
+  }
+
+  function applyPasteSelection(
+    changes: BoundPasteChange<Record<string, unknown>>[],
+  ) {
     if (!activeTable || changes.length === 0) {
       return;
     }
@@ -1215,12 +1331,7 @@ export function ActiveTableView(_props: ViewProps) {
     >();
 
     for (const change of changes) {
-      const row = rows[change.rowIndex];
-
-      if (!row) {
-        continue;
-      }
-
+      const { row } = change;
       const column = activeTable.columns[change.columnId];
 
       if (!column || !canWriteToCell({ columnId: column.name, row })) {
@@ -1367,6 +1478,10 @@ export function ActiveTableView(_props: ViewProps) {
                         },
                         readonly,
                         showSaveAction: false,
+                        initialDraft:
+                          editorDraft?.cellKey === editorCellKey
+                            ? editorDraft.text
+                            : undefined,
                       })
                     : null
                 }
@@ -1463,7 +1578,7 @@ export function ActiveTableView(_props: ViewProps) {
       header({ table }) {
         void table;
         return (props: Omit<CellProps, "children" | "ref">) => {
-          return <TableHead {...props} aria-label="Row selection spacer" />;
+          return <TableHead {...props} aria-label="Row selection" />;
         };
       },
       cell({ row }) {
@@ -1492,37 +1607,48 @@ export function ActiveTableView(_props: ViewProps) {
   return (
     <>
       <StudioHeader
+        title={activeTable.name}
         className={
           editingFilter.filters.length > 0 ? "border-b-0 pb-2" : undefined
         }
         endContent={
           <>
-            {tableHistoryUrl ? (
-              <Button
-                aria-label={tableHistoryAriaLabel ?? "Open table history"}
-                variant="outline"
-                size="icon"
-                asChild
-              >
-                <a href={tableHistoryUrl}>
-                  <History data-icon="inline-start" />
-                </a>
-              </Button>
-            ) : null}
+            {/* Ghost icon actions, each named on hover; schema and rows read differently. */}
             <TooltipProvider delayDuration={200}>
+              {tableHistoryUrl ? (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      aria-label={tableHistoryAriaLabel ?? "Open table history"}
+                      variant="ghost"
+                      size="icon"
+                      className="size-8 text-muted-foreground hover:text-foreground"
+                      asChild
+                    >
+                      <a href={tableHistoryUrl}>
+                        <History data-icon="inline-start" />
+                      </a>
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent side="bottom" align="end">
+                    Table history
+                  </TooltipContent>
+                </Tooltip>
+              ) : null}
               <Tooltip>
                 <TooltipTrigger asChild>
                   <Button
                     aria-label="Refresh schema"
-                    variant="outline"
+                    variant="ghost"
                     size="icon"
+                    className="size-8 text-muted-foreground hover:text-foreground"
                     onClick={() => void refreshSchema()}
                     disabled={isIntrospectionRefetching}
                   >
-                    <DatabaseZap
+                    <Columns3Cog
                       data-icon="inline-start"
                       className={cn(
-                        isIntrospectionRefetching && "animate-spin",
+                        isIntrospectionRefetching && "animate-pulse",
                       )}
                     />
                   </Button>
@@ -1531,19 +1657,27 @@ export function ActiveTableView(_props: ViewProps) {
                   Refresh schema
                 </TooltipContent>
               </Tooltip>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    aria-label="Refresh table"
+                    variant="ghost"
+                    size="icon"
+                    className="size-8 text-muted-foreground hover:text-foreground"
+                    onClick={() => void reload()}
+                    disabled={isRefreshingTable}
+                  >
+                    <RefreshCw
+                      data-icon="inline-start"
+                      className={cn(isRefreshingTable && "animate-spin")}
+                    />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent side="bottom" align="end">
+                  Refresh rows
+                </TooltipContent>
+              </Tooltip>
             </TooltipProvider>
-            <Button
-              aria-label="Refresh table"
-              variant="outline"
-              size="icon"
-              onClick={() => void reload()}
-              disabled={isRefreshingTable}
-            >
-              <RefreshCw
-                data-icon="inline-start"
-                className={cn(isRefreshingTable && "animate-spin")}
-              />
-            </Button>
           </>
         }
       >
@@ -1568,13 +1702,25 @@ export function ActiveTableView(_props: ViewProps) {
           totalEditingFilters={totalEditingFilters}
         />
         <Button
-          variant="outline"
-          className="h-9 px-5"
-          onClick={newStagedRow}
+          variant="ghost"
+          className="h-8 gap-1.5 px-2.5 text-muted-foreground hover:text-foreground"
+          onClick={(event) => {
+            // Hand keyboard focus to the grid, where the new row's first cell
+            // is focused, so typing starts editing it straight away.
+            event.currentTarget.blur();
+            newStagedRow();
+            skipNextGridFocusGraceRef.current = true;
+            setGridFocusRequestId((previous) => previous + 1);
+          }}
           disabled={isInserting > 0}
         >
+          <Plus data-icon="inline-start" />
           Insert row
         </Button>
+        {/* Selection actions sit in their own group. */}
+        {(hasSelectionExport || (isSelecting && selectedRowCount > 0)) && (
+          <span aria-hidden className="mx-1 h-5 w-px shrink-0 bg-border" />
+        )}
         <SelectionExportMenu
           cellSelectionRange={cellSelectionRange}
           columnIds={selectionExportColumnIds}
@@ -1582,39 +1728,46 @@ export function ActiveTableView(_props: ViewProps) {
           rows={displayRows}
           rowSelectionState={rowSelectionState}
         />
+        {isSelecting && selectedRowCount > 0 && (
+          <Button
+            variant="ghost"
+            className="h-8 gap-1.5 px-2.5 font-sans text-destructive hover:bg-destructive/10 hover:text-destructive"
+            onClick={() => setDeleteDialogOpen(true)}
+          >
+            <Trash2 data-icon="inline-start" />
+            {deleteSelectionLabel}
+          </Button>
+        )}
         {hasStagedChanges && (
           <>
-            <Button
-              className="h-9 border border-emerald-300 bg-emerald-100 px-5 font-sans text-emerald-950 hover:bg-emerald-200"
-              onClick={() => setSaveDialogOpen(true)}
-            >
-              {getSaveStagedRowsLabel(totalStagedRowCount)}
-            </Button>
+            {/* Unsaved edits: Discard, then Save as the one primary action. */}
+            <span aria-hidden className="mx-1 h-5 w-px shrink-0 bg-border" />
             <Button
               data-wiggle-animation={
                 discardWiggleAnimationKey
                   ? `${discardWiggleAnimationKey}-${discardWiggleCount}`
                   : undefined
               }
-              variant="outline"
+              variant="ghost"
               className={cn(
-                "h-9 border-amber-300 bg-amber-100 px-4 font-sans text-amber-950 hover:border-amber-400 hover:bg-amber-200 motion-safe:origin-center motion-safe:will-change-transform",
+                "h-8 gap-1.5 px-2.5 font-sans text-muted-foreground hover:text-foreground motion-safe:origin-center motion-safe:will-change-transform",
                 discardWiggleAnimationClassName,
               )}
               onClick={() => setDiscardDialogOpen(true)}
             >
+              <Undo2 data-icon="inline-start" />
               Discard edits
             </Button>
+            {/* The one outlined action among ghosts: clearly "commit", not a black block. */}
+            <Button
+              variant="outline"
+              className="h-8 gap-1.5 px-3 font-sans"
+              onClick={() => setSaveDialogOpen(true)}
+            >
+              <Check data-icon="inline-start" />
+              {getSaveStagedRowsLabel(totalStagedRowCount)}
+            </Button>
           </>
-        )}
-        {isSelecting && selectedRowCount > 0 && (
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => setDeleteDialogOpen(true)}
-          >
-            {deleteSelectionLabel}
-          </Button>
         )}
       </StudioHeader>
       <InlineTableFiltersHeaderRow
@@ -1652,6 +1805,7 @@ export function ActiveTableView(_props: ViewProps) {
         getBeforeRows={(table) => (
           <StagedRows
             activeEditorCellKey={activeEditorCellKey}
+            editorDraft={editorDraft}
             focusedCell={resolvedFocusedCell}
             onEditorNavigate={handleEditorNavigate}
             onFocusedCellChange={handleFocusedCellChange}
@@ -1715,7 +1869,60 @@ export function ActiveTableView(_props: ViewProps) {
         secondaryLabel="no, keep editing"
         title="Confirm staged edit discard"
       />
+      <BinaryAlertDialog
+        onOpenChange={(open) => {
+          if (!open) {
+            pasteConfirmation.cancel();
+          }
+        }}
+        onPrimaryAction={pasteConfirmation.confirm}
+        open={pasteConfirmation.isOpen}
+        primaryLabel="yes, paste"
+        prompt={pasteConfirmation.prompt}
+        secondaryLabel="no, cancel"
+        title="Confirm large paste"
+      />
     </>
+  );
+}
+
+/** Typing only edits a cell while keyboard focus is inside the grid. */
+function isKeyboardFocusInGrid(): boolean {
+  return (
+    document.activeElement?.closest('[data-grid-scroll-container="true"]') !=
+    null
+  );
+}
+
+/** Typing within this long after focus enters the grid does not edit a cell. */
+const TYPE_TO_EDIT_FOCUS_GRACE_MS = 300;
+
+function isFocusedCellInView(focusedCell: GridFocusedCell): boolean {
+  const cell = document.querySelector<HTMLElement>(
+    `td[data-grid-visual-row-index="${focusedCell.rowIndex}"][data-grid-column-id="${CSS.escape(focusedCell.columnId)}"]`,
+  );
+  const scrollContainer = cell?.closest<HTMLElement>(
+    '[data-grid-scroll-container="true"]',
+  );
+
+  if (!cell) {
+    return false;
+  }
+
+  const cellRect = cell.getBoundingClientRect();
+  // The grid's own scroll area, or the window when there is none.
+  const viewRect = scrollContainer?.getBoundingClientRect() ?? {
+    bottom: window.innerHeight,
+    left: 0,
+    right: window.innerWidth,
+    top: 0,
+  };
+
+  return (
+    cellRect.bottom > viewRect.top &&
+    cellRect.top < viewRect.bottom &&
+    cellRect.right > viewRect.left &&
+    cellRect.left < viewRect.right
   );
 }
 
@@ -2227,7 +2434,7 @@ function BinaryAlertDialog(props: BinaryAlertDialogProps) {
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
       <AlertDialogContent
-        className="max-w-[280px] gap-2.5 p-3 font-sans"
+        className="max-w-[280px] gap-4 rounded-lg p-4 font-sans"
         onKeyDown={(event) =>
           handleBinaryDialogKeyDown({
             event,
@@ -2244,11 +2451,11 @@ function BinaryAlertDialog(props: BinaryAlertDialogProps) {
       >
         <AlertDialogHeader className="gap-0 text-left">
           <AlertDialogTitle className="sr-only">{title}</AlertDialogTitle>
-          <AlertDialogDescription className="font-sans text-[13px] leading-5 text-foreground">
+          <AlertDialogDescription className="font-sans text-sm leading-5 font-medium text-foreground">
             {prompt}
           </AlertDialogDescription>
         </AlertDialogHeader>
-        <AlertDialogFooter className="flex-row justify-end gap-1.5">
+        <AlertDialogFooter className="flex-row justify-end gap-2">
           <AlertDialogAction
             ref={primaryButtonRef}
             size="sm"
@@ -2261,7 +2468,7 @@ function BinaryAlertDialog(props: BinaryAlertDialogProps) {
           <AlertDialogCancel
             ref={secondaryButtonRef}
             size="sm"
-            variant="secondary"
+            variant="outline"
             onClick={handleSecondaryAction}
           >
             {secondaryLabel}

@@ -7,8 +7,8 @@ import fixtureJson from "./fixtures/prisma-contract-migrations.json";
  * migrations-showcase example (see prisma-next repo,
  * examples/migrations-showcase) into the demo database:
  *
- * - restores `prisma_contract.marker` / `prisma_contract.ledger` plus the
- *   content-addressed `prisma_contract.contract` store (one row per
+ * - restores `prisma.signatures` / `prisma.ledger` plus the
+ *   content-addressed `prisma.contract` store (one row per
  *   distinct contract, keyed by its storage hash), and
  * - re-executes every migration operation's SQL in ledger order so the
  *   live schema matches the migration history exactly.
@@ -23,10 +23,6 @@ interface FixtureMarkerRow {
   space: string;
   core_hash: string;
   profile_hash: string;
-  contract_json: unknown;
-  canonical_version: number | null;
-  app_tag: string | null;
-  meta: unknown;
   invariants: string[];
   updated_at: string;
 }
@@ -74,22 +70,18 @@ export async function seedPrismaNextMigrations(
 ): Promise<void> {
   const fixture = loadFixture();
 
-  await sql.unsafe(`create schema if not exists prisma_contract`);
+  await sql.unsafe(`create schema if not exists prisma`);
   await sql.unsafe(`
-    create table if not exists prisma_contract.marker (
-      space text primary key default 'app',
+    create table if not exists prisma.signatures (
+      space text primary key,
       core_hash text not null,
       profile_hash text not null,
-      contract_json jsonb,
-      canonical_version int,
-      updated_at timestamptz not null default now(),
-      app_tag text,
-      meta jsonb not null default '{}',
-      invariants text[] not null default '{}'
+      invariants text[] not null default '{}',
+      signed_at timestamptz not null default now()
     )
   `);
   await sql.unsafe(`
-    create table if not exists prisma_contract.ledger (
+    create table if not exists prisma.ledger (
       id bigserial primary key,
       created_at timestamptz not null default now(),
       space text not null,
@@ -103,17 +95,15 @@ export async function seedPrismaNextMigrations(
     )
   `);
   await sql.unsafe(`
-    create table if not exists prisma_contract.contract (
+    create table if not exists prisma.contract (
       core_hash text not null primary key,
       created_at timestamptz not null default now(),
       contract_json jsonb not null
     )
   `);
 
-  await upgradeLegacyLedger(sql);
-
   const [{ count }] = (await sql.unsafe(
-    `select count(*)::int as count from prisma_contract.ledger`,
+    `select count(*)::int as count from prisma.ledger`,
   )) as unknown as [{ count: number }];
 
   if (count > 0) {
@@ -141,7 +131,7 @@ export async function seedPrismaNextMigrations(
       // every edge resolve.
       if (row.contract_json_after !== null) {
         await tx.unsafe(
-          `insert into prisma_contract.contract (core_hash, created_at, contract_json)
+          `insert into prisma.contract (core_hash, created_at, contract_json)
            values ($1, $2, $3::jsonb)
            on conflict (core_hash) do nothing`,
           [
@@ -153,7 +143,7 @@ export async function seedPrismaNextMigrations(
       }
 
       await tx.unsafe(
-        `insert into prisma_contract.ledger (
+        `insert into prisma.ledger (
            created_at, space, migration_name, migration_hash,
            origin_core_hash, destination_core_hash, operations
          ) values ($1, $2, $3, $4, $5, $6, $7::jsonb)`,
@@ -171,94 +161,22 @@ export async function seedPrismaNextMigrations(
 
     for (const row of fixture.marker) {
       await tx.unsafe(
-        `insert into prisma_contract.marker (
-           space, core_hash, profile_hash, contract_json, canonical_version,
-           updated_at, app_tag, meta, invariants
-         ) values ($1, $2, $3, $4::jsonb, $5, $6, $7, $8::jsonb, $9::text[])
+        `insert into prisma.signatures (
+           space, core_hash, profile_hash, invariants, signed_at
+         ) values ($1, $2, $3, $4::text[], $5)
          on conflict (space) do nothing`,
         [
           row.space,
           row.core_hash,
           row.profile_hash,
-          row.contract_json === null ? null : JSON.stringify(row.contract_json),
-          row.canonical_version,
-          row.updated_at,
-          row.app_tag,
-          JSON.stringify(row.meta ?? {}),
           row.invariants,
+          row.updated_at,
         ] as never[],
       );
     }
 
     await seedShowcaseRows(tx);
   });
-}
-
-/**
- * Upgrades a demo database seeded by an older shape so a persistent
- * volume converges on the hash-keyed contract store:
- *
- * - a contract table keyed by `ledger_id` (the interim 1:1 design) is
- *   re-keyed by each row's destination hash, and
- * - a ledger still carrying the legacy `contract_json_before/after`
- *   columns has its after-states moved into the store and the bookend
- *   columns dropped.
- */
-async function upgradeLegacyLedger(sql: postgres.Sql): Promise<void> {
-  const ledgerIdKeyed = (await sql.unsafe(`
-    select 1
-    from information_schema.columns
-    where table_schema = 'prisma_contract'
-      and table_name = 'contract'
-      and column_name = 'ledger_id'
-  `)) as unknown as unknown[];
-
-  if (ledgerIdKeyed.length > 0) {
-    await sql.unsafe(`
-      create table prisma_contract.contract_rekeyed (
-        core_hash text not null primary key,
-        created_at timestamptz not null default now(),
-        contract_json jsonb not null
-      )
-    `);
-    await sql.unsafe(`
-      insert into prisma_contract.contract_rekeyed (core_hash, created_at, contract_json)
-      select l.destination_core_hash, c.created_at, c.contract_json
-      from prisma_contract.contract c
-      join prisma_contract.ledger l on l.id = c.ledger_id
-      on conflict (core_hash) do nothing
-    `);
-    await sql.unsafe(`drop table prisma_contract.contract`);
-    await sql.unsafe(
-      `alter table prisma_contract.contract_rekeyed rename to contract`,
-    );
-  }
-
-  const legacyColumns = (await sql.unsafe(`
-    select 1
-    from information_schema.columns
-    where table_schema = 'prisma_contract'
-      and table_name = 'ledger'
-      and column_name = 'contract_json_after'
-  `)) as unknown as unknown[];
-
-  if (legacyColumns.length === 0) {
-    return;
-  }
-
-  await sql.unsafe(`
-    insert into prisma_contract.contract (core_hash, created_at, contract_json)
-    select destination_core_hash, created_at, contract_json_after
-    from prisma_contract.ledger
-    where contract_json_after is not null
-    on conflict (core_hash) do nothing
-  `);
-  await sql.unsafe(
-    `alter table prisma_contract.ledger drop column if exists contract_json_before`,
-  );
-  await sql.unsafe(
-    `alter table prisma_contract.ledger drop column if exists contract_json_after`,
-  );
 }
 
 /**
