@@ -263,6 +263,30 @@ describe("cell editing", () => {
     // Edits are only staged in this page and never saved.
   });
 
+  it("Backspace also empties JSON and date editors", async () => {
+    await newPage();
+    await openTable();
+
+    await focusCell(4, "settings");
+    await page.keyboard.press("Backspace");
+    const jsonEditor = page.locator(
+      '[data-studio-cell-editor="true"] textarea',
+    );
+    await jsonEditor.waitFor({ timeout: 3000 });
+    await expect(jsonEditor.inputValue()).resolves.toBe("");
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(300);
+
+    await focusCell(4, "created_at");
+    await page.keyboard.press("Delete");
+    await editorInput().first().waitFor({ timeout: 3000 });
+    await expect(editorInput().first().inputValue()).resolves.toBe("");
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(300);
+
+    expect(await stagedCellCount()).toBe(0);
+  });
+
   it("closing an editor with the keyboard logs no React flushSync warning", async () => {
     await newPage();
     const flushSyncWarnings: string[] = [];

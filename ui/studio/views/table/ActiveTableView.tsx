@@ -1290,7 +1290,7 @@ export function ActiveTableView(_props: ViewProps) {
       // stray keystrokes out of cells, only while keyboard focus is in the
       // grid, the focused cell is on screen, and focus didn't just arrive.
       // Backspace and Delete start the same edit with an empty draft, so
-      // the cell is only cleared once the user confirms with Enter.
+      // the cell is only cleared once the user saves that edit.
       const isClearKey = event.key === "Backspace" || event.key === "Delete";
 
       if (

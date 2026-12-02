@@ -28,6 +28,11 @@ export interface DateInputProps {
   onSubmit: (value: string | null | undefined) => void;
   readonly: boolean;
   showSaveAction?: boolean;
+  /**
+   * Open with an empty draft instead of the stored value. Set when the user
+   * pressed Backspace or Delete on the cell, so confirming clears it.
+   */
+  startEmpty?: boolean;
   value: unknown;
 }
 
@@ -56,6 +61,7 @@ export function DateInput(props: DateInputProps) {
     onSubmit,
     readonly,
     showSaveAction,
+    startEmpty,
     value,
   } = props;
   const { datatype, defaultValue, fkColumn, isRequired } = column;
@@ -116,7 +122,7 @@ export function DateInput(props: DateInputProps) {
     setValue,
     value: inputValue,
   } = useInput({
-    initialValue: valueAsString,
+    initialValue: startEmpty ? "" : valueAsString,
     stateKey: `${statePrefix}:input`,
   });
 
