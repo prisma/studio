@@ -57,6 +57,10 @@ function resolveInput(props: GetInputProps) {
   const readonly = props.readonly || isAutoincrement || isComputed;
 
   const value = cell.getValue();
+  // An empty draft means Backspace or Delete opened the editor. Text and
+  // number inputs take the draft itself; these editors only need to know
+  // they should start empty. Pick-list editors (boolean, enum) open as usual.
+  const startEmpty = initialDraft === "";
 
   if (isArray || group === "json") {
     return (
@@ -67,6 +71,7 @@ function resolveInput(props: GetInputProps) {
         onSubmit={onSubmit}
         readonly={readonly}
         showSaveAction={showSaveAction}
+        startEmpty={startEmpty}
         value={value}
       />
     );
@@ -81,6 +86,7 @@ function resolveInput(props: GetInputProps) {
         onSubmit={onSubmit}
         readonly={readonly}
         showSaveAction={showSaveAction}
+        startEmpty={startEmpty}
         value={value}
       />
     );
@@ -95,6 +101,7 @@ function resolveInput(props: GetInputProps) {
         onSubmit={onSubmit}
         readonly={readonly}
         showSaveAction={showSaveAction}
+        startEmpty={startEmpty}
         value={value}
       />
     );

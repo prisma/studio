@@ -1121,8 +1121,20 @@ export function ActiveTableView(_props: ViewProps) {
     );
   }
 
+  // The editor that is open as of the last render. Closing an editor hands
+  // focus back to the grid in a layout effect, which the closing popover
+  // reads as a dismissal and reports as a second close request.
+  const activeEditorCellKeyRef = useRef(activeEditorCellKey);
+  activeEditorCellKeyRef.current = activeEditorCellKey;
+
   const closePersistedEditor = useCallback(
     (params: { columnId: string; editorCellKey: string; rowIndex: number }) => {
+      // Already closed: nothing to flush, and flushSync must not run from
+      // inside the layout effect that the repeated request arrives in.
+      if (activeEditorCellKeyRef.current !== params.editorCellKey) {
+        return;
+      }
+
       flushSync(() => {
         handleFocusedCellChange({
           columnId: params.columnId,
@@ -1283,7 +1295,14 @@ export function ActiveTableView(_props: ViewProps) {
       // what was typed. Space stays free for row selection shortcuts. To keep
       // stray keystrokes out of cells, only while keyboard focus is in the
       // grid, the focused cell is on screen, and focus didn't just arrive.
-      if (event.key.length === 1 && event.key !== " " && !event.isComposing) {
+      // Backspace and Delete start the same edit with an empty draft, so
+      // the cell is only cleared once the user saves that edit.
+      const isClearKey = event.key === "Backspace" || event.key === "Delete";
+
+      if (
+        (isClearKey || (event.key.length === 1 && event.key !== " ")) &&
+        !event.isComposing
+      ) {
         if (
           !isKeyboardFocusInGrid() ||
           Date.now() - gridFocusGainedAtRef.current <
@@ -1294,7 +1313,7 @@ export function ActiveTableView(_props: ViewProps) {
         }
 
         event.preventDefault();
-        openFocusedCellEditor(resolvedFocusedCell, event.key);
+        openFocusedCellEditor(resolvedFocusedCell, isClearKey ? "" : event.key);
         return;
       }
 

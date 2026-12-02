@@ -19,6 +19,11 @@ export interface TimeInputProps {
   onSubmit: (value: string | null | undefined) => void;
   readonly: boolean;
   showSaveAction?: boolean;
+  /**
+   * Open with an empty draft instead of the stored value. Set when the user
+   * pressed Backspace or Delete on the cell, so confirming clears it.
+   */
+  startEmpty?: boolean;
   value: unknown;
 }
 
@@ -30,6 +35,7 @@ export function TimeInput(props: TimeInputProps) {
     onSubmit,
     readonly,
     showSaveAction,
+    startEmpty,
     value,
   } = props;
   const { datatype, fkColumn, isRequired } = column;
@@ -54,7 +60,7 @@ export function TimeInput(props: TimeInputProps) {
         : null;
 
   const { handleOnChange, value: inputValue } = useInput({
-    initialValue: valueAsString,
+    initialValue: startEmpty ? "" : valueAsString,
   });
 
   // TODO: simplify this function OR remove the feature entirely.
@@ -92,6 +98,19 @@ export function TimeInput(props: TimeInputProps) {
   const { handleCancel, handleKeyDown, handleSave } = usePopoverActions({
     onNavigate,
     onSave: () => {
+      // An empty draft on an optional column means "no value". Decide that
+      // before formatting: an empty time formats as midnight, which would
+      // make clearing a stored 00:00:00 look like no change.
+      if (!inputValue && !(isRequired && !fkColumn)) {
+        if (value == null) {
+          return false;
+        }
+
+        onSubmit(emptyValue);
+
+        return true;
+      }
+
       const formattedInputValue =
         !inputValue && isRequired && !fkColumn
           ? getDate0(format)
