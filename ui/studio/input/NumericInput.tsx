@@ -1,3 +1,5 @@
+import { type FocusEvent, useRef } from "react";
+
 import type { Column } from "../../../data/adapter";
 import { DEFAULT_NUMERIC } from "../../../data/defaults";
 import { Label } from "../../components/ui/label";
@@ -9,6 +11,7 @@ import { useInput } from "./use-input";
 export interface NumericInputProps {
   column: Column;
   context: "edit" | "insert";
+  initialDraft?: string;
   onNavigate?: (direction: CellEditNavigationDirection) => void;
   onSubmit: (value: number | string | null | undefined) => void;
   readonly: boolean;
@@ -20,6 +23,7 @@ export function NumericInput(props: NumericInputProps) {
   const {
     column,
     context,
+    initialDraft,
     onNavigate,
     onSubmit,
     readonly,
@@ -42,8 +46,23 @@ export function NumericInput(props: NumericInputProps) {
         : null;
 
   const { setValue: setCurrentValue, value: currentValue } = useInput({
-    initialValue: valueAsString,
+    initialValue: initialDraft ?? valueAsString,
   });
+  // A typed first character opens the editor; keep the caret after it so
+  // the next keystrokes add to it instead of replacing the selected text.
+  const keepCaretAfterDraftRef = useRef(initialDraft !== undefined);
+  const handleFocus = (event: FocusEvent<HTMLInputElement>) => {
+    if (!keepCaretAfterDraftRef.current) {
+      return;
+    }
+
+    keepCaretAfterDraftRef.current = false;
+    const input = event.currentTarget;
+    requestAnimationFrame(() => {
+      const end = input.value.length;
+      input.setSelectionRange(end, end);
+    });
+  };
 
   const { handleSave, handleCancel, handleKeyDown } = usePopoverActions({
     onNavigate,
@@ -93,6 +112,7 @@ export function NumericInput(props: NumericInputProps) {
           pattern="\d*"
           required={isRequired}
           step="any"
+          onFocus={handleFocus}
           type="text"
           value={currentValue}
         />

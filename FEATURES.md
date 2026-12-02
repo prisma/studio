@@ -322,7 +322,10 @@ If another query starts running, the visualization resets immediately so stale c
 ## Cell and Row Selection Modes
 
 Selection uses a typed state machine with mutually exclusive modes for cell-range selection and row selection.
-Users can extend ranges with pointer gestures or Shift+arrow keys and clear active selections with Escape.
+Users can extend ranges with pointer gestures or Shift+arrow keys and clear active selections with Escape. Selected cells and selected rows are both shown with a tint only, without borders.
+Cell ranges follow the columns as they appear on screen, so with a pinned column a range, a copy or a paste covers exactly the columns the user sees between its corners.
+Selected rows show a quiet tick in the first column, so selection doesn't rely on colour alone. Row selection follows spreadsheet habits: a click selects just that row, a click on a ticked row unticks it, Shift-click selects every row between the last-clicked row and this one, Cmd/Ctrl-click adds or removes one row, and dragging selects the rows it passes (Cmd/Ctrl-drag adds another block, or unticks one when started on a ticked row). From a focused cell, Shift+Space selects its row, Shift+Up/Down extends the rows, and Cmd/Ctrl+Shift+Up/Down extends to the first or last loaded row. The header box shows a dash when some rows are selected and clears them all in one click (or selects all when none are).
+Screen readers hear the same state: each row's first cell reads "Selected" or "Not selected", and a polite status announces changes such as "3 rows selected" or "No rows selected".
 
 ## Clipboard and Context Menu Workflows
 
@@ -348,7 +351,9 @@ Numeric editing never writes `NaN`: input is only coerced to a number when it ac
 Existing rows can stage edits across multiple cells and rows before anything is written to the database.
 Staged cells stay visible with a warm staged tint and preserved amber border, `Tab` and `Cmd/Ctrl` + arrow keys move editing directly into neighboring cells, and the toolbar promotes a shared `Save x rows` action once edits are pending.
 Clicking away from an edited cell still stages that change, so you can move around the grid with the mouse without having to press `Enter` first.
-A muted blue focused-cell border keeps keyboard navigation anchored even outside edit mode: arrow keys move that focus like a spreadsheet, `Enter` reopens the focused cell, `Shift` + arrow starts cell-range selection from it, and insert-row drafts focus their first cell immediately.
+A muted blue focused-cell border keeps keyboard navigation anchored even outside edit mode: arrow keys move that focus like a spreadsheet, `Shift` + arrow starts cell-range selection from it, and insert-row drafts focus their first cell immediately.
+Editing works like a spreadsheet: the first click only focuses a cell, so clicking around to read, copy or select never opens an editor by accident. Click the focused cell again, double-click, press `Enter` or `F2`, or just start typing to edit; typing only counts when the focused cell is on screen and focus didn't just arrive from elsewhere, so stray keystrokes stay out of cells. `Escape` cancels an edit without staging it.
+Shift-click on a cell selects the block from the focused cell, `Cmd/Ctrl+A` selects every cell on the page for copying, and `Cmd/Ctrl+Shift` + arrow extends a range to the edge of the loaded data. Because one copied value fills the whole selection, a paste that would change more than 20 cells asks first.
 That same focused-cell model also powers keyboard copy fallback, so `Cmd/Ctrl+C` still copies the current cell value even when focus has moved with arrow keys but no explicit cell range is selected.
 Committing those staged edits is guarded by a compact confirmation dialog, so batch writes stay explicit before Studio sends the transaction to the database.
 While staged edits exist, row-changing controls like filter, search, sort, and pagination lock in place so the visible result set cannot drift away from the staged cells. Those blocked interactions kick the yellow `Discard edits` button into a short CSS wiggle instead of silently doing nothing.

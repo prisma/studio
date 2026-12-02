@@ -43,6 +43,7 @@ These instructions apply to the `@prisma/studio-core` package.
 - `pnpm test:data:mysql` when `STUDIO_MYSQL_TEST_URL` or local Vitess/MySQL is available
 - `STUDIO_INCLUDE_HEAVY_LOCAL_TESTS=1 pnpm test` only when intentionally exercising heavyweight local suites excluded from the default aggregate
 - `pnpm test:checkpoint`
+- `pnpm test:e2e` for real-browser Playwright tests in `e2e/*.e2e.ts` (starts its own demo; set `STUDIO_E2E_URL` to target a demo that is already running). Playwright does not download browsers on `pnpm install`, so run `pnpm exec playwright install chromium` once first (on Linux, `pnpm exec playwright install --with-deps chromium` also installs the system libraries).
 - `pnpm build`
 - `pnpm check:exports`
 
@@ -61,6 +62,20 @@ Before implementing a change, read the relevant architecture documents from `/ar
 
 When fixing a bug, always reproduce the bug in a test first. Then fix the bug and verify that the test now passes. When implementing a new feature, always propose acceptance criteria first, and codify this in a test.
 Always document new functionality in FEATURES.md. Focus on why it is useful and how it works. This is a long-lived document, not a changelog, so don't focus on what changed, simply document the feature. Each feature should have a header using ## followed by a descriptive name. And then 2-4 lines describing the feature. When an existing feature is modified, make sure the relevant section in FEATURES.md is updated.
+
+## Proving a change works
+
+A passing test is only evidence if it would have failed without the change. Before reporting work as done, hold yourself to these rules:
+
+- **See it fail first.** Every bug fix and behaviour change needs a test you ran and watched fail before the change, then pass after it. A test that passes both with and without the change proves nothing; say so and write one that does.
+- **Use a real browser for browser behaviour.** happy-dom/jsdom unit tests do not reproduce focus and blur, clipboard paste, modifier-key drags, keystroke timing, scrolling or visibility. Cover those with a Playwright test in `e2e/*.e2e.ts` and run `pnpm test:e2e`. To show it fails without your change, run it against a demo built from `main` with `STUDIO_E2E_URL`.
+- **Use real input as evidence.** Synthetic `dispatchEvent` calls (fake paste, keydown or mouse events) are fine for narrowing a bug down, but not as the only proof of how real input behaves.
+- **Don't lean on broken suites.** If tests that cover the area you changed already fail on `main` (for example parts of the heavy table suite), they give no signal. Say so, then fix them or add coverage that runs. Never count them as verification.
+- **Manual checks are checks, not proof.** Driving the demo by hand or with a browser tool is useful, but turn what you verified into an automated test, or report it explicitly as "checked by hand only".
+- **Test every place the code runs.** When you change a shared component (for example `DataGrid`, used by the table view and the SQL view), check each view that uses it.
+- **Keep demo data clean.** If verification stages edits, discard them. Never press Save on data you did not intend to change.
+- **Review dependency changes.** Adding or upgrading a package can re-resolve unrelated versions in `pnpm-lock.yaml`. Read the lockfile diff and report any unrelated version changes instead of letting them slip into the change.
+- **Report the evidence honestly.** When you finish, list what is proven by a test that failed first, what was only checked by hand, and what is not covered (other views, browsers, operating systems, light and dark mode, screen readers).
 
 ## Git manners and releases
 
