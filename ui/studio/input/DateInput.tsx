@@ -28,6 +28,11 @@ export interface DateInputProps {
   onSubmit: (value: string | null | undefined) => void;
   readonly: boolean;
   showSaveAction?: boolean;
+  /**
+   * Open with an empty draft instead of the stored value. Set when the user
+   * pressed Backspace or Delete on the cell, so confirming clears it.
+   */
+  startEmpty?: boolean;
   value: unknown;
 }
 
@@ -56,6 +61,7 @@ export function DateInput(props: DateInputProps) {
     onSubmit,
     readonly,
     showSaveAction,
+    startEmpty,
     value,
   } = props;
   const { datatype, defaultValue, fkColumn, isRequired } = column;
@@ -87,7 +93,10 @@ export function DateInput(props: DateInputProps) {
   const statePrefix = useStableUiStateKey("date-input");
   const [selectedDate, setSelectedDate] = useUiState<Date | undefined>(
     `${statePrefix}:selected-date`,
-    initialSelectedDate,
+    // An empty draft has no day selected. Otherwise a click on the stored
+    // day, meant to restore it, would deselect it and saving would stage
+    // the empty value.
+    startEmpty ? undefined : initialSelectedDate,
     { cleanupOnUnmount: true },
   );
   const [currentMonth, setCurrentMonth] = useUiState<Date>(
@@ -116,7 +125,7 @@ export function DateInput(props: DateInputProps) {
     setValue,
     value: inputValue,
   } = useInput({
-    initialValue: valueAsString,
+    initialValue: startEmpty ? "" : valueAsString,
     stateKey: `${statePrefix}:input`,
   });
 
@@ -156,7 +165,9 @@ export function DateInput(props: DateInputProps) {
     let newSelectedDate = dayjs(date);
 
     if (hasTimePrecision) {
-      const timeSourceNativeDate = selectedDate ?? new Date();
+      // After a clear, a picked day keeps the stored time of day.
+      const timeSourceNativeDate =
+        selectedDate ?? (startEmpty ? initialSelectedDate : new Date());
       const timeSourceDate = dayjs(timeSourceNativeDate);
 
       newSelectedDate = newSelectedDate
@@ -218,7 +229,9 @@ export function DateInput(props: DateInputProps) {
       second: number;
     }>,
   ) => {
-    let baseDate = dayjs(selectedDate);
+    // With no day selected (an empty value, or an editor opened empty), work
+    // from the month on screen. `dayjs(undefined)` would mean today.
+    let baseDate = dayjs(selectedDate ?? currentMonth);
 
     if (
       selectedDate &&
