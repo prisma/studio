@@ -35,6 +35,7 @@ function createPostgresJsMock(args?: {
     begin,
     postgresjs: {
       begin,
+      options: createPostgresJsDefaultTemporalOptions(),
       reserve,
       unsafe,
     } as unknown as Sql,
@@ -43,7 +44,120 @@ function createPostgresJsMock(args?: {
   };
 }
 
+// Mirrors postgres.js's built-in `date` type, which parses date, timestamp and
+// timestamptz text with `new Date(text)` and serializes parameters of those
+// types with `new Date(value).toISOString()`.
+function createPostgresJsDefaultTemporalOptions(): Pick<
+  Sql["options"],
+  "parsers" | "serializers"
+> {
+  const parseDate = (text: string) => new Date(text);
+  const serializeDate = (value: unknown) =>
+    (value instanceof Date ? value : new Date(value as string)).toISOString();
+
+  return {
+    parsers: { 1082: parseDate, 1114: parseDate, 1184: parseDate },
+    serializers: {
+      1082: serializeDate,
+      1114: serializeDate,
+      1184: serializeDate,
+    },
+  };
+}
+
 describe("postgresjs executor", () => {
+  it("keeps temporal text that a JS Date cannot represent instead of producing an Invalid Date", () => {
+    const { postgresjs } = createPostgresJsMock();
+
+    createPostgresJSExecutor(postgresjs);
+
+    const { parsers } = postgresjs.options;
+
+    for (const oid of [1082, 1114, 1184]) {
+      expect(parsers[oid]?.("infinity")).toBe("infinity");
+      expect(parsers[oid]?.("-infinity")).toBe("-infinity");
+    }
+
+    expect(parsers[1114]?.("2000-01-01 00:00:00 BC")).toBe(
+      "2000-01-01 00:00:00 BC",
+    );
+    expect(parsers[1082]?.("2026-11-28")).toEqual(new Date("2026-11-28"));
+    expect(parsers[1184]?.("2026-11-28 09:30:00+00")).toEqual(
+      new Date("2026-11-28T09:30:00.000Z"),
+    );
+  });
+
+  it("sends temporal text that a JS Date cannot represent to Postgres unchanged", () => {
+    const { postgresjs } = createPostgresJsMock();
+
+    createPostgresJSExecutor(postgresjs);
+
+    const { serializers } = postgresjs.options;
+
+    for (const oid of [1082, 1114, 1184]) {
+      expect(serializers[oid]?.("infinity")).toBe("infinity");
+      expect(serializers[oid]?.("-infinity")).toBe("-infinity");
+    }
+
+    expect(serializers[1082]?.("2000-01-01 BC")).toBe("2000-01-01 BC");
+    expect(serializers[1184]?.("2026-11-28 09:30:00+00")).toBe(
+      "2026-11-28T09:30:00.000Z",
+    );
+    expect(serializers[1114]?.(new Date("2026-11-28T09:30:00.000Z"))).toBe(
+      "2026-11-28T09:30:00.000Z",
+    );
+  });
+
+  it("wraps the temporal parsers and serializers only once when several executors share a client", () => {
+    const { postgresjs } = createPostgresJsMock();
+
+    createPostgresJSExecutor(postgresjs);
+    const wrappedParser = postgresjs.options.parsers[1114];
+    const wrappedSerializer = postgresjs.options.serializers[1114];
+    createPostgresJSExecutor(postgresjs);
+
+    expect(postgresjs.options.parsers[1114]).toBe(wrappedParser);
+    expect(postgresjs.options.serializers[1114]).toBe(wrappedSerializer);
+  });
+
+  it("passes infinite temporal text through result normalization unchanged", async () => {
+    const { postgresjs, unsafe } = createPostgresJsMock();
+    const result = Object.assign(
+      [
+        {
+          date_col: "-infinity",
+          timestamp_col: "infinity",
+          timestamp_list_col: ["infinity", new Date("2026-11-28T09:30:00")],
+          timestamptz_col: "-infinity",
+        },
+      ],
+      {
+        columns: [
+          { name: "date_col", type: 1082 },
+          { name: "timestamp_col", type: 1114 },
+          { name: "timestamp_list_col", type: 1115 },
+          { name: "timestamptz_col", type: 1184 },
+        ],
+      },
+    );
+
+    unsafe.mockResolvedValue(result);
+
+    const executor = createPostgresJSExecutor(postgresjs);
+    const [error, rows] = await executor.execute({
+      parameters: [],
+      sql: "select 1",
+    });
+
+    expect(error).toBeNull();
+    expect(rows?.[0]).toEqual({
+      date_col: "-infinity",
+      timestamp_col: "infinity",
+      timestamp_list_col: ["infinity", "2026-11-28T09:30:00.000Z"],
+      timestamptz_col: "-infinity",
+    });
+  });
+
   it("preserves stored timestamp and date values when postgres.js returns local-time Date objects", async () => {
     class SimulatedLocalDateValue extends Date {
       override getDate() {

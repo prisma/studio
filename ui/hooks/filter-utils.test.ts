@@ -425,6 +425,24 @@ describe("filter syntax validation", () => {
         code: "invalid-boolean",
       }),
     );
+    for (const value of ["infinity", "-infinity", "Infinity", " -INFINITY "]) {
+      expect(
+        getEditingFilterSyntaxIssue(
+          makeFilter("created_at", ">", value),
+          table.columns,
+        ),
+      ).toBeNull();
+    }
+    expect(
+      getEditingFilterSyntaxIssue(
+        makeFilter("created_at", "=", "+infinity-ish"),
+        table.columns,
+      ),
+    ).toEqual(
+      expect.objectContaining({
+        code: "invalid-datetime",
+      }),
+    );
     expect(
       getEditingFilterSyntaxIssue(
         makeFilter("created_at", "=", "not-a-date"),
