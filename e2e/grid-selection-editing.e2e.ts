@@ -729,4 +729,47 @@ describe("SQL results grid", () => {
     expect(selectedCells).toBe(resultCells);
     expect(await editorInput().count()).toBe(0);
   });
+
+  it("copies a selected result range as JSON from the Copy as menu", async () => {
+    await newPage();
+    await page.goto(`${baseUrl}/#view=sql`);
+
+    const editor = page.locator(".cm-content");
+    await editor.waitFor();
+    await editor.click();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.type("select id, name from organizations order by id");
+    await page.getByRole("button", { name: "Run SQL" }).click();
+
+    const resultCell = (row: number, column: string) =>
+      page.locator(
+        `td[data-grid-row-index="${row}"][data-grid-column-id="${column}"]`,
+      );
+    await resultCell(0, "id").waitFor();
+
+    // No selection, no menu.
+    const copyAs = page.getByRole("button", { name: "Copy selection as" });
+    expect(await copyAs.count()).toBe(0);
+
+    await resultCell(0, "id").hover();
+    await page.mouse.down();
+    await resultCell(1, "name").hover();
+    await page.mouse.up();
+
+    await copyAs.click();
+    await page.getByRole("menuitem", { name: "copy json" }).click();
+
+    await expect
+      .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+      .toBe(
+        JSON.stringify(
+          [
+            { id: "org_acme", name: "Acme Labs" },
+            { id: "org_atlas", name: "Atlas Robotics" },
+          ],
+          null,
+          2,
+        ),
+      );
+  });
 });
