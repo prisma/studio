@@ -26,6 +26,7 @@ These instructions apply to the `@prisma/studio-core` package.
 - The app is pre-seeded at startup.
 - The demo database is ephemeral and resets when the demo process stops.
 - Seed data lives in `demo/ppg-dev/seed-database.ts` (`seedDatabase`). Add/adjust seed data when needed to reproduce scenarios.
+- To render Studio under `React.StrictMode` (as a Next.js dev host does), open the demo with `?strict=1`, for example `http://localhost:4310/?strict=1#view=sql`. Without it, the demo renders without StrictMode. `<html data-studio-demo-strict-mode>` shows which mode is active.
 
 ## Important Guardrails
 
@@ -76,6 +77,7 @@ A passing test is only evidence if it would have failed without the change. Befo
 - **Keep demo data clean.** If verification stages edits, discard them. Never press Save on data you did not intend to change.
 - **Review dependency changes.** Adding or upgrading a package can re-resolve unrelated versions in `pnpm-lock.yaml`. Read the lockfile diff and report any unrelated version changes instead of letting them slip into the change.
 - **Report the evidence honestly.** When you finish, list what is proven by a test that failed first, what was only checked by hand, and what is not covered (other views, browsers, operating systems, light and dark mode, screen readers).
+- **Put the evidence in the PR.** Paste the fail-before and pass-after test output, and screenshots for UI changes, into the PR description. Human reviewers can't see your session.
 
 ## Git manners and releases
 
