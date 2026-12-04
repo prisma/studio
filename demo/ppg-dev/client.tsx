@@ -68,13 +68,7 @@ async function bootstrap(): Promise<void> {
   // Lets QA and e2e tests confirm which render mode the page is using.
   document.documentElement.dataset.studioDemoStrictMode = String(strictMode);
 
-  root.render(
-    strictMode ? (
-      <StrictMode>{app}</StrictMode>
-    ) : (
-      app
-    ),
-  );
+  root.render(strictMode ? <StrictMode>{app}</StrictMode> : app);
 }
 function LoadingState() {
   return (

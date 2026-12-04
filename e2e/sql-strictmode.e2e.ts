@@ -139,9 +139,9 @@ describe("SQL editor under React.StrictMode", () => {
       .waitFor({ timeout: RESULT_TIMEOUT_MS });
     await runButton(target).waitFor();
     expect(await cancelButton(target).count()).toBe(0);
-    expect(
-      await target.locator('td[data-grid-column-id="name"]').count(),
-    ).toBe(5);
+    expect(await target.locator('td[data-grid-column-id="name"]').count()).toBe(
+      5,
+    );
   });
 
   it("cancels a slow query and can run again", async () => {
