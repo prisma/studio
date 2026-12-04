@@ -1,21 +1,59 @@
 import { describe, expect, it } from "vitest";
 
-import type { Schema } from "../../data/adapter";
+import type { Column, Schema } from "../../data/adapter";
 import { parseLedgerRows } from "../../data/migrations";
 import {
   LEGACY_PRISMA_TABLES_SCHEMA,
+  PRISMA_LEDGER_COLUMNS,
   PRISMA_TABLES_SCHEMA,
   PRISMA_TABLES_SCHEMAS,
 } from "../../data/prisma-tables-schema";
 import { detectMigrationTables, parseLedgerProbeRows } from "./use-migrations";
 
-function introspectedSchema(name: string, tableNames: string[]): Schema {
+function textColumn(
+  location: Pick<Column, "schema" | "table" | "name">,
+): Column {
+  return {
+    ...location,
+    datatype: {
+      group: "string",
+      isArray: false,
+      isNative: true,
+      name: "text",
+      options: [],
+      schema: "pg_catalog",
+    },
+    defaultValue: null,
+    fkColumn: null,
+    fkSchema: null,
+    fkTable: null,
+    isAutoincrement: false,
+    isComputed: false,
+    isRequired: true,
+    nullable: false,
+    pkPosition: null,
+  };
+}
+
+function introspectedSchema(
+  name: string,
+  tables: Record<string, readonly string[]>,
+): Schema {
   return {
     name,
     tables: Object.fromEntries(
-      tableNames.map((table) => [
+      Object.entries(tables).map(([table, columns]) => [
         table,
-        { columns: {}, name: table, schema: name },
+        {
+          columns: Object.fromEntries(
+            columns.map((column) => [
+              column,
+              textColumn({ schema: name, table, name: column }),
+            ]),
+          ),
+          name: table,
+          schema: name,
+        },
       ]),
     ),
   };
@@ -168,8 +206,11 @@ describe.each(PRISMA_TABLES_SCHEMAS)(
     it("finds the ledger and the contract store", () => {
       expect(
         detectMigrationTables({
-          public: introspectedSchema("public", ["User"]),
-          [schema]: introspectedSchema(schema, ["ledger", "contract"]),
+          public: introspectedSchema("public", { User: [] }),
+          [schema]: introspectedSchema(schema, {
+            ledger: PRISMA_LEDGER_COLUMNS,
+            contract: [],
+          }),
         }),
       ).toEqual({ schema, hasContractTable: true });
     });
@@ -177,7 +218,9 @@ describe.each(PRISMA_TABLES_SCHEMAS)(
     it("finds a ledger without a contract store", () => {
       expect(
         detectMigrationTables({
-          [schema]: introspectedSchema(schema, ["ledger"]),
+          [schema]: introspectedSchema(schema, {
+            ledger: PRISMA_LEDGER_COLUMNS,
+          }),
         }),
       ).toEqual({ schema, hasContractTable: false });
     });
@@ -185,27 +228,56 @@ describe.each(PRISMA_TABLES_SCHEMAS)(
 );
 
 describe("detectMigrationTables", () => {
-  it("prefers _prisma when both _prisma and prisma_contract hold a ledger", () => {
+  it("prefers prisma when both prisma and prisma_contract hold a ledger", () => {
     expect(
       detectMigrationTables({
         [LEGACY_PRISMA_TABLES_SCHEMA]: introspectedSchema(
           LEGACY_PRISMA_TABLES_SCHEMA,
-          ["ledger", "contract"],
+          { ledger: PRISMA_LEDGER_COLUMNS, contract: [] },
         ),
-        [PRISMA_TABLES_SCHEMA]: introspectedSchema(PRISMA_TABLES_SCHEMA, [
-          "ledger",
-        ]),
+        [PRISMA_TABLES_SCHEMA]: introspectedSchema(PRISMA_TABLES_SCHEMA, {
+          ledger: PRISMA_LEDGER_COLUMNS,
+        }),
       }),
     ).toEqual({ schema: PRISMA_TABLES_SCHEMA, hasContractTable: false });
+  });
+
+  it("falls back to prisma_contract when an application's own prisma schema has no ledger", () => {
+    expect(
+      detectMigrationTables({
+        [PRISMA_TABLES_SCHEMA]: introspectedSchema(PRISMA_TABLES_SCHEMA, {
+          User: [],
+          contract: [],
+        }),
+        [LEGACY_PRISMA_TABLES_SCHEMA]: introspectedSchema(
+          LEGACY_PRISMA_TABLES_SCHEMA,
+          { ledger: PRISMA_LEDGER_COLUMNS, contract: [] },
+        ),
+      }),
+    ).toEqual({ schema: LEGACY_PRISMA_TABLES_SCHEMA, hasContractTable: true });
+  });
+
+  it("falls back to prisma_contract when an application's own prisma.ledger lacks Prisma's ledger columns", () => {
+    expect(
+      detectMigrationTables({
+        [PRISMA_TABLES_SCHEMA]: introspectedSchema(PRISMA_TABLES_SCHEMA, {
+          ledger: ["id", "amount"],
+        }),
+        [LEGACY_PRISMA_TABLES_SCHEMA]: introspectedSchema(
+          LEGACY_PRISMA_TABLES_SCHEMA,
+          { ledger: PRISMA_LEDGER_COLUMNS, contract: [] },
+        ),
+      }),
+    ).toEqual({ schema: LEGACY_PRISMA_TABLES_SCHEMA, hasContractTable: true });
   });
 
   it("finds nothing without a ledger in either schema", () => {
     expect(
       detectMigrationTables({
-        public: introspectedSchema("public", ["ledger"]),
-        [PRISMA_TABLES_SCHEMA]: introspectedSchema(PRISMA_TABLES_SCHEMA, [
-          "marker",
-        ]),
+        public: introspectedSchema("public", { ledger: PRISMA_LEDGER_COLUMNS }),
+        [PRISMA_TABLES_SCHEMA]: introspectedSchema(PRISMA_TABLES_SCHEMA, {
+          marker: [],
+        }),
       }),
     ).toEqual({ schema: null, hasContractTable: false });
   });

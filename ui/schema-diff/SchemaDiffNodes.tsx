@@ -13,7 +13,6 @@ const STATUS_STYLES: Record<
     header: string;
     badge: string;
     badgeLabel: string;
-    tape: string;
   }
 > = {
   added: {
@@ -22,14 +21,12 @@ const STATUS_STYLES: Record<
     badge:
       "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30",
     badgeLabel: "new",
-    tape: "bg-emerald-300/70 dark:bg-emerald-700/70",
   },
   removed: {
     card: "border-rose-400/80 bg-rose-50 dark:border-rose-600/70 dark:bg-rose-950/60",
     header: "text-rose-900 line-through decoration-2 dark:text-rose-100",
     badge: "bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30",
     badgeLabel: "removed",
-    tape: "bg-rose-300/70 dark:bg-rose-700/70",
   },
   changed: {
     card: "border-amber-400/80 bg-amber-50 dark:border-amber-600/70 dark:bg-amber-950/50",
@@ -37,14 +34,12 @@ const STATUS_STYLES: Record<
     badge:
       "bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30",
     badgeLabel: "updated",
-    tape: "bg-amber-300/70 dark:bg-amber-700/70",
   },
   unchanged: {
     card: "border-border bg-card opacity-70",
     header: "text-foreground",
     badge: "bg-muted text-muted-foreground border-border",
     badgeLabel: "unchanged",
-    tape: "bg-muted-foreground/20",
   },
 };
 
@@ -70,19 +65,6 @@ const FIELD_STATUS_GLYPHS: Record<
     className: "text-muted-foreground/60",
   },
 };
-
-/** Deterministic sticky-note tilt so the canvas feels hand-placed. */
-function cardRotation(seed: string): number {
-  let hash = 0;
-
-  for (let index = 0; index < seed.length; index += 1) {
-    hash = (hash * 31 + seed.charCodeAt(index)) | 0;
-  }
-
-  const tilts = [-1.4, -0.7, 0, 0.7, 1.4];
-
-  return tilts[Math.abs(hash) % tilts.length] ?? 0;
-}
 
 const FieldRow: FC<{ field: FieldDiff }> = ({ field }) => {
   const glyph = FIELD_STATUS_GLYPHS[field.status];
@@ -136,7 +118,6 @@ const ModelDiffNodeComponent: FC<NodeProps<ModelDiffNodeData>> = memo(
   ({ data }) => {
     const { model } = data;
     const styles = STATUS_STYLES[model.status];
-    const rotation = cardRotation(model.name);
     const structureChips = [
       ...model.addedIndexes.map((index) => ({
         key: `+${index}`,
@@ -159,15 +140,8 @@ const ModelDiffNodeComponent: FC<NodeProps<ModelDiffNodeData>> = memo(
           styles.card,
         )}
         data-testid={`migration-model-node-${model.name}`}
-        style={{ transform: `rotate(${rotation}deg)` }}
       >
         <Handle type="target" position={Position.Left} style={{ opacity: 0 }} />
-        <div
-          className={cn(
-            "absolute -top-2.5 left-1/2 h-4 w-14 -translate-x-1/2 -rotate-2 rounded-sm opacity-90",
-            styles.tape,
-          )}
-        />
         <div className="flex items-center justify-between gap-2 border-b border-current/10 px-3 pb-2 pt-3">
           <div className="min-w-0">
             <div className={cn("truncate text-sm font-bold", styles.header)}>
@@ -225,7 +199,6 @@ ModelDiffNodeComponent.displayName = "ModelDiffNodeComponent";
 const EnumDiffNodeComponent: FC<NodeProps<EnumDiffNodeData>> = memo(
   ({ data }) => {
     const { enumDiff } = data;
-    const rotation = cardRotation(enumDiff.name);
     const cardStatus =
       enumDiff.status === "unchanged" ? "unchanged" : enumDiff.status;
 
@@ -242,15 +215,8 @@ const EnumDiffNodeComponent: FC<NodeProps<EnumDiffNodeData>> = memo(
           cardStatus === "unchanged" && "border-border bg-card opacity-70",
         )}
         data-testid={`migration-enum-node-${enumDiff.name}`}
-        style={{ transform: `rotate(${rotation}deg)` }}
       >
         <Handle type="target" position={Position.Left} style={{ opacity: 0 }} />
-        <div
-          className={cn(
-            "absolute -top-2.5 left-1/2 h-4 w-12 -translate-x-1/2 rotate-2 rounded-sm opacity-90",
-            "bg-violet-300/70 dark:bg-violet-700/70",
-          )}
-        />
         <div className="flex items-center justify-between gap-2 border-b border-current/10 px-3 pb-2 pt-3">
           <span
             className={cn(

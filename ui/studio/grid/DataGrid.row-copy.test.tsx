@@ -194,7 +194,7 @@ describe("DataGrid row copy behavior", () => {
 
     dispatchMouse(getCell(2, "__ps_select"), "mousedown", {
       button: 0,
-      shiftKey: true,
+      metaKey: true,
     });
     dispatchMouse(window, "mouseup");
 
@@ -262,7 +262,7 @@ describe("DataGrid row copy behavior", () => {
     dispatchMouse(window, "mouseup");
     dispatchMouse(getCell(2, "__ps_select"), "mousedown", {
       button: 0,
-      shiftKey: true,
+      metaKey: true,
     });
     dispatchMouse(window, "mouseup");
 

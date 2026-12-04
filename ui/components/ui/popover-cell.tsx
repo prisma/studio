@@ -197,7 +197,18 @@ export function usePopoverActions(actions: {
   const context = useContext(PopoverCellContext);
   const onSaveRef = useRef(onSave);
   onSaveRef.current = onSave;
+  // Set once Escape cancels: closing blurs the input, which the popover reads
+  // as an interaction outside, and that must not commit the cancelled edit.
+  const isCancellingRef = useRef(false);
+  // Set while a keyboard save runs: saving can move focus out of the editor
+  // (the table view hands it back to the grid), which the popover also reads
+  // as an interaction outside, and that must not save a second time.
+  const isSavingRef = useRef(false);
   const commitIfChanged = useCallback(() => {
+    if (isCancellingRef.current || isSavingRef.current) {
+      return;
+    }
+
     onSaveRef.current?.();
   }, []);
 
@@ -214,14 +225,26 @@ export function usePopoverActions(actions: {
   }, [commitIfChanged, context]);
 
   const handleSave = useCallback(() => {
-    onSave?.();
-    blurActiveElement();
+    const editorElement = document.activeElement;
+
+    isSavingRef.current = true;
+
+    try {
+      onSave?.();
+    } finally {
+      isSavingRef.current = false;
+    }
+
+    blurIfStillActive(editorElement);
     context?.setOpen(false);
   }, [context, onSave]);
 
   const handleCancel = useCallback(() => {
+    const editorElement = document.activeElement;
+
+    isCancellingRef.current = true;
     onCancel?.();
-    blurActiveElement();
+    blurIfStillActive(editorElement);
     context?.setOpen(false);
   }, [context, onCancel]);
 
@@ -286,12 +309,20 @@ export function usePopoverActions(actions: {
   return { handleCancel, handleKeyDown, handleSave };
 }
 
-function blurActiveElement() {
+/**
+ * Blurs the editor element that had focus before a save or cancel, unless
+ * that action already moved focus somewhere else. Saving a changed value
+ * closes the table view's editor synchronously and focuses the grid; blurring
+ * whatever is active afterwards would drop that focus onto `<body>`, and the
+ * grid would then ignore typing.
+ */
+function blurIfStillActive(element: Element | null) {
   if (
-    document.activeElement instanceof HTMLElement &&
-    document.activeElement !== document.body
+    element instanceof HTMLElement &&
+    element !== document.body &&
+    document.activeElement === element
   ) {
-    document.activeElement.blur();
+    element.blur();
   }
 }
 

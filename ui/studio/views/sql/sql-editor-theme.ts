@@ -30,7 +30,8 @@ const sqlEditorChrome = EditorView.theme({
       backgroundColor:
         "color-mix(in srgb, var(--prism-cyan-400) 22%, transparent) !important",
     },
-  ".cm-activeLine": { backgroundColor: "var(--secondary)" },
+  // Must stay translucent: CodeMirror paints the selection behind the lines.
+  ".cm-activeLine": { backgroundColor: "var(--code-active-line)" },
   ".cm-activeLineGutter": {
     backgroundColor: "transparent",
     color: "var(--foreground)",

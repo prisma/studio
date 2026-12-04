@@ -79,4 +79,31 @@ describe("getCell", () => {
     });
     container.remove();
   });
+
+  it("renders infinite and BC temporal values as their Postgres text", () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const values: Array<[string, string]> = [
+      ["timestamp", "infinity"],
+      ["timestamptz", "-infinity"],
+      ["date", "infinity"],
+      ["timestamp", "2000-01-01 00:00:00 BC"],
+    ];
+
+    for (const [typeName, value] of values) {
+      const column = createColumn({ group: "datetime", typeName });
+
+      act(() => {
+        root.render(<>{getCell({ cell: createCell(value), column })}</>);
+      });
+
+      expect(container.textContent).toBe(value);
+    }
+
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
+  });
 });

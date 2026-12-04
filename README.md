@@ -31,7 +31,7 @@ Release process notes live in [`RELEASE.md`](RELEASE.md).
 
 Open an issue for bugs, feature requests, or integration/API questions about embedding `@prisma/studio-core` at [github.com/prisma/studio/issues](https://github.com/prisma/studio/issues). Clear reproduction steps, expected behavior, and screenshots make feedback much easier to act on.
 
-Issue-first contributions work best for this repo. Please open an issue before investing in a large pull request; external PRs may not be the preferred path for every change. For general usage questions and broader discussion, join the [Prisma Discord](https://pris.ly/discord).
+Issue-first contributions work best for this repo. Please open an issue before investing in a large pull request; external PRs may not be the preferred path for every change. Before you open one, read [`PRODUCT.md`](PRODUCT.md): it says who Studio is for and lists the checklist we review changes against. For general usage questions and broader discussion, join the [Prisma Discord](https://pris.ly/discord).
 
 ## Security
 
@@ -220,6 +220,7 @@ Studio is an embeddable React surface, not a standalone app shell. A production 
 - pass any tenant or auth context through `customHeaders` and/or `customPayload`
 - optionally provide `llm` for AI-assisted filtering, SQL generation, SQL result visualization, and Query Insights recommendations
 - optionally provide `queryInsights` on the adapter when your BFF can return live query snapshots
+- optionally pass `themeMode` (`"light"`, `"dark"`, or `"system"`) to make Studio follow the host's theme setting, and `onThemeModeChange` to let users change that setting from Studio's command palette
 - own surrounding product chrome such as routing, auth, tenancy, and fullscreen controls
 
 The simplest supported shape is: host React app -> `<Studio />` -> adapter -> `createStudioBFFClient(...)` -> host BFF route -> database executor.
@@ -598,8 +599,8 @@ pnpm demo:ppg
 
 Then open [http://localhost:4310](http://localhost:4310).
 
-To enable the demo's AI flows, copy `.env.example` to `.env` and set `ANTHROPIC_API_KEY`.
-The demo reads that key server-side and calls Anthropic Haiku 4.5 directly over HTTP through one shared `llm` hook used by table filtering, SQL generation, SQL result visualization, and Query Insights recommendations. Set `STUDIO_DEMO_AI_ENABLED=false` to hide all AI affordances without removing the key. `STUDIO_DEMO_AI_FILTERING_ENABLED` is still accepted as a legacy alias. `.env` and `.env.local` are gitignored.
+To enable the demo's AI flows, copy `.env.example` to `.env` and set `ANTHROPIC_API_KEY` or `ORCAROUTER_API_KEY` (when both are set, the demo prefers OrcaRouter).
+The demo reads the key server-side and calls the chosen provider directly over HTTP through one shared `llm` hook used by table filtering, SQL generation, SQL result visualization, and Query Insights recommendations. Set `STUDIO_DEMO_AI_ENABLED=false` to hide all AI affordances without removing the key. `STUDIO_DEMO_AI_FILTERING_ENABLED` is still accepted as a legacy alias. `.env` and `.env.local` are gitignored.
 
 The demo:
 

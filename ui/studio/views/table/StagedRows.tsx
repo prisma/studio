@@ -5,6 +5,7 @@ import {
   type Dispatch,
   type SetStateAction,
   useCallback,
+  useRef,
 } from "react";
 import { flushSync } from "react-dom";
 import { omit } from "remeda";
@@ -37,6 +38,8 @@ import { isBackRelationColumnMeta } from "./back-relation-columns";
 
 type Props = {
   activeEditorCellKey: string | null;
+  /** The character typed to start editing, for the cell with that editor key. */
+  editorDraft?: { cellKey: string; text: string } | null;
   focusedCell: GridFocusedCell | null;
   onEditorNavigate: (args: {
     columnId: string;
@@ -56,6 +59,7 @@ const STAGED_ROW_DRAFT_ID_KEY = "__ps_draft_id";
 export function StagedRows(props: Props) {
   const {
     activeEditorCellKey,
+    editorDraft,
     focusedCell,
     onFocusedCellChange,
     onEditorNavigate,
@@ -87,8 +91,17 @@ export function StagedRows(props: Props) {
     ]);
   }
 
+  // See `closePersistedEditor` in ActiveTableView: a closed editor can ask
+  // to close again from inside a layout effect, where flushSync must not run.
+  const activeEditorCellKeyRef = useRef(activeEditorCellKey);
+  activeEditorCellKeyRef.current = activeEditorCellKey;
+
   const closeInsertEditor = useCallback(
     (params: { columnId: string; editorCellKey: string; rowIndex: number }) => {
+      if (activeEditorCellKeyRef.current !== params.editorCellKey) {
+        return;
+      }
+
       flushSync(() => {
         setActiveEditorCellKey((current) =>
           current === params.editorCellKey ? null : current,
@@ -275,6 +288,10 @@ export function StagedRows(props: Props) {
                   },
                   readonly,
                   showSaveAction: false,
+                  initialDraft:
+                    editorDraft?.cellKey === editorCellKey
+                      ? editorDraft.text
+                      : undefined,
                 })}
                 isEditorOpen={activeEditorCellKey === editorCellKey}
                 linkComponent={Link({

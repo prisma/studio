@@ -533,6 +533,11 @@ function isValidDateTimeLiteral(value: string): boolean {
     return false;
   }
 
+  // Postgres's special `infinity` / `-infinity` date and timestamp inputs.
+  if (/^-?infinity$/i.test(value)) {
+    return true;
+  }
+
   return !Number.isNaN(Date.parse(value));
 }
 
