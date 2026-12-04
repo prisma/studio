@@ -81,6 +81,33 @@ describe("DemoApp", () => {
     });
   });
 
+  it("leaves the tab title to the page when the demo turns it off", () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    act(() => {
+      root.render(
+        createElement(DemoApp, {
+          adapter: {} as Adapter,
+          aiEnabled: false,
+          bootId: "boot-1235",
+          databaseLabel: "localhost:51214/template1",
+          documentTitle: false,
+          hasDatabase: true,
+        }),
+      );
+    });
+
+    expect(studioMock.mock.calls.at(-1)?.[0]).toMatchObject({
+      documentTitle: false,
+    });
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
   it("shows the demo fullscreen button only while the page is not already fullscreen", async () => {
     const container = document.createElement("div");
     document.body.appendChild(container);

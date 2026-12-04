@@ -6,7 +6,6 @@ import postcss, { type AcceptedPlugin } from "postcss";
 import type { Sql } from "postgres";
 
 import { serializeError, type StudioBFFRequest } from "../../data/bff";
-import { formatDatabaseLabel } from "../../data/database-label";
 import {
   STUDIO_LLM_TASKS,
   type StudioLlmErrorCode,
@@ -16,7 +15,12 @@ import {
 import type { Query } from "../../data/query";
 import pkg from "../../package.json" with { type: "json" };
 import { AnthropicOutputLimitError, runAnthropicLlmRequest } from "./anthropic";
-import { buildDemoConfig, resolveDemoAiEnabled } from "./config";
+import {
+  buildDemoConfig,
+  resolveDemoAiEnabled,
+  resolveDemoDatabaseLabel,
+  resolveDemoDocumentTitle,
+} from "./config";
 import {
   OrcaRouterOutputLimitError,
   runOrcaRouterLlmRequest,
@@ -99,6 +103,9 @@ const isProduction = prebuiltAssets !== null;
 const APP_PORT =
   prebuiltAssets?.appPort ??
   Number.parseInt(process.env.STUDIO_DEMO_PORT ?? "4310", 10);
+const DOCUMENT_TITLE_ENABLED = resolveDemoDocumentTitle(
+  process.env.STUDIO_DEMO_DOCUMENT_TITLE,
+);
 const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY ?? "";
 const ORCAROUTER_API_KEY = process.env.ORCAROUTER_API_KEY ?? "";
 const AI_ENABLED = resolveDemoAiEnabled({
@@ -293,7 +300,10 @@ async function main(): Promise<void> {
   postgresClient = runtime.postgresClient;
   postgresExecutor = runtime.postgresExecutor;
   seededAt = runtime.seededAt;
-  databaseLabel = formatDatabaseLabel(runtime.databaseConnectionString);
+  databaseLabel = resolveDemoDatabaseLabel({
+    connectionString: runtime.databaseConnectionString,
+    envValue: process.env.STUDIO_DEMO_DATABASE_LABEL,
+  });
   streamsServerUrl = runtime.streamsServerUrl;
 
   if (prebuiltAssets) {
@@ -370,6 +380,7 @@ async function handleRequest(request: Request): Promise<Response> {
         bootId: BOOT_ID,
         databaseEnabled: postgresExecutor != null,
         databaseLabel,
+        documentTitle: DOCUMENT_TITLE_ENABLED,
         queryInsightsEnabled: postgresExecutor != null,
         seededAt,
         streamsUrl: streamsServerUrl ? STREAMS_PROXY_BASE_PATH : undefined,

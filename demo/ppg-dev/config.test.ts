@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import { buildDemoConfig, resolveDemoAiEnabled } from "./config";
+import {
+  buildDemoConfig,
+  resolveDemoAiEnabled,
+  resolveDemoDatabaseLabel,
+  resolveDemoDocumentTitle,
+} from "./config";
 
 describe("buildDemoConfig", () => {
   it("returns the demo config without any Agentation settings", () => {
@@ -83,6 +88,22 @@ describe("buildDemoConfig", () => {
     expect(config.database).toEqual({ enabled: false });
   });
 
+  it("tells Studio to leave the tab title alone when the demo turns it off", () => {
+    const config = buildDemoConfig({
+      aiEnabled: false,
+      bootId: "boot-791",
+      databaseEnabled: true,
+      databaseLabel: "localhost:51214/template1",
+      documentTitle: false,
+    });
+
+    expect(config.database).toEqual({
+      documentTitle: false,
+      enabled: true,
+      label: "localhost:51214/template1",
+    });
+  });
+
   it("allows query insights to be disabled independently from the database", () => {
     const config = buildDemoConfig({
       aiEnabled: false,
@@ -163,5 +184,46 @@ describe("resolveDemoAiEnabled", () => {
         envValue: "maybe",
       }),
     ).toBe(true);
+  });
+});
+
+describe("resolveDemoDatabaseLabel", () => {
+  const connectionString =
+    "postgres://postgres:postgres@localhost:51214/template1?sslmode=disable";
+
+  it("cleans the connection URL when no label is configured", () => {
+    expect(resolveDemoDatabaseLabel({ connectionString })).toBe(
+      "localhost:51214/template1",
+    );
+  });
+
+  it("uses a configured label, cleaned like a host-supplied one", () => {
+    const label = resolveDemoDatabaseLabel({
+      connectionString,
+      envValue:
+        "Staging (postgres://admin:s3cr3t@db.example.com:5432/app?api_key=sk_live_123)",
+    });
+
+    expect(label).toBe("Staging (db.example.com:5432/app)");
+    expect(label).not.toContain("s3cr3t");
+    expect(label).not.toContain("sk_live_123");
+  });
+
+  it("passes no label when the configured label is empty, so Studio shows the name the database reports", () => {
+    expect(resolveDemoDatabaseLabel({ connectionString, envValue: "" })).toBe(
+      null,
+    );
+  });
+});
+
+describe("resolveDemoDocumentTitle", () => {
+  it("names the database in the tab title by default", () => {
+    expect(resolveDemoDocumentTitle(undefined)).toBe(true);
+    expect(resolveDemoDocumentTitle("unrecognised")).toBe(true);
+  });
+
+  it("turns the tab title off with a false value, as an embedding host would", () => {
+    expect(resolveDemoDocumentTitle("0")).toBe(false);
+    expect(resolveDemoDocumentTitle("false")).toBe(false);
   });
 });
