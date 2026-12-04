@@ -75,7 +75,7 @@ A passing test is only evidence if it would have failed without the change. Befo
 - **Test every place the code runs.** When you change a shared component (for example `DataGrid`, used by the table view and the SQL view), check each view that uses it.
 - **Keep demo data clean.** If verification stages edits, discard them. Never press Save on data you did not intend to change.
 - **Review dependency changes.** Adding or upgrading a package can re-resolve unrelated versions in `pnpm-lock.yaml`. Read the lockfile diff and report any unrelated version changes instead of letting them slip into the change.
-- **Report the evidence honestly.** When you finish, list what is proven by a test that failed first, what was only checked by hand, and what is not covered (other views, browsers, operating systems, light and dark mode, screen readers).
+- **Report the evidence honestly.** When you finish, list what is proven by a test that failed first, what was only checked by hand, and what is not covered (other views, browsers, operating systems, light and dark mode, screen readers). Put the same list in the PR description, with the failing output from before the change and the passing output after it, so reviewers don't have to take it on trust.
 
 ## Git manners and releases
 
