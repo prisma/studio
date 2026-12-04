@@ -55,6 +55,8 @@ async function bootstrap(): Promise<void> {
     <DemoApp
       adapter={adapter}
       bootId={config.bootId}
+      databaseLabel={config.database.label}
+      documentTitle={config.database.documentTitle !== false}
       hasDatabase={config.database.enabled}
       seededAt={config.seededAt}
       aiEnabled={config.ai?.enabled === true}
