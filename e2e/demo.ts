@@ -43,8 +43,12 @@ export async function startDemo(
     stdio: ["ignore", "pipe", "pipe"],
   });
   const stop = () => {
-    if (child.pid) {
-      process.kill(-child.pid, "SIGTERM");
+    if (child.pid && child.exitCode === null && child.signalCode === null) {
+      try {
+        process.kill(-child.pid, "SIGTERM");
+      } catch {
+        // Already gone; the reason it exited is in the startup error.
+      }
     }
   };
 
