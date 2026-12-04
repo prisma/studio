@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { buildDemoConfig, resolveDemoAiEnabled } from "./config";
+import {
+  buildDemoConfig,
+  isDemoStrictModeRequested,
+  resolveDemoAiEnabled,
+} from "./config";
 
 describe("buildDemoConfig", () => {
   it("returns the demo config without any Agentation settings", () => {
@@ -138,5 +142,25 @@ describe("resolveDemoAiEnabled", () => {
         envValue: "maybe",
       }),
     ).toBe(true);
+  });
+});
+
+describe("isDemoStrictModeRequested", () => {
+  it("is off by default", () => {
+    expect(isDemoStrictModeRequested("")).toBe(false);
+    expect(isDemoStrictModeRequested("?table=users")).toBe(false);
+  });
+
+  it("turns on for truthy strict query values", () => {
+    expect(isDemoStrictModeRequested("?strict=1")).toBe(true);
+    expect(isDemoStrictModeRequested("?strict=true")).toBe(true);
+    expect(isDemoStrictModeRequested("?foo=bar&strict=ON")).toBe(true);
+  });
+
+  it("stays off for falsy or unknown strict query values", () => {
+    expect(isDemoStrictModeRequested("?strict=0")).toBe(false);
+    expect(isDemoStrictModeRequested("?strict=false")).toBe(false);
+    expect(isDemoStrictModeRequested("?strict=")).toBe(false);
+    expect(isDemoStrictModeRequested("?strict=maybe")).toBe(false);
   });
 });
