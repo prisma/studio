@@ -773,3 +773,127 @@ describe("SQL results grid", () => {
       );
   });
 });
+
+describe("copying empty and NULL cells (PRS-1265)", () => {
+  // Whatever the user copied before. Copying an empty cell must replace it,
+  // or the next paste silently uses this stale value.
+  const STALE = "9223372036854775807";
+  const readClipboard = () =>
+    page.evaluate(() => navigator.clipboard.readText());
+  const writeClipboard = (text: string) =>
+    page.evaluate((value) => navigator.clipboard.writeText(value), text);
+
+  async function openIncidents(): Promise<number> {
+    await page.goto(`${baseUrl}/#table=incidents&schema=public&view=table`);
+    // inc_1024 is still open, so its resolved_at is NULL.
+    const idCell = page
+      .locator('td[data-grid-column-id="id"]')
+      .filter({ hasText: "inc_1024" });
+    await idCell.waitFor();
+
+    return Number(await idCell.getAttribute("data-grid-row-index"));
+  }
+
+  async function runSql(sql: string) {
+    await page.goto(`${baseUrl}/#view=sql`);
+    const editor = page.locator(".cm-content");
+    await editor.waitFor();
+    await editor.click();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.type(sql);
+    await page.getByRole("button", { name: "Run SQL" }).click();
+    await page.getByText(/row\(s\) returned/).waitFor();
+  }
+
+  it("Cmd/Ctrl+C on a NULL cell replaces what was on the clipboard", async () => {
+    await newPage();
+    const row = await openIncidents();
+    await writeClipboard(STALE);
+
+    await focusCell(row, "resolved_at");
+    await page.keyboard.press("ControlOrMeta+c");
+
+    await expect.poll(readClipboard).toBe("");
+  });
+
+  it("Cmd/Ctrl+C on a range with empty and NULL cells copies them as empty fields", async () => {
+    await newPage();
+    await runSql(
+      "select 'a' as filled, '' as empty_text, null as null_value, 'z' as last_value",
+    );
+    await writeClipboard(STALE);
+
+    // Empty and NULL cells stay as empty fields, so the columns still line up
+    // when pasted into a spreadsheet.
+    await cell(0, "filled").hover();
+    await page.mouse.down();
+    await cell(0, "last_value").hover();
+    await page.mouse.up();
+    await page.keyboard.press("ControlOrMeta+c");
+    await expect.poll(readClipboard).toBe("a\t\t\tz");
+  });
+
+  for (const { label, sql } of [
+    { label: "NULL", sql: "select null as only_value" },
+    { label: "an empty string", sql: "select '' as only_value" },
+  ]) {
+    it(`Cmd/Ctrl+C on a selected row whose only cell is ${label} copies an empty value`, async () => {
+      await newPage();
+      await runSql(sql);
+      await writeClipboard(STALE);
+
+      await tick(0).click();
+      await expect(rowSelectionStatus().textContent()).resolves.toBe(
+        "1 row selected",
+      );
+      await page.keyboard.press("ControlOrMeta+c");
+      await expect.poll(readClipboard).toBe("");
+    });
+  }
+
+  it("Copy as csv without the header replaces the clipboard for a row whose only cell is NULL", async () => {
+    await newPage();
+    await runSql("select null as only_value");
+    await writeClipboard(STALE);
+
+    await tick(0).click();
+    await page.getByRole("button", { name: "Copy selection as" }).click();
+    await page
+      .getByRole("menuitemcheckbox", { name: "include column header" })
+      .click();
+    await page.getByRole("menuitem", { name: "copy csv" }).click();
+    await expect.poll(readClipboard).toBe("");
+  });
+
+  it("Cmd/Ctrl+C with no cell to copy leaves the clipboard alone", async () => {
+    await newPage();
+    // No rows, so there is no focused or selected cell.
+    await runSql("select 'a' as filled where false");
+    await writeClipboard(STALE);
+
+    expect(await page.locator("td[data-grid-column-id]").count()).toBe(0);
+    await page.locator("body").click({ position: { x: 5, y: 5 } });
+    await page.keyboard.press("ControlOrMeta+c");
+    await page.waitForTimeout(300);
+
+    expect(await readClipboard()).toBe(STALE);
+  });
+
+  it("Cmd/Ctrl+C inside an open cell editor copies the editor's text, not the cell", async () => {
+    await newPage();
+    const row = await openIncidents();
+    await writeClipboard(STALE);
+
+    await cell(row, "title").dblclick();
+    await editorInput().waitFor();
+    await editorInput().fill("draft");
+    await editorInput().selectText();
+    await page.keyboard.press("ControlOrMeta+c");
+    await expect.poll(readClipboard).toBe("draft");
+
+    // Nothing is staged: Escape cancels the edit.
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(300);
+    expect(await stagedCellCount()).toBe(0);
+  });
+});

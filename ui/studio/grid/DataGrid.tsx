@@ -1422,9 +1422,12 @@ export function DataGrid(props: DataGridProps) {
     [rows, selectableColumnIds],
   );
 
-  const getSelectedClipboardText = useCallback(() => {
+  // The clipboard text getters return `null` when there is nothing to copy and
+  // a string otherwise. An empty or NULL cell is an empty string: copying it
+  // must still replace the clipboard, or the next paste uses a stale value.
+  const getSelectedClipboardText = useCallback((): string | null => {
     if (!selectionRange || rows.length === 0) {
-      return "";
+      return null;
     }
 
     return buildClipboardText({
@@ -1435,13 +1438,13 @@ export function DataGrid(props: DataGridProps) {
   }, [rows, selectableColumnIds, selectionRange]);
 
   const getRowClipboardText = useCallback(
-    (rowIndex: number): string => {
+    (rowIndex: number): string | null => {
       if (
         rows.length === 0 ||
         selectableColumnIds.length === 0 ||
         lastSelectableColumnIndex < 0
       ) {
-        return "";
+        return null;
       }
 
       return buildClipboardText({
@@ -1458,21 +1461,28 @@ export function DataGrid(props: DataGridProps) {
     [lastSelectableColumnIndex, rows, selectableColumnIds],
   );
 
-  const getSelectedRowClipboardText = useCallback(() => {
+  const getSelectedRowClipboardText = useCallback((): string | null => {
     if (
       !hasRowSelection ||
       rows.length === 0 ||
       selectableColumnIds.length === 0 ||
       lastSelectableColumnIndex < 0
     ) {
-      return "";
+      return null;
     }
 
-    return table
+    const selectedRows = table
       .getRowModel()
-      .rows.filter((row) => row.getIsSelected())
-      .map((row) => getRowClipboardText(row.index))
-      .filter((text) => text.length > 0)
+      .rows.filter((row) => row.getIsSelected());
+
+    if (selectedRows.length === 0) {
+      return null;
+    }
+
+    // A row whose cells are all empty is still a line, so every value lands
+    // on its own row when pasted.
+    return selectedRows
+      .map((row) => getRowClipboardText(row.index) ?? "")
       .join("\n");
   }, [
     getRowClipboardText,
@@ -1508,9 +1518,9 @@ export function DataGrid(props: DataGridProps) {
     };
   }, [columnIndexById, focusRowIndexOffset, focusedCell, rows.length]);
 
-  const getFocusedCellClipboardText = useCallback(() => {
+  const getFocusedCellClipboardText = useCallback((): string | null => {
     if (!focusedCellCopyTarget) {
-      return "";
+      return null;
     }
 
     return getSingleCellClipboardText(
@@ -1648,7 +1658,7 @@ export function DataGrid(props: DataGridProps) {
           ? getSelectedClipboardText()
           : getFocusedCellClipboardText();
 
-      if (!text) {
+      if (text == null) {
         return;
       }
 
@@ -2954,9 +2964,9 @@ export function DataGrid(props: DataGridProps) {
 
   const getContextMenuCopy = useCallback((): {
     cellCount: number;
-    text: string;
+    text: string | null;
   } => {
-    const nothing = { cellCount: 0, text: "" };
+    const nothing = { cellCount: 0, text: null };
 
     if (!contextMenuTarget) {
       return nothing;
@@ -2997,7 +3007,7 @@ export function DataGrid(props: DataGridProps) {
 
     if (isSelected) {
       const selectedText = getSelectedClipboardText();
-      if (selectedText) {
+      if (selectedText != null) {
         return {
           cellCount: getRangeCellCount({
             columnCount: selectableColumnIds.length,
@@ -3061,7 +3071,7 @@ export function DataGrid(props: DataGridProps) {
     setGridInteractionSuppressionWindow();
     const { cellCount, text: copyText } = getContextMenuCopy();
 
-    if (!copyText && copyText !== "") {
+    if (copyText == null) {
       return;
     }
 
