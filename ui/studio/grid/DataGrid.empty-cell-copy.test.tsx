@@ -169,7 +169,6 @@ describe("DataGrid keyboard copy of empty and NULL cells", () => {
 
     expect(copyEvent.defaultPrevented).toBe(true);
     expect(setData).toHaveBeenCalledWith("text/plain", "");
-
   });
 
   it("replaces the clipboard with an empty value when the focused cell is an empty string", () => {
@@ -182,7 +181,6 @@ describe("DataGrid keyboard copy of empty and NULL cells", () => {
 
     expect(copyEvent.defaultPrevented).toBe(true);
     expect(setData).toHaveBeenCalledWith("text/plain", "");
-
   });
 
   it("copies empty and NULL cells of a range as empty fields so columns stay aligned", () => {
@@ -200,7 +198,6 @@ describe("DataGrid keyboard copy of empty and NULL cells", () => {
       "text/plain",
       "inc_1\t\tusr_ava\ninc_2\t\t\ninc_3\tpaged\tusr_maya",
     );
-
   });
 
   it("keeps a line for every selected row whose only column is empty", () => {
@@ -221,7 +218,6 @@ describe("DataGrid keyboard copy of empty and NULL cells", () => {
     // NULL, empty string, "paged": three lines, so a paste lands each value
     // on its own row instead of shifting "paged" up to the first row.
     expect(setData).toHaveBeenCalledWith("text/plain", "\n\npaged");
-
   });
 
   it("leaves the clipboard alone when no cell or row is selected", () => {
@@ -232,7 +228,6 @@ describe("DataGrid keyboard copy of empty and NULL cells", () => {
 
     expect(copyEvent.defaultPrevented).toBe(false);
     expect(setData).not.toHaveBeenCalled();
-
   });
 });
 
@@ -245,7 +240,6 @@ describe("DataGrid context menu copy of empty and NULL cells", () => {
     clickContextMenuCopy(1, "owner");
 
     expect(writeText).toHaveBeenCalledWith("");
-
   });
 
   it("writes an empty value for an empty-string cell", () => {
@@ -256,6 +250,5 @@ describe("DataGrid context menu copy of empty and NULL cells", () => {
     clickContextMenuCopy(1, "note");
 
     expect(writeText).toHaveBeenCalledWith("");
-
   });
 });
