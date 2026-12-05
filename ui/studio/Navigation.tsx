@@ -1160,16 +1160,19 @@ const GRID_KEYS = new Set([
   "F2",
 ]);
 
+/** The sidebar's group heading type, as in the "Studio" and "Tables" blocks. */
+const sidebarHeadingClasses =
+  "font-mono text-2xs font-normal uppercase tracking-loose text-muted-foreground";
+
 /**
- * The database this Studio is connected to, as plain text above the schema
- * picker, in the picker's own "Label: value" form. Studio cannot switch
- * databases, so this is not a control.
+ * The database this Studio is connected to: a `Database` heading in the
+ * sidebar's heading type, with the name as plain text underneath, above the
+ * schema picker. Studio cannot switch databases, so this is not a control.
  *
  * A `host:port/database` label shows as `database · host:port`, so the part
- * that differs survives truncation. It is focusable only so keyboard users
- * can open the tooltip with the full label, the engine and the database's
- * own name.
- * Screen readers read the full text without focusing it.
+ * that differs survives truncation. The name is focusable only so keyboard
+ * users can open the tooltip with the full cleaned label, the engine and the
+ * database's own name; screen readers read the text without focusing it.
  */
 function DatabaseLabel(props: { database: DatabaseIdentity }) {
   const { databaseName, engine, label } = props.database;
@@ -1181,44 +1184,57 @@ function DatabaseLabel(props: { database: DatabaseIdentity }) {
     .join(" ");
 
   return (
-    <TooltipProvider delayDuration={300}>
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <div
-            data-testid="studio-database"
-            // Focusable for the tooltip only: it has no action, so it is not a
-            // button (see Architecture/non-standard-ui.md).
-            // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
-            tabIndex={0}
-            className="flex h-7 min-w-0 items-center gap-1 rounded-md px-[13px] text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-            onKeyDown={(event) => {
-              // Nothing to activate here, so Enter and arrows must not reach
-              // the table view's page-wide keys (which skip handled events).
-              if (
-                GRID_KEYS.has(event.key) &&
-                !event.altKey &&
-                !event.ctrlKey &&
-                !event.metaKey
-              ) {
-                event.preventDefault();
-              }
-            }}
-          >
-            <span className="shrink-0 text-muted-foreground">Database:</span>
-            <span
-              data-testid="studio-database-label"
-              className="min-w-0 truncate"
+    <div className="flex min-w-0 flex-col gap-1 pb-2">
+      <span
+        data-testid="studio-database-heading"
+        className={sidebarHeadingClasses}
+      >
+        Database
+      </span>
+      <TooltipProvider delayDuration={300}>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            {/*
+              Plain text, not a button: it has no action (see
+              Architecture/non-standard-ui.md). It is focusable only so
+              keyboard users can open the tooltip, and it keeps the keys the
+              table view handles page-wide (Enter, F2, arrows) from opening
+              or moving the grid's focused cell. Neither rule's suggested fix
+              (a native control or an interactive role) fits text with no
+              action.
+            */}
+            {/* eslint-disable-next-line jsx-a11y/no-static-element-interactions */}
+            <div
+              data-testid="studio-database"
+              // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
+              tabIndex={0}
+              className="-mx-1 min-w-0 rounded-sm px-1 text-xs leading-6 text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+              onKeyDown={(event) => {
+                if (
+                  GRID_KEYS.has(event.key) &&
+                  !event.altKey &&
+                  !event.ctrlKey &&
+                  !event.metaKey
+                ) {
+                  event.preventDefault();
+                }
+              }}
             >
-              {formatDatabaseLabelForDisplay(label)}
-            </span>
-          </div>
-        </TooltipTrigger>
-        <TooltipContent side="right" align="start" className="max-w-80">
-          <p className="break-all font-medium">{label}</p>
-          {detail ? <p className="text-muted-foreground">{detail}</p> : null}
-        </TooltipContent>
-      </Tooltip>
-    </TooltipProvider>
+              <span
+                data-testid="studio-database-label"
+                className="block truncate"
+              >
+                {formatDatabaseLabelForDisplay(label)}
+              </span>
+            </div>
+          </TooltipTrigger>
+          <TooltipContent side="right" align="start" className="max-w-80">
+            <p className="break-all font-medium">{label}</p>
+            {detail ? <p className="text-muted-foreground">{detail}</p> : null}
+          </TooltipContent>
+        </Tooltip>
+      </TooltipProvider>
+    </div>
   );
 }
 

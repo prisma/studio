@@ -55,16 +55,14 @@ export type StudioOperationSuccessEventBase = {
 };
 
 export type StudioOperationEventBase =
-  | StudioOperationSuccessEventBase
-  | StudioOperationErrorEventBase;
+  StudioOperationSuccessEventBase | StudioOperationErrorEventBase;
 export type StudioOperationEvent = StudioOperationEventBase & {
   eventId: string;
   timestamp: string;
 };
 
 export type StudioEventBase =
-  | StudioLaunchedEventBase
-  | StudioOperationEventBase;
+  StudioLaunchedEventBase | StudioOperationEventBase;
 export type StudioEvent = StudioEventBase & {
   eventId: string;
   timestamp: string;

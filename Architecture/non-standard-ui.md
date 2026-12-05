@@ -313,7 +313,8 @@ These are the current high-signal places where Studio is bypassing a plausible s
   - `Tooltip` with a `Button` as its trigger
 - Why it stays non-standard:
   - The label names the connected database but has no action, since Studio cannot switch databases. A `Button` trigger made screen readers announce a control that does nothing.
-  - The trigger is a plain-text row (`tabIndex={0}`, no role) so keyboard users can still open the tooltip with the full label when it truncates, while screen readers read the full text without focusing it. It marks Enter, F2 and arrow keys as handled so the table view's page-wide grid keys skip them while it has focus.
+  - The trigger is the plain-text name under the `Database` heading (`tabIndex={0}`, no role) so keyboard users can still open the tooltip with the full cleaned label when it truncates, while screen readers read the full text without focusing it. It marks Enter, F2 and arrow keys as handled so the table view's page-wide grid keys skip them while it has focus.
+  - Its `tabIndex` and `onKeyDown` carry justified disables for `jsx-a11y/no-noninteractive-tabindex` and `jsx-a11y/no-static-element-interactions`: both rules' fixes (a native control or an interactive role) would announce an action that doesn't exist.
 - Required internals:
   - `Tooltip`, `TooltipTrigger`, `TooltipContent`, `TooltipProvider`
 

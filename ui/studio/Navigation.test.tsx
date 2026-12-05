@@ -677,8 +677,25 @@ describe("Navigation", () => {
       });
       const row = databaseRow(container);
       const picker = container.querySelector('[role="combobox"]');
+      const heading = container.querySelector(
+        '[data-testid="studio-database-heading"]',
+      );
+      const studioHeading = Array.from(container.querySelectorAll("h2")).find(
+        (element) => element.textContent === "Studio",
+      );
 
-      expect(row?.textContent).toBe("Database:app_dev");
+      // A heading in the same type as the sidebar's "Studio" heading, with the
+      // name on its own line underneath.
+      expect(heading?.textContent).toBe("Database");
+      expect(heading?.className).toBe(studioHeading?.className);
+      expect(row?.textContent).toBe("app_dev");
+      expect(heading && row ? heading.contains(row) : true).toBe(false);
+      expect(
+        heading && row
+          ? heading.compareDocumentPosition(row) &
+              Node.DOCUMENT_POSITION_FOLLOWING
+          : 0,
+      ).toBeTruthy();
       expect(databaseLabel(container)).toBe("app_dev");
       expect(picker?.textContent).toContain("Schema:");
       // The database comes first, then the schema picker.
