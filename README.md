@@ -678,6 +678,25 @@ Deploy a branch preview with an existing `prisma auth login` session:
 pnpm exec prisma deploy module.ts --stage <branch-name>
 ```
 
+## What CI Runs
+
+`.github/workflows/ci.yml` runs on every pull request (forks included) and every
+push to `main`. Each check is a separate job, so a red X names what failed:
+
+| Check          | Command                                    | Fails on                                  |
+| -------------- | ------------------------------------------ | ----------------------------------------- |
+| `typecheck`    | `pnpm typecheck`                           | any TypeScript error                      |
+| `lint`         | `pnpm lint --max-warnings 176`             | any ESLint error, or more warnings than the cap |
+| `test`         | `pnpm test --run`                          | any failing Vitest test (MySQL tests skip) |
+| `test (mysql)` | `pnpm test:data:mysql --run`               | any failing MySQL data test, run against a MySQL 8.0 service container |
+
+The lint warning cap is today's warning count, so warnings can't grow. When you
+fix warnings, lower `LINT_MAX_WARNINGS` in the workflow in the same PR.
+
+A new push to a PR cancels that PR's older run. The workflow needs no secrets and
+only reads the repository. The browser e2e suite (`pnpm test:e2e`) does not run in
+CI yet; run it locally for browser behaviour changes.
+
 ## Compute Preview Deploys
 
 `module.ts` declares the `studio` Composer app. Its one `demo` service

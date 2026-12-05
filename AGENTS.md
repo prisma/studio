@@ -75,6 +75,7 @@ A passing test is only evidence if it would have failed without the change. Befo
 - **Test every place the code runs.** When you change a shared component (for example `DataGrid`, used by the table view and the SQL view), check each view that uses it.
 - **Keep demo data clean.** If verification stages edits, discard them. Never press Save on data you did not intend to change.
 - **Review dependency changes.** Adding or upgrading a package can re-resolve unrelated versions in `pnpm-lock.yaml`. Read the lockfile diff and report any unrelated version changes instead of letting them slip into the change.
+- **A PR isn't done until CI is green.** The `ci` workflow (`typecheck`, `lint`, `test`, `test (mysql)`) runs on every PR. Local runs don't replace it: link the green run, and if a check is red, fix it rather than explaining it away. Don't add lint warnings; the `lint` check caps them, and if you fix some, lower `LINT_MAX_WARNINGS` in `.github/workflows/ci.yml`.
 - **Report the evidence honestly.** When you finish, list what is proven by a test that failed first, what was only checked by hand, and what is not covered (other views, browsers, operating systems, light and dark mode, screen readers).
 
 ## Git manners and releases
