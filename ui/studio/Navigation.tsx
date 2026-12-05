@@ -32,6 +32,7 @@ import {
 } from "../components/ui/tooltip";
 import {
   type DatabaseIdentity,
+  formatDatabaseLabelForDisplay,
   useDatabaseIdentity,
 } from "../hooks/use-database-identity";
 import { useIntrospection } from "../hooks/use-introspection";
@@ -1164,8 +1165,10 @@ const GRID_KEYS = new Set([
  * picker, in the picker's own "Label: value" form. Studio cannot switch
  * databases, so this is not a control.
  *
- * It is focusable only so keyboard users can open the tooltip with the full
- * label, the engine and the database's own name (a long label truncates).
+ * A `host:port/database` label shows as `database · host:port`, so the part
+ * that differs survives truncation. It is focusable only so keyboard users
+ * can open the tooltip with the full label, the engine and the database's
+ * own name.
  * Screen readers read the full text without focusing it.
  */
 function DatabaseLabel(props: { database: DatabaseIdentity }) {
@@ -1206,7 +1209,7 @@ function DatabaseLabel(props: { database: DatabaseIdentity }) {
               data-testid="studio-database-label"
               className="min-w-0 truncate"
             >
-              {label}
+              {formatDatabaseLabelForDisplay(label)}
             </span>
           </div>
         </TooltipTrigger>

@@ -76,10 +76,11 @@ describe("with the demo's own database", () => {
     const page = await openStudio(url);
     const label = await page.getByTestId("studio-database-label").innerText();
 
-    const [, host] = /^(localhost:\d+)\/template1$/.exec(label) ?? [];
+    const [, host] = /^template1 · (localhost:\d+)$/.exec(label) ?? [];
 
+    // The database name leads, so the sidebar and narrow tabs keep the part
+    // that differs when they cut text from the end.
     expect(host).toBeTruthy();
-    // The database name leads, so narrow tabs show the part that differs.
     await expect
       .poll(() => page.title())
       .toBe(`template1 · ${host} · Prisma Studio`);
@@ -203,7 +204,7 @@ describe.skipIf(Boolean(process.env.STUDIO_E2E_URL))(
       const page = await openStudio(demo.url);
 
       expect(await page.getByTestId("studio-database-label").innerText()).toBe(
-        "db.internal:5432/app",
+        "app · db.internal:5432",
       );
       await expect
         .poll(() => page.title())

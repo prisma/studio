@@ -57,22 +57,24 @@ const HOST_AND_DATABASE_PATTERN =
   /^((?:localhost|\[[0-9a-f:.]+\]|[^\s/]*[.:][^\s/]*))\/([^\s/]+)$/i;
 
 /**
- * The browser tab title for a database label.
- *
- * Tabs are narrow and cut the title from the end, so the part that differs
- * between tabs comes first: a `host:port/database` label becomes
- * `database · host:port · Prisma Studio`. The port stays, because local
+ * A database label with the part that differs first, for places that cut
+ * text from the end (the sidebar, browser tabs): a `host:port/database`
+ * label becomes `database · host:port`. The port stays, because local
  * databases often share a name (every Prisma Postgres dev database is
  * `template1`) and differ only by port. Any other label is the host's own
  * wording or a bare name, and is kept as it is.
  */
-export function formatDocumentTitle(label: string): string {
+export function formatDatabaseLabelForDisplay(label: string): string {
   const hostAndDatabase = HOST_AND_DATABASE_PATTERN.exec(label);
-  const parts = hostAndDatabase
-    ? [hostAndDatabase[2], hostAndDatabase[1]]
-    : [label];
 
-  return [...parts, "Prisma Studio"].join(" · ");
+  return hostAndDatabase
+    ? `${hostAndDatabase[2]} · ${hostAndDatabase[1]}`
+    : label;
+}
+
+/** The browser tab title for a database label, e.g. `template1 · localhost:51214 · Prisma Studio`. */
+export function formatDocumentTitle(label: string): string {
+  return `${formatDatabaseLabelForDisplay(label)} · Prisma Studio`;
 }
 
 /**

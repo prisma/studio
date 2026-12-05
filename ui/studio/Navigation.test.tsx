@@ -703,6 +703,18 @@ describe("Navigation", () => {
       cleanup();
     });
 
+    it("puts the database name first for a host:port/database label", () => {
+      const { container, cleanup } = renderNavigation({
+        databaseLabel: "localhost:51214/template1",
+        databaseName: "template1",
+      });
+
+      // The sidebar truncates from the end, so the part that differs leads.
+      expect(databaseLabel(container)).toBe("template1 · localhost:51214");
+
+      cleanup();
+    });
+
     it("is plain text that keyboard users can still reach, not a button", () => {
       const { container, cleanup } = renderNavigation({
         databaseName: "app_dev",
