@@ -149,6 +149,10 @@
         "types": "./dist/ui/schema-diff/app.d.cts",
         "default": "./dist/ui/schema-diff/app.cjs"
       }
+    },
+    "./ci-proof": {
+      "types": "./dist/ci-proof-missing.d.ts",
+      "import": "./dist/ci-proof-missing.js"
     }
   },
   "scripts": {
