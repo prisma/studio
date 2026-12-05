@@ -68,6 +68,14 @@ This architecture governs:
 - If the pointer is released without a direct compatible drop target, drag resolution SHOULD use the last compatible hover target (or directional in-zone fallback) to avoid flaky no-op drops.
 - The sticky top-left row-selection spacer header MUST remain above the pinned row-selector body cells while scrolling, so the corner header never gets occluded by the left selector column.
 
+## Datatype Label Contract
+
+- The datatype label next to the column name MUST come from `describeColumnType` in [`ui/lib/datatype-display.ts`](../ui/lib/datatype-display.ts); header cells MUST NOT pick between `datatype.affinity` and `datatype.name` themselves.
+- The label MUST be the declared type (`datatype.name`, via `formatDatatypeName`), rendered lowercase with CSS like every other dialect.
+- When a column has an affinity that differs from its declared type (SQLite: `datetime` -> `NUMERIC`), the label MUST be a standard ShadCN `Tooltip` trigger whose content shows the declared type exactly as introspected and `SQLite affinity: <AFFINITY>`. When they match (ignoring case), the label MUST NOT be a tooltip trigger.
+- A column with no declared type (SQLite allows untyped columns) MUST fall back to its affinity as the label, with a tooltip saying it has no declared type.
+- Dialects that do not set `affinity` (PostgreSQL, MySQL) MUST render exactly as before. SQL view result columns set `affinity` to their inferred type name, so they get no tooltip.
+
 ## Testing Requirements
 
 Changes to header controls MUST include test coverage for:
@@ -80,3 +88,4 @@ Changes to header controls MUST include test coverage for:
 - centered full-height resize handle geometry
 - shrink-safe header content that clips instead of forcing width
 - sticky corner-header layering above pinned selector cells
+- declared-type labels, affinity tooltips only when the affinity differs, and the untyped-column fallback (unit tests plus `e2e/sqlite-declared-types.e2e.ts` against `pnpm demo:sqlite`)

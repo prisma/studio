@@ -25,8 +25,7 @@ describe("DataGridHeaderCell", () => {
           column={
             {
               datatype: {
-                affinity: "character varying",
-                name: "varchar",
+                name: "character varying",
               },
               isRequired: true,
               name: "very_long_header_name",
@@ -130,5 +129,118 @@ describe("DataGridHeaderCell", () => {
       root.unmount();
     });
     container.remove();
+  });
+
+  describe("SQLite declared types (#1386)", () => {
+    function renderHeader(datatype: Partial<Column["datatype"]>) {
+      const container = document.createElement("div");
+      document.body.appendChild(container);
+      const root = createRoot(container);
+
+      act(() => {
+        root.render(
+          <DataGridHeaderCell
+            column={
+              {
+                datatype: { schema: "main", ...datatype },
+                name: "col",
+              } as Column
+            }
+          />,
+        );
+      });
+
+      const typeLabel = container.querySelector<HTMLElement>(
+        "[data-column-type-label]",
+      );
+
+      return {
+        cleanup() {
+          act(() => {
+            root.unmount();
+          });
+          container.remove();
+        },
+        /** Header text: the column name followed by the type label. */
+        text: container.textContent,
+        /** Opens the label's tooltip (if any) and returns its text. */
+        openTooltip(): string | null {
+          act(() => {
+            typeLabel?.dispatchEvent(
+              new FocusEvent("focusin", { bubbles: true }),
+            );
+          });
+
+          return (
+            document.querySelector('[role="tooltip"]')?.textContent ?? null
+          );
+        },
+        typeLabel,
+      };
+    }
+
+    it("labels the column with its declared type instead of its affinity", () => {
+      const header = renderHeader({ affinity: "NUMERIC", name: "datetime" });
+
+      expect(header.text).toBe("coldatetime");
+
+      header.cleanup();
+    });
+
+    it("shows long declared types in full", () => {
+      const header = renderHeader({ affinity: "TEXT", name: "varchar(255)" });
+
+      expect(header.text).toBe("colvarchar(255)");
+
+      header.cleanup();
+    });
+
+    it("shows the declared type as written and the affinity in a tooltip when they differ", () => {
+      const header = renderHeader({ affinity: "NUMERIC", name: "DateTime" });
+
+      expect(header.text).toBe("colDateTime");
+      expect(header.typeLabel?.className).toContain("lowercase");
+
+      const tooltip = header.openTooltip();
+
+      expect(tooltip).toContain("DateTime");
+      expect(tooltip).toContain("SQLite affinity: NUMERIC");
+
+      header.cleanup();
+    });
+
+    it("adds no tooltip when the declared type is the affinity", () => {
+      const header = renderHeader({ affinity: "INTEGER", name: "integer" });
+
+      expect(header.text).toBe("colinteger");
+      expect(header.openTooltip()).toBeNull();
+
+      header.cleanup();
+    });
+
+    it("falls back to the affinity for an untyped column and explains it", () => {
+      const header = renderHeader({ affinity: "BLOB", name: "" });
+
+      expect(header.text).toBe("colBLOB");
+
+      const tooltip = header.openTooltip();
+
+      expect(tooltip).toContain("No declared type");
+      expect(tooltip).toContain("SQLite affinity: BLOB");
+
+      header.cleanup();
+    });
+
+    it("keeps dialects without an affinity unchanged", () => {
+      const header = renderHeader({
+        name: "timestamptz",
+        schema: "pg_catalog",
+      });
+
+      expect(header.text).toBe("coltimestamptz");
+      expect(header.openTooltip()).toBeNull();
+
+      header.cleanup();
+    });
   });
 });

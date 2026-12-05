@@ -247,6 +247,11 @@ Wherever Studio displays a column's datatype (table header cells, the filter col
 Short catalog names already in common use (such as `timestamptz` and `varchar`) stay as-is, and user-defined types and other dialects are untouched.
 The mapping is display-only, so filtering, editing, and SQL generation keep using the real catalog names.
 
+## SQLite Declared Column Types
+
+In SQLite, the type written in `CREATE TABLE` (`datetime`, `varchar(255)`, `boolean`) is different from the storage affinity SQLite derives from it (`NUMERIC`, `TEXT`). Table header cells show the declared type, so a `datetime` column reads as `datetime` rather than `numeric`.
+When the affinity differs, hovering the type shows the declared type exactly as SQLite reports it plus `SQLite affinity: NUMERIC`, which also reveals long types clipped in narrow columns. Columns declared without a type fall back to their affinity (`blob`) with a "No declared type" tooltip. PostgreSQL and MySQL headers are unchanged.
+
 ## Inline Table Filters
 
 Table filtering starts from a simple column picker in the toolbar and renders filter pills inline in a fixed row above the grid headers.
