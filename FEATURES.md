@@ -81,6 +81,7 @@ Users can share links into a precise Studio state, and stale params are resolved
 ## Sidebar Schema and Table Navigation
 
 The sidebar provides schema switching and active-table navigation so users can move through large databases quickly.
+Schemas switch from a compact switcher under a `Schema` heading, modelled on Console's branch switcher: it opens a searchable list ("Find schema…") with the current schema checked, so databases with many schemas stay quick to navigate, and it works from the keyboard (Enter to open and pick, Esc to close).
 Table-name metadata is normalized into local TanStack DB state and queried live for responsive list rendering.
 Only the table and stream lists scroll: the schema switcher and Studio views stay in place above them. Names too long for the sidebar end in an ellipsis and show in full on hover.
 
