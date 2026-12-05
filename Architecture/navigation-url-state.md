@@ -116,6 +116,9 @@ Use two patterns only:
 - Imperative updates: `setViewParam`, `setSchemaParam`, `setTableParam`, `setStreamParam`, etc.
 
 On schema switch, code MUST also resolve and set a valid table for that schema (current behavior in `Navigation.SchemaSelector`).
+Picking the schema that is already active MUST keep the current table.
+
+The sidebar's schema switcher (`Navigation.SchemaSelector`) follows Console's branch switcher: a compact trigger under a `Schema` heading that opens the standard ShadCN combobox (`Popover` + `Command`) with a "Find schema…" search and a check on the current schema, so databases with many schemas stay quick to navigate. Picking with the pointer returns focus to the trigger without a keyboard focus ring; dismissing the list by clicking elsewhere leaves focus where the user clicked. The heading and the 28px trigger row follow the sidebar's rhythm (8px heading to row, 24px to the next section), with the trigger's box reaching 8px further left than the heading, like the nav items.
 Database view links in the Studio sidebar (`schema`, `queries`, `console`, and
 `sql`) MUST preserve the active `schema` URL param so switching views does not
 silently fall back to the adapter default schema.

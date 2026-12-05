@@ -420,10 +420,11 @@ describe("Navigation", () => {
       root.render(<Navigation />);
     });
 
-    // The schema picker sits above the scrolling lists; only section headings stick.
+    // The schema switcher sits above the scrolling lists; only section headings
+    // stick.
     const schemaPicker = container
       .querySelector('[role="combobox"]')
-      ?.closest("div.px-4");
+      ?.closest('[data-testid="studio-schema"]');
     expect(schemaPicker).not.toBeNull();
     expect(schemaPicker?.className).not.toContain("sticky");
 
@@ -580,6 +581,213 @@ describe("Navigation", () => {
       root.unmount();
     });
     container.remove();
+  });
+
+  describe("schema switcher", () => {
+    function renderNavigation(args: { schemas?: Record<string, string[]> }) {
+      const setSchemaParam = vi.fn(() =>
+        Promise.resolve(new URLSearchParams()),
+      );
+      const setTableParam = vi.fn(() => Promise.resolve(new URLSearchParams()));
+      const schemas = Object.fromEntries(
+        Object.entries(args.schemas ?? { public: [] }).map(
+          ([schema, tables]) => [
+            schema,
+            {
+              name: schema,
+              tables: Object.fromEntries(
+                tables.map((table) => [
+                  table,
+                  { columns: {}, name: table, schema },
+                ]),
+              ),
+            },
+          ],
+        ),
+      );
+
+      useNavigationMock.mockReturnValue({
+        createUrl: () => "#",
+        metadata: {
+          activeTable: { name: "organizations", schema: "public" },
+          isFetching: false,
+        },
+        schemaParam: "public",
+        setSchemaParam,
+        setTableParam,
+        streamParam: null,
+        viewParam: "table",
+      });
+      useStudioMock.mockImplementation(() => ({
+        hasDatabase: true,
+        hasQueryInsights: false,
+        isDarkMode,
+        navigationWidth: 192,
+        setNavigationWidth: setNavigationWidthMock,
+      }));
+      useIntrospectionMock.mockReturnValue({
+        data: { schemas },
+        errorState: null,
+        hasResolvedIntrospection: true,
+        isFetching: false,
+        isRefetching: false,
+        refetch: refetchIntrospectionMock,
+      });
+
+      const container = document.createElement("div");
+      document.body.appendChild(container);
+      const root = createRoot(container);
+
+      act(() => {
+        root.render(<Navigation />);
+      });
+
+      return {
+        container,
+        setSchemaParam,
+        setTableParam,
+        cleanup: () => {
+          act(() => {
+            root.unmount();
+          });
+          container.remove();
+        },
+      };
+    }
+
+    function getSchemaSwitcher(container: HTMLElement) {
+      const trigger = container.querySelector<HTMLButtonElement>(
+        '[data-testid="studio-schema"] [role="combobox"]',
+      );
+
+      if (!trigger) {
+        throw new Error("Expected the schema switcher");
+      }
+
+      return trigger;
+    }
+
+    function getSchemaOptions() {
+      return Array.from(
+        document.body.querySelectorAll<HTMLElement>('[role="option"]'),
+      );
+    }
+
+    it("switches schema from a searchable list like Console's branch switcher", () => {
+      const { container, cleanup, setSchemaParam, setTableParam } =
+        renderNavigation({
+          schemas: {
+            analytics: ["events", "sessions"],
+            billing: ["invoices"],
+            public: ["organizations"],
+          },
+        });
+      const trigger = getSchemaSwitcher(container);
+
+      expect(trigger.getAttribute("aria-expanded")).toBe("false");
+      expect(trigger.getAttribute("aria-labelledby")).toBeTruthy();
+
+      act(() => {
+        click(trigger);
+      });
+
+      expect(trigger.getAttribute("aria-expanded")).toBe("true");
+      const input = document.body.querySelector<HTMLInputElement>(
+        'input[placeholder="Find schema…"]',
+      );
+      expect(input).not.toBeNull();
+      expect(getSchemaOptions().map((option) => option.textContent)).toEqual([
+        "analytics",
+        "billing",
+        "public",
+      ]);
+      // The current schema is marked, like Console's current branch.
+      expect(
+        getSchemaOptions()
+          .filter((option) => option.dataset.current === "true")
+          .map((option) => option.textContent),
+      ).toEqual(["public"]);
+
+      act(() => {
+        inputText(input!, "ana");
+      });
+
+      expect(getSchemaOptions().map((option) => option.textContent)).toEqual([
+        "analytics",
+      ]);
+
+      act(() => {
+        click(getSchemaOptions()[0]!);
+      });
+
+      expect(setSchemaParam).toHaveBeenCalledWith("analytics");
+      expect(setTableParam).toHaveBeenCalledWith("events");
+      expect(trigger.getAttribute("aria-expanded")).toBe("false");
+
+      cleanup();
+    });
+
+    it("leaves focus where the user clicked when the list is dismissed outside", async () => {
+      const { container, cleanup } = renderNavigation({
+        schemas: { analytics: ["events"], public: ["organizations"] },
+      });
+      const trigger = getSchemaSwitcher(container);
+      const outsideInput = document.createElement("input");
+      document.body.appendChild(outsideInput);
+
+      act(() => {
+        click(trigger);
+      });
+      const searchInput = document.body.querySelector<HTMLInputElement>(
+        'input[placeholder="Find schema…"]',
+      )!;
+      // A click inside the list, then a click on an input outside it.
+      act(() => {
+        searchInput.dispatchEvent(
+          new PointerEvent("pointerdown", { bubbles: true, button: 0 }),
+        );
+      });
+      act(() => {
+        outsideInput.dispatchEvent(
+          new PointerEvent("pointerdown", { bubbles: true, button: 0 }),
+        );
+        outsideInput.focus();
+      });
+      // Radix restores focus on close after the current task.
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+
+      expect(trigger.getAttribute("aria-expanded")).toBe("false");
+      expect(document.activeElement).toBe(outsideInput);
+
+      outsideInput.remove();
+      cleanup();
+    });
+
+    it("keeps the current table when the current schema is picked again", () => {
+      const { container, cleanup, setSchemaParam, setTableParam } =
+        renderNavigation({
+          schemas: { analytics: ["events"], public: ["organizations"] },
+        });
+      const trigger = getSchemaSwitcher(container);
+
+      act(() => {
+        click(trigger);
+      });
+      const current = getSchemaOptions().find(
+        (option) => option.dataset.current === "true",
+      );
+      act(() => {
+        click(current!);
+      });
+
+      expect(setSchemaParam).not.toHaveBeenCalled();
+      expect(setTableParam).not.toHaveBeenCalled();
+      expect(trigger.getAttribute("aria-expanded")).toBe("false");
+
+      cleanup();
+    });
   });
 
   it("hides schema and table navigation when the session has no database", () => {

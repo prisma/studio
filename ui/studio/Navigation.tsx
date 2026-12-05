@@ -1,6 +1,8 @@
 import { Slot } from "@radix-ui/react-slot";
 import {
   Activity,
+  ChevronsUpDown,
+  CircleCheck,
   Code2,
   History,
   Network,
@@ -10,19 +12,31 @@ import {
   Table2,
   Waves,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import PrismaWordmark from "../../assets/prisma-wordmark.svg";
 import PrismaWordmarkWhite from "../../assets/prisma-wordmark-full-color-white.svg";
 import { Button } from "../components/ui/button";
+import {
+  Command,
+  CommandEmpty,
+  CommandInput,
+  CommandItem,
+  CommandList,
+} from "../components/ui/command";
 import { Input } from "../components/ui/input";
 import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "../components/ui/select";
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "../components/ui/popover";
 import { Skeleton } from "../components/ui/skeleton";
 import { useIntrospection } from "../hooks/use-introspection";
 import { useHasMigrationHistory } from "../hooks/use-migrations";
@@ -1093,49 +1107,170 @@ const Item = ({
   );
 };
 
+/** Same type role as the sidebar's group headings ("Studio", "Tables"). */
+const schemaHeadingClasses =
+  "shrink-0 font-mono text-2xs font-normal uppercase tracking-loose text-muted-foreground";
+
+/**
+ * The schema switcher, modelled on Console's branch switcher: a `Schema`
+ * heading, then a compact trigger.
+ *
+ * It uses the sidebar's own rhythm: a heading, then a 28px row whose text
+ * lines up with the heading and whose box reaches 8px further left, like the
+ * nav items below (8px heading to row, 24px to the next section).
+ */
 const SchemaSelector = () => {
+  const schemaLabelId = useId();
+
+  return (
+    <div
+      data-testid="studio-schema"
+      className="flex min-w-0 flex-col gap-2 px-4 pt-4 pb-2"
+    >
+      <span id={schemaLabelId} className={schemaHeadingClasses}>
+        Schema
+      </span>
+      <div className="-mx-2 flex min-w-0">
+        <SchemaSwitcher labelId={schemaLabelId} />
+      </div>
+    </div>
+  );
+};
+
+/**
+ * ShadCN combobox (Popover + Command): a compact trigger, a "Find schema…"
+ * search, and a check on the current schema. Scales to databases with many
+ * schemas, where a plain select has no search.
+ */
+function SchemaSwitcher(props: { labelId: string }) {
   const {
     data: introspection,
     hasResolvedIntrospection,
     isFetching,
   } = useIntrospection();
   const { schemaParam, setSchemaParam, setTableParam } = useNavigation();
+  const [isOpen, setIsOpen] = useState(false);
+  const triggerId = useId();
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  // Picking with the mouse returns focus without a keyboard focus ring.
+  const isPointerInteractionRef = useRef(false);
+  // Only a schema pick hands focus back to the trigger; a click outside must
+  // leave focus where the user put it.
+  const isClosingFromSelectionRef = useRef(false);
 
-  // Extract schema names from introspection data
   const schemaNames = Object.keys(introspection.schemas || {});
   const isInitialIntrospectionLoad = isFetching && !hasResolvedIntrospection;
 
+  function selectSchema(schemaName: string) {
+    isClosingFromSelectionRef.current = true;
+    setIsOpen(false);
+
+    // Like a select, picking the current schema keeps the current table.
+    if (schemaName === schemaParam) {
+      return;
+    }
+
+    const schema = introspection.schemas[schemaName];
+    const tableParam = Object.keys(schema?.tables ?? {})[0] ?? null;
+    void setSchemaParam(schemaName);
+    void setTableParam(tableParam);
+  }
+
   return (
-    <div className="flex items-center gap-1 pt-4 pb-2 px-4">
-      <Select
-        value={schemaParam}
-        onValueChange={(schemaParam) => {
-          const schema = introspection.schemas[schemaParam ?? ""];
-          const tableParam = Object.keys(schema?.tables ?? {})[0] ?? null;
-          void setSchemaParam(schemaParam);
-          void setTableParam(tableParam);
+    <Popover open={isOpen} onOpenChange={setIsOpen}>
+      <PopoverTrigger asChild>
+        <Button
+          ref={triggerRef}
+          id={triggerId}
+          type="button"
+          variant="ghost"
+          size="xs"
+          role="combobox"
+          aria-expanded={isOpen}
+          // Reads as "Schema public".
+          aria-labelledby={`${props.labelId} ${triggerId}`}
+          className="h-7 max-w-full gap-1.5 bg-sidebar-active/60 px-2 text-xs font-normal hover:bg-sidebar-active data-[state=open]:bg-sidebar-active"
+        >
+          <span className="truncate">{schemaParam ?? "Select schema"}</span>
+          <ChevronsUpDown
+            aria-hidden="true"
+            className="size-3 shrink-0 text-muted-foreground"
+          />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent
+        align="start"
+        className="w-60 p-0"
+        onCloseAutoFocus={(event) => {
+          const isSelectionClose = isClosingFromSelectionRef.current;
+          isClosingFromSelectionRef.current = false;
+
+          if (isSelectionClose && isPointerInteractionRef.current) {
+            event.preventDefault();
+            triggerRef.current?.focus({ focusVisible: false } as FocusOptions);
+          }
+
+          isPointerInteractionRef.current = false;
+        }}
+        onKeyDownCapture={() => {
+          isPointerInteractionRef.current = false;
+        }}
+        onPointerDownCapture={() => {
+          isPointerInteractionRef.current = true;
         }}
       >
-        <SelectTrigger className="text-xs" label="Schema">
-          <SelectValue placeholder="Select schema" />
-        </SelectTrigger>
-        <SelectContent>
-          {isInitialIntrospectionLoad ? (
-            <SelectItem value="loading">Loading schemas...</SelectItem>
-          ) : schemaNames.length > 0 ? (
-            schemaNames.map((schema) => (
-              <SelectItem key={schema} value={schema} className="text-xs">
-                {schema}
-              </SelectItem>
-            ))
-          ) : (
-            <SelectItem value="no-schemas">No schemas found</SelectItem>
-          )}
-        </SelectContent>
-      </Select>
-    </div>
+        <Command>
+          <div className="relative">
+            <CommandInput
+              aria-label="Find schema"
+              className="h-6 pr-10 text-[13px]"
+              placeholder="Find schema…"
+            />
+            {/* Same key hint as the sidebar's command-menu shortcut. */}
+            <kbd className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 rounded-sm border border-border bg-background px-1 py-px font-mono text-2xs text-muted-foreground">
+              Esc
+            </kbd>
+          </div>
+          <CommandList className="max-h-64 px-1 py-1">
+            <CommandEmpty className="px-3 py-4 text-xs">
+              No schema found.
+            </CommandEmpty>
+            {isInitialIntrospectionLoad ? (
+              <CommandItem disabled value="loading" className="text-xs">
+                Loading schemas…
+              </CommandItem>
+            ) : (
+              schemaNames.map((schemaName) => {
+                const isCurrent = schemaName === schemaParam;
+
+                return (
+                  <CommandItem
+                    key={schemaName}
+                    className="text-xs"
+                    data-current={isCurrent ? "true" : undefined}
+                    onSelect={() => selectSchema(schemaName)}
+                    value={schemaName}
+                  >
+                    <span className="min-w-0 flex-1 truncate">
+                      {schemaName}
+                    </span>
+                    {isCurrent ? (
+                      <CircleCheck
+                        aria-label="Current schema"
+                        className="size-3.5 text-muted-foreground"
+                        role="img"
+                      />
+                    ) : null}
+                  </CommandItem>
+                );
+              })
+            )}
+          </CommandList>
+        </Command>
+      </PopoverContent>
+    </Popover>
   );
-};
+}
 
 Navigation.Block = Block;
 Navigation.Item = Item;
