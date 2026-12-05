@@ -8,6 +8,7 @@ import type {
 } from "./adapter";
 import type { Query, QueryResult } from "./query";
 import type { Either } from "./type-utils";
+import { isUuidColumn, isUuidLiteral } from "./uuid";
 
 export const FULL_TABLE_SEARCH_TIMEOUT_MS = 5_000;
 export const FULL_TABLE_SEARCH_POSTGRES_LOCK_TIMEOUT_MS = 100;
@@ -24,8 +25,6 @@ export class FullTableSearchTimeoutError extends Error {
   }
 }
 
-const UUID_PATTERN =
-  /^[\da-f]{8}-[\da-f]{4}-[1-5][\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i;
 const NUMERIC_PATTERN = /^[+-]?(?:\d+|\d*\.\d+)$/;
 const DATE_YEAR_PATTERN = /^(\d{4})$/;
 const DATE_YEAR_MONTH_PATTERN = /^(\d{4})-(\d{2})$/;
@@ -376,14 +375,6 @@ function isBinaryLikeColumn(column: Column): boolean {
   );
 }
 
-function isUuidColumn(column: Column): boolean {
-  if (column.datatype.isArray) {
-    return false;
-  }
-
-  return column.datatype.name.toLowerCase() === "uuid";
-}
-
 function parseBooleanTerm(value: string): boolean | undefined {
   const normalized = value.toLowerCase();
 
@@ -407,7 +398,7 @@ function parseNumericTerm(value: string): string | null {
 }
 
 function parseUuidTerm(value: string): string | null {
-  return UUID_PATTERN.test(value) ? value : null;
+  return isUuidLiteral(value) ? value : null;
 }
 
 function parseDateOnlyTerm(value: string): DatetimeDayRange | null {
