@@ -114,6 +114,8 @@ export function EmbeddedStudio() {
 - When `llm` is omitted, Studio hides AI filtering, AI SQL generation, AI visualization, and Query Insights recommendation affordances entirely.
 - There are no per-feature AI integration props to wire separately.
 - `queryInsights` is optional. Pass it only when your BFF implements the `query-insights` procedure; otherwise omit it so Studio hides the `Queries` view.
+- `databaseLabel` is optional and names the connected database in the sidebar, e.g. `"Acme / production"` or `formatDatabaseLabel(databaseUrl)`. Without it, Studio shows the name the database reports (`current_database()`, `database()`, or the SQLite file name). Studio strips credentials and query parameters from the label, but compute it on your server with `formatDatabaseLabel` from `@prisma/studio-core/data` so the raw URL never reaches the browser. Key=value connection strings (`Host=db;Port=5432;Database=app;Password=…` or `host=db dbname=app password=…`) are reduced to `host:port/database`, and in any other text everything from the first secret onward is dropped: a key followed by `=` or `:` (any case) such as `password`, `pass`, `pw`, `pwd`, `secret`, `token`, `auth`, `key`, `credentials`, `access_key`, `api_key`/`apikey`, or a user-name key (`user=`, `Username:`), a `Bearer <token>`, or a keyless token such as a JWT (the format of Prisma API keys) or a `sk_live_`/`ghp_`/`xoxb-`/`AKIA…` key. Plain words such as `Keystone prod` or `Authors DB` are kept. Secrets are looked for in a normalized copy, so invisible and look-alike characters can't hide them. A label with nothing to remove is shown as written (emoji, full-width letters and every script intact), minus direction overrides and hidden characters. Labels longer than 2,000 characters are dropped. `formatDatabaseLabel` never guesses at malformed URLs: one that doesn't parse, or where an `@` follows the credentials (for example a password holding `@`, `/` or spaces, or a database name holding `@`), is dropped and Studio falls back to the name the database reports; when you have the parsed connection fields, prefer building the label from them (e.g. `${host}:${port}/${database}`) so no credentials can ever reach it.
+- `documentTitle` is optional and puts the database in the browser tab title, database name first so narrow tabs show the part that differs: a `host:port/database` label becomes `database · host:port · Prisma Studio` (for example `template1 · localhost:51214 · Prisma Studio`), and any other label shows as `<label> · Prisma Studio`. Leave it off when your product owns `document.title`.
 - Studio does not render a built-in fullscreen header button. If your host needs fullscreen behavior, render that control at the host container level, as the local demo does.
 
 Studio handles prompt construction, type-aware validation, pre-display SQL validation for AI-generated SQL, correction retries, database-error correction, and conversion into the normal filter, SQL, and visualization surfaces. The host transport only needs to forward the prepared request to an LLM provider and return the typed result.
@@ -220,6 +222,7 @@ Studio is an embeddable React surface, not a standalone app shell. A production 
 - pass any tenant or auth context through `customHeaders` and/or `customPayload`
 - optionally provide `llm` for AI-assisted filtering, SQL generation, SQL result visualization, and Query Insights recommendations
 - optionally provide `queryInsights` on the adapter when your BFF can return live query snapshots
+- optionally pass `databaseLabel` (built on the server with `formatDatabaseLabel`) so people can tell which database they are connected to
 - optionally pass `themeMode` (`"light"`, `"dark"`, or `"system"`) to make Studio follow the host's theme setting, and `onThemeModeChange` to let users change that setting from Studio's command palette
 - own surrounding product chrome such as routing, auth, tenancy, and fullscreen controls
 
@@ -601,6 +604,8 @@ Then open [http://localhost:4310](http://localhost:4310).
 
 To enable the demo's AI flows, copy `.env.example` to `.env` and set `ANTHROPIC_API_KEY` or `ORCAROUTER_API_KEY` (when both are set, the demo prefers OrcaRouter).
 The demo reads the key server-side and calls the chosen provider directly over HTTP through one shared `llm` hook used by table filtering, SQL generation, SQL result visualization, and Query Insights recommendations. Set `STUDIO_DEMO_AI_ENABLED=false` to hide all AI affordances without removing the key. `STUDIO_DEMO_AI_FILTERING_ENABLED` is still accepted as a legacy alias. `.env` and `.env.local` are gitignored.
+
+The demo names its database in the sidebar and the browser tab title. To try what an embedding host would pass, set `STUDIO_DEMO_DATABASE_LABEL` to any label (the server cleans it with `formatDatabaseLabel`, so a URL with a password shows as `host:port/database`), or set it to an empty string to pass no label, so Studio shows the name the database reports. Set `STUDIO_DEMO_DOCUMENT_TITLE=0` to leave the tab title alone, as an embedding host such as Console would.
 
 The demo:
 

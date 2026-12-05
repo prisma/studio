@@ -25,6 +25,7 @@ interface NavigationMockValue {
 
 interface IntrospectionMockValue {
   data: {
+    databaseName?: string;
     schemas: Record<string, { name: string; tables: Record<string, unknown> }>;
   };
   errorState?: {
@@ -57,6 +58,7 @@ interface StreamsMockValue {
 }
 
 interface StudioMockValue {
+  databaseLabel?: string | null;
   hasDatabase: boolean;
   isDarkMode: boolean;
   hasQueryInsights: boolean;
@@ -580,6 +582,227 @@ describe("Navigation", () => {
       root.unmount();
     });
     container.remove();
+  });
+
+  describe("connected database", () => {
+    function renderNavigation(args: {
+      databaseLabel?: string | null;
+      databaseName?: string;
+      hasResolvedIntrospection?: boolean;
+      schemas?: Record<string, string[]>;
+    }) {
+      const setSchemaParam = vi.fn(() =>
+        Promise.resolve(new URLSearchParams()),
+      );
+      const setTableParam = vi.fn(() => Promise.resolve(new URLSearchParams()));
+      const schemas = Object.fromEntries(
+        Object.entries(args.schemas ?? { public: [] }).map(
+          ([schema, tables]) => [
+            schema,
+            {
+              name: schema,
+              tables: Object.fromEntries(
+                tables.map((table) => [
+                  table,
+                  { columns: {}, name: table, schema },
+                ]),
+              ),
+            },
+          ],
+        ),
+      );
+
+      useNavigationMock.mockReturnValue({
+        createUrl: () => "#",
+        metadata: {
+          activeTable: { name: "organizations", schema: "public" },
+          isFetching: false,
+        },
+        schemaParam: "public",
+        setSchemaParam,
+        setTableParam,
+        streamParam: null,
+        viewParam: "table",
+      });
+      useStudioMock.mockImplementation(() => ({
+        databaseLabel: args.databaseLabel ?? null,
+        hasDatabase: true,
+        hasQueryInsights: false,
+        isDarkMode,
+        navigationWidth: 192,
+        setNavigationWidth: setNavigationWidthMock,
+      }));
+      useIntrospectionMock.mockReturnValue({
+        data: {
+          databaseName: args.databaseName,
+          schemas,
+        },
+        errorState: null,
+        hasResolvedIntrospection: args.hasResolvedIntrospection ?? true,
+        isFetching: false,
+        isRefetching: false,
+        refetch: refetchIntrospectionMock,
+      });
+
+      const container = document.createElement("div");
+      document.body.appendChild(container);
+      const root = createRoot(container);
+
+      act(() => {
+        root.render(<Navigation />);
+      });
+
+      return {
+        container,
+        setSchemaParam,
+        setTableParam,
+        cleanup: () => {
+          act(() => {
+            root.unmount();
+          });
+          container.remove();
+        },
+      };
+    }
+
+    const databaseRow = (container: HTMLElement) =>
+      container.querySelector<HTMLElement>('[data-testid="studio-database"]');
+    const databaseLabel = (container: HTMLElement) =>
+      container.querySelector('[data-testid="studio-database-label"]')
+        ?.textContent;
+
+    it("names the connected database above the schema picker", () => {
+      const { container, cleanup } = renderNavigation({
+        databaseName: "app_dev",
+      });
+      const row = databaseRow(container);
+      const picker = container.querySelector('[role="combobox"]');
+      const heading = container.querySelector(
+        '[data-testid="studio-database-heading"]',
+      );
+      const studioHeading = Array.from(container.querySelectorAll("h2")).find(
+        (element) => element.textContent === "Studio",
+      );
+
+      // A heading in the same type as the sidebar's "Studio" heading, with the
+      // name on its own line underneath.
+      expect(heading?.textContent).toBe("Database");
+      // The same element and level as "Studio", so screen readers list it.
+      expect(heading?.tagName).toBe(studioHeading?.tagName);
+      expect(heading?.tagName).toBe("H2");
+      expect(heading?.className).toBe(studioHeading?.className);
+      expect(row?.textContent).toBe("app_dev");
+      expect(heading && row ? heading.contains(row) : true).toBe(false);
+      expect(
+        heading && row
+          ? heading.compareDocumentPosition(row) &
+              Node.DOCUMENT_POSITION_FOLLOWING
+          : 0,
+      ).toBeTruthy();
+      expect(databaseLabel(container)).toBe("app_dev");
+      expect(picker?.textContent).toContain("Schema:");
+      // The database comes first, then the schema picker.
+      expect(
+        row && picker
+          ? row.compareDocumentPosition(picker) &
+              Node.DOCUMENT_POSITION_FOLLOWING
+          : 0,
+      ).toBeTruthy();
+
+      cleanup();
+    });
+
+    it("shows the embedding host's label instead of the introspected name", () => {
+      const { container, cleanup } = renderNavigation({
+        databaseLabel: "Acme / production",
+        databaseName: "postgres",
+      });
+
+      expect(databaseLabel(container)).toBe("Acme / production");
+
+      cleanup();
+    });
+
+    it("puts the database name first for a host:port/database label", () => {
+      const { container, cleanup } = renderNavigation({
+        databaseLabel: "localhost:51214/template1",
+        databaseName: "template1",
+      });
+
+      // The sidebar truncates from the end, so the part that differs leads.
+      expect(databaseLabel(container)).toBe("template1 · localhost:51214");
+
+      cleanup();
+    });
+
+    it("is plain text that keyboard users can still reach, not a button", () => {
+      const { container, cleanup } = renderNavigation({
+        databaseName: "app_dev",
+      });
+      const row = databaseRow(container)!;
+
+      expect(row.tagName).toBe("DIV");
+      expect(row.getAttribute("role")).toBeNull();
+      expect(row.querySelector("button")).toBeNull();
+      expect(row.closest("button")).toBeNull();
+      expect(row.tabIndex).toBe(0);
+
+      cleanup();
+    });
+
+    it("keeps Enter and arrow keys from reaching the table view's grid keys", () => {
+      const { container, cleanup } = renderNavigation({
+        databaseName: "app_dev",
+      });
+      const row = databaseRow(container)!;
+
+      for (const key of ["Enter", "F2", "ArrowDown", "ArrowRight"]) {
+        const event = new KeyboardEvent("keydown", {
+          bubbles: true,
+          cancelable: true,
+          key,
+        });
+        act(() => {
+          row.dispatchEvent(event);
+        });
+        expect(event.defaultPrevented).toBe(true);
+      }
+
+      // Tab still moves focus on, and shortcuts still reach the page.
+      for (const init of [{ key: "Tab" }, { key: "k", metaKey: true }]) {
+        const event = new KeyboardEvent("keydown", {
+          bubbles: true,
+          cancelable: true,
+          ...init,
+        });
+        act(() => {
+          row.dispatchEvent(event);
+        });
+        expect(event.defaultPrevented).toBe(false);
+      }
+
+      cleanup();
+    });
+
+    it("shows only the schema picker when the database has no name to report", () => {
+      const { container, cleanup } = renderNavigation({});
+
+      expect(databaseRow(container)).toBeNull();
+      expect(container.querySelector('[role="combobox"]')).not.toBeNull();
+
+      cleanup();
+    });
+
+    it("does not name a database from placeholder data after a failed first load", () => {
+      const { container, cleanup } = renderNavigation({
+        databaseName: "stale",
+        hasResolvedIntrospection: false,
+      });
+
+      expect(databaseRow(container)).toBeNull();
+
+      cleanup();
+    });
   });
 
   it("hides schema and table navigation when the session has no database", () => {

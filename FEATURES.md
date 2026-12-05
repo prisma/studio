@@ -13,7 +13,7 @@ A standalone `sslmode` without SSL file parameters is left in the connection str
 
 ## Live Introspection and Schema Discovery
 
-Studio introspects connected databases to build schemas, tables, columns, relationships, filter operators, and timezone metadata.
+Studio introspects connected databases to build schemas, tables, columns, relationships, filter operators, timezone metadata, and the name of the connected database.
 This gives users an accurate live model of the database and keeps table navigation grounded in current structure.
 A fresh Studio mount performs this discovery once, while actual adapter or database-availability changes invalidate cached metadata and load it again.
 Introspection is refreshable, not frozen: cached schema is allowed to go stale and is re-introspected when the user returns to Studio (window focus), when the user clicks "Refresh schema", or when a row write fails with a PostgreSQL type-mismatch error.
@@ -77,6 +77,13 @@ This makes schema drift visible to the user instead of producing a silently wron
 
 View, schema, table, filter, sort, pagination, and row-search state are encoded in URL hash parameters.
 Users can share links into a precise Studio state, and stale params are resolved back to valid schema/table defaults.
+
+## Connected Database Label
+
+People run Studio against local, dev, staging and production databases, often in several tabs at once, so the sidebar names the database each tab is connected to under a `Database` heading above the schema picker (`template1 · localhost:51214`, database name first so it survives truncation), with the full cleaned label, engine and the database's own name in a tooltip that opens on hover or keyboard focus.
+The name comes from introspection at no extra cost (`current_database()` on PostgreSQL, `database()` on MySQL, the file name on SQLite), and embedders can pass a `databaseLabel` such as a host and port or a Console project and branch, which takes priority because many databases share a name like `postgres`.
+Labels never show credentials: `formatDatabaseLabel` reduces connection URLs and key=value connection strings (`Host=db;Password=…`) to `host:port/database`, and cuts other text at the first secret: a `password`, `pass`, `pw`, `secret`, `token`, `auth`, `key`, `credentials`, `access_key` or `api_key` key, a user-name key, a `Bearer` token, or a keyless token such as a JWT (the format of Prisma API keys); invisible and look-alike characters can't hide a secret, labels without secrets are shown exactly as written (emoji, full-width letters and every script intact, minus direction overrides), and labels over 2,000 characters are dropped, both on the embedder's server and again inside Studio.
+Embedders that own their page can pass `documentTitle` to put the database in the browser tab title, database name first (`template1 · localhost:51214 · Prisma Studio`) so narrow tabs still show the part that differs; the previous title comes back when Studio unmounts.
 
 ## Sidebar Schema and Table Navigation
 
