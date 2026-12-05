@@ -124,6 +124,22 @@ describe("useDatabaseIdentity", () => {
     expect(identity).toBeNull();
   });
 
+  it("removes invisible and direction-override characters from the reported name", () => {
+    useStudioMock.mockReturnValue({
+      databaseLabel: null,
+      documentTitle: false,
+    });
+    useIntrospectionMock.mockReturnValue({
+      data: { databaseName: "\u202Eved-dorp\u200B" },
+      hasResolvedIntrospection: true,
+    });
+
+    render();
+
+    expect(identity?.label).toBe("ved-dorp");
+    expect(identity?.databaseName).toBe("ved-dorp");
+  });
+
   it("follows a change of database", () => {
     render();
     expect(identity?.label).toBe("app_dev");

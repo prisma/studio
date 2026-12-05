@@ -6,6 +6,11 @@
  * Studio applies it again to the `databaseLabel` prop. Running it twice gives
  * the same result.
  *
+ * - Labels longer than 2,000 characters are dropped without being scanned.
+ * - Look-alike characters become their plain form (full-width letters), and
+ *   invisible format characters (zero-width spaces, soft hyphens, direction
+ *   overrides) are removed before anything else, so they cannot hide a secret
+ *   or make text read backwards. Control characters become spaces.
  * - A connection URL becomes `host:port/database` (or the file name for SQLite
  *   and other host-less URLs). User names, passwords, query parameters such
  *   as `api_key`, and fragments are dropped.
@@ -32,6 +37,9 @@
  *   dropped, since its value may hold spaces or quotes and cannot be bounded
  *   safely. Words that hold credentials
  *   (`user:password@…`) and query strings (`?key=value`) are dropped too.
+ * - Text is also cut at a secret that needs no key: a JWT (the format of
+ *   Prisma API keys) or a token with a known prefix (`sk_live_`, `sk_test_`,
+ *   `ghp_`, `github_pat_`, `xoxb-`, an `AKIA…` AWS key ID).
  *
  * When the connection's fields are available, prefer building the label from
  * them (e.g. `${host}:${port}/${database}`).
@@ -41,17 +49,60 @@
 export function formatDatabaseLabel(
   value: string | null | undefined,
 ): string | null {
-  if (typeof value !== "string") {
+  if (typeof value !== "string" || value.length > MAX_LABEL_LENGTH) {
     return null;
   }
 
-  const connection = formatConnectionString(value);
+  const normalized = normalizeLabelText(value);
+
+  if (normalized.length > MAX_LABEL_LENGTH) {
+    return null;
+  }
+
+  const connection = formatConnectionString(normalized);
   const text =
-    connection === undefined ? formatText(value) : (connection ?? "");
+    connection === undefined ? formatText(normalized) : (connection ?? "");
   const label = text.replace(/\s+/g, " ").trim();
 
   return label.length > 0 ? label : null;
 }
+
+/**
+ * Longer labels are dropped rather than scanned: real ones are a few hundred
+ * characters at most, and the cleaning below slows down quadratically on
+ * long hostile input (100,000 characters took about 7 seconds).
+ */
+const MAX_LABEL_LENGTH = 2000;
+
+/**
+ * Makes text safe to check and show. Look-alike characters become their plain
+ * form (full-width `ｐａｓｓｗｏｒｄ＝` becomes `password=`). Invisible format
+ * characters such as zero-width spaces, soft hyphens and direction overrides
+ * are removed, so they can neither hide a secret from the checks nor make
+ * text read backwards. Control characters become spaces.
+ *
+ * Also used for the name the database reports, which is shown as is.
+ */
+export function normalizeLabelText(value: string): string {
+  return value
+    .normalize("NFKC")
+    .replace(/\p{Cf}/gu, "")
+    .replace(/\p{Cc}/gu, " ");
+}
+
+/**
+ * Secrets that need no key: JWTs (the format of Prisma API keys) and the
+ * documented prefixes of common API tokens. Each needs enough characters to
+ * be a real token, so `sk_live dashboard` or `AKIA replica` are kept.
+ */
+const TOKEN_PATTERNS = [
+  /\beyJ[\w-]{4,}\.[\w-]{4,}\.[\w-]*/,
+  /\b[sr]k_(?:live|test)_[a-z0-9]{6,}/i,
+  /\bgh[pousr]_[a-z0-9]{20,}/i,
+  /\bgithub_pat_\w{20,}/i,
+  /\bxox[abposr]-[a-z0-9-]{10,}/i,
+  /\bAKIA[0-9A-Z]{16}\b/,
+];
 
 /** The start of a `scheme://…` or `file:…` URL. */
 const URL_START_PATTERN = /\b(?:[a-z][a-z0-9+.-]*:\/\/|file:)/i;
@@ -114,7 +165,8 @@ function isSecretKey(key: string): boolean {
 
 /**
  * Where the first secret in plain text starts: a key that holds a secret or a
- * user name, followed by `=` or `:`, or a `Bearer` token.
+ * user name, followed by `=` or `:`, a `Bearer` token, or a keyless token
+ * (`TOKEN_PATTERNS`).
  *
  * @returns the index to cut at, or `-1` when there is none.
  */
@@ -133,6 +185,14 @@ function findSecret(text: string): number {
   if (bearer) {
     const index = bearer.index + (bearer[1] ?? "").length;
     cut = cut === -1 ? index : Math.min(cut, index);
+  }
+
+  for (const pattern of TOKEN_PATTERNS) {
+    const token = pattern.exec(text);
+
+    if (token) {
+      cut = cut === -1 ? token.index : Math.min(cut, token.index);
+    }
   }
 
   return cut;

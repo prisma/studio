@@ -284,6 +284,106 @@ describe("formatDatabaseLabel", () => {
     });
   });
 
+  describe("hostile input", () => {
+    it("drops a label longer than 2,000 characters instead of scanning it", () => {
+      expect(formatDatabaseLabel("a".repeat(2000))).toBe("a".repeat(2000));
+      expect(formatDatabaseLabel("a".repeat(2001))).toBeNull();
+    });
+
+    it.each([
+      ["question marks", "?".repeat(100_000)],
+      ["colons", ":".repeat(100_000)],
+      ["spaces before a semicolon", `a${" ".repeat(100_000)};`],
+    ])("returns quickly for 100,000 %s", (_name, input) => {
+      const start = performance.now();
+
+      expect(formatDatabaseLabel(input)).toBeNull();
+      expect(performance.now() - start).toBeLessThan(200);
+    });
+
+    it.each([
+      ["question marks", "?".repeat(2000)],
+      ["colons", ":".repeat(2000)],
+      ["spaces before a semicolon", `a${" ".repeat(1998)};`],
+      ["key-like words", "a= ".repeat(666)],
+    ])("cleans the longest allowed label of %s quickly", (_name, input) => {
+      const start = performance.now();
+
+      formatDatabaseLabel(input);
+      expect(performance.now() - start).toBeLessThan(50);
+    });
+  });
+
+  describe("invisible and look-alike characters", () => {
+    it.each([
+      ["a zero-width space", "Prod pass\u200Bword=s3cr3t"],
+      ["a soft hyphen", "Prod pass\u00ADword=s3cr3t"],
+      ["a zero-width joiner", "Prod pass\u200Dword=s3cr3t"],
+      [
+        "full-width letters",
+        "Prod \uFF50\uFF41\uFF53\uFF53\uFF57\uFF4F\uFF52\uFF44=s3cr3t",
+      ],
+      ["a full-width equals sign", "Prod password\uFF1Ds3cr3t"],
+    ])("still finds a secret key hidden with %s", (_name, input) => {
+      const label = formatDatabaseLabel(input);
+
+      expect(label).toBe("Prod");
+    });
+
+    it("removes direction overrides, so text can't be made to read backwards", () => {
+      expect(formatDatabaseLabel("\u202Eved-dorp")).toBe("ved-dorp");
+      expect(formatDatabaseLabel("prod\u2066db\u2069")).toBe("proddb");
+    });
+
+    it("turns control characters into spaces", () => {
+      expect(formatDatabaseLabel("Prod\u0000db")).toBe("Prod db");
+    });
+
+    it("keeps letters from other scripts", () => {
+      expect(formatDatabaseLabel("מסד נתונים")).toBe("מסד נתונים");
+      expect(formatDatabaseLabel("本番 DB")).toBe("本番 DB");
+    });
+  });
+
+  describe("secrets without a key", () => {
+    it.each([
+      [
+        "a JWT, such as a Prisma API key",
+        "Prod eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc123",
+      ],
+      ["a Stripe live key", "Prod sk_live_51HxYzAbCd"],
+      ["a Stripe test key", "Prod sk_test_51HxYzAbCd"],
+      ["a GitHub token", `Prod ghp_${"a1".repeat(18)}`],
+      ["a GitHub fine-grained token", `Prod github_pat_${"A1".repeat(15)}`],
+      ["a Slack token", "Prod xoxb-1234567890-abcdefghij"],
+      ["an AWS access key ID", "Prod AKIAIOSFODNN7EXAMPLE"],
+    ])("cuts at %s", (_name, input) => {
+      expect(formatDatabaseLabel(input)).toBe("Prod");
+    });
+
+    it.each([
+      "Prod eyJ",
+      "sk_live dashboard",
+      "ghp team",
+      "AKIA replica",
+      "xoxb channel",
+    ])("keeps %s, which is too short to be a token", (input) => {
+      expect(formatDatabaseLabel(input)).toBe(input);
+    });
+
+    it("is idempotent", () => {
+      for (const input of [
+        "Prod pass\u200Bword=s3cr3t",
+        "\u202Eved-dorp",
+        "Prod eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc123",
+      ]) {
+        const once = formatDatabaseLabel(input);
+
+        expect(formatDatabaseLabel(once)).toBe(once);
+      }
+    });
+  });
+
   it.each([undefined, null, "", "   ", "postgres://admin:s3cr3t@"])(
     "returns null when nothing displayable is left (%s)",
     (input) => {
