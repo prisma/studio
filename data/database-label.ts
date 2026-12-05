@@ -7,10 +7,11 @@
  * the same result.
  *
  * - Labels longer than 2,000 characters are dropped without being scanned.
- * - Look-alike characters become their plain form (full-width letters), and
- *   invisible format characters (zero-width spaces, soft hyphens, direction
- *   overrides) are removed before anything else, so they cannot hide a secret
- *   or make text read backwards. Control characters become spaces.
+ * - Secrets are looked for in a normalized copy (look-alikes made plain, every
+ *   hidden character removed), so hidden characters cannot disguise them. A
+ *   label with nothing to remove is shown as written, minus direction
+ *   controls and hidden characters other than the joiners and variation
+ *   selectors that emoji and some scripts need.
  * - A connection URL becomes `host:port/database` (or the file name for SQLite
  *   and other host-less URLs). User names, passwords, query parameters such
  *   as `api_key`, and fragments are dropped.
@@ -53,18 +54,32 @@ export function formatDatabaseLabel(
     return null;
   }
 
-  const normalized = normalizeLabelText(value);
+  // Secrets are looked for in a normalized copy, which hidden and look-alike
+  // characters can't disguise.
+  const normalized = normalizeForDetection(value);
 
   if (normalized.length > MAX_LABEL_LENGTH) {
     return null;
   }
 
   const connection = formatConnectionString(normalized);
-  const text =
-    connection === undefined ? formatText(normalized) : (connection ?? "");
-  const label = text.replace(/\s+/g, " ").trim();
+  const cleaned = collapseWhitespace(
+    connection === undefined ? formatText(normalized) : (connection ?? ""),
+  );
+
+  // Nothing to remove: show the label as written (full-width letters, emoji
+  // and joiners intact), minus direction controls and hidden characters.
+  // Otherwise show the cleaned copy, which is safe by construction.
+  const label =
+    cleaned === collapseWhitespace(normalized)
+      ? collapseWhitespace(cleanLabelForDisplay(value))
+      : cleaned;
 
   return label.length > 0 ? label : null;
+}
+
+function collapseWhitespace(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
 }
 
 /**
@@ -74,19 +89,51 @@ export function formatDatabaseLabel(
  */
 const MAX_LABEL_LENGTH = 2000;
 
+/** Hidden characters: default-ignorable code points and format characters. */
+const HIDDEN_CHARACTER_PATTERN = /[\p{Default_Ignorable_Code_Point}\p{Cf}]/gu;
+
 /**
- * Makes text safe to check and show. Look-alike characters become their plain
- * form (full-width `ｐａｓｓｗｏｒｄ＝` becomes `password=`). Invisible format
- * characters such as zero-width spaces, soft hyphens and direction overrides
- * are removed, so they can neither hide a secret from the checks nor make
- * text read backwards. Control characters become spaces.
- *
- * Also used for the name the database reports, which is shown as is.
+ * Hidden characters that are safe to show and that text needs: zero-width
+ * joiners and non-joiners (emoji sequences, Persian and Indic spelling) and
+ * variation selectors (`❤️`).
  */
-export function normalizeLabelText(value: string): string {
+function isDisplayedHiddenCharacter(character: string): boolean {
+  const codePoint = character.codePointAt(0) ?? 0;
+
+  return (
+    codePoint === 0x200c ||
+    codePoint === 0x200d ||
+    (codePoint >= 0xfe00 && codePoint <= 0xfe0f) ||
+    (codePoint >= 0xe0100 && codePoint <= 0xe01ef)
+  );
+}
+
+/**
+ * The copy secrets are looked for in. Look-alike characters become their
+ * plain form (NFKC: full-width `ｐａｓｓｗｏｒｄ＝` becomes `password=`), every
+ * hidden character is removed (zero-width spaces and joiners, soft hyphens,
+ * combining grapheme joiners, variation selectors, Hangul fillers, direction
+ * controls), and control characters become spaces. None of them can then
+ * split a key such as `password` and hide it.
+ */
+function normalizeForDetection(value: string): string {
   return value
     .normalize("NFKC")
-    .replace(/\p{Cf}/gu, "")
+    .replace(HIDDEN_CHARACTER_PATTERN, "")
+    .replace(/\p{Cc}/gu, " ");
+}
+
+/**
+ * Text as it is shown: as written, but without direction controls (which can
+ * make text read backwards) or hidden characters, except the joiners and
+ * variation selectors that emoji and some scripts need. Control characters
+ * become spaces. Also used for the name the database reports.
+ */
+export function cleanLabelForDisplay(value: string): string {
+  return value
+    .replace(HIDDEN_CHARACTER_PATTERN, (character) =>
+      isDisplayedHiddenCharacter(character) ? character : "",
+    )
     .replace(/\p{Cc}/gu, " ");
 }
 

@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 
 import type { SqlEditorDialect } from "../../data/adapter";
-import { normalizeLabelText } from "../../data/database-label";
+import { cleanLabelForDisplay } from "../../data/database-label";
 import { useStudio } from "../studio/context";
 import { useIntrospection } from "./use-introspection";
 
@@ -34,7 +34,7 @@ export function useDatabaseIdentity(): DatabaseIdentity | null {
   // Placeholder data after a failed first load must not name a database.
   // Shown as is, but without invisible or direction-override characters.
   const databaseName = hasResolvedIntrospection
-    ? normalizeLabelText(data.databaseName ?? "").trim() || undefined
+    ? cleanLabelForDisplay(data.databaseName ?? "").trim() || undefined
     : undefined;
   const label = databaseLabel ?? databaseName;
 

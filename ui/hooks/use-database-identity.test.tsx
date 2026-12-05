@@ -140,6 +140,25 @@ describe("useDatabaseIdentity", () => {
     expect(identity?.databaseName).toBe("ved-dorp");
   });
 
+  it.each([
+    ["a family emoji", "👨\u200D👩\u200D👧 prod"],
+    ["full-width letters", "Ａｃｍｅ Ｐｒｏｄ"],
+    ["Persian with a zero-width non-joiner", "می\u200Cخواهم"],
+  ])("shows a reported name with %s as written", (_name, databaseName) => {
+    useStudioMock.mockReturnValue({
+      databaseLabel: null,
+      documentTitle: false,
+    });
+    useIntrospectionMock.mockReturnValue({
+      data: { databaseName },
+      hasResolvedIntrospection: true,
+    });
+
+    render();
+
+    expect(identity?.label).toBe(databaseName);
+  });
+
   it("follows a change of database", () => {
     render();
     expect(identity?.label).toBe("app_dev");

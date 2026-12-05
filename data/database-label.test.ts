@@ -345,6 +345,154 @@ describe("formatDatabaseLabel", () => {
     });
   });
 
+  describe("default-ignorable characters", () => {
+    it.each([
+      ["a combining grapheme joiner", "prod pass\u034Fword=s3cr3t"],
+      ["a variation selector", "prod pass\uFE0Fword=s3cr3t"],
+      ["a Hangul filler", "prod pass\u3164word=s3cr3t"],
+      ["a half-width Hangul filler", "prod pass\uFFA0word=s3cr3t"],
+      ["a Hangul choseong filler", "prod pass\u115Fword=s3cr3t"],
+    ])("still finds a secret key hidden with %s", (_name, input) => {
+      expect(formatDatabaseLabel(input)).toBe("prod");
+    });
+  });
+
+  describe("shows labels without secrets as written", () => {
+    it.each([
+      ["a family emoji (zero-width joiners)", "👨\u200D👩\u200D👧 prod"],
+      ["a heart emoji (variation selector)", "❤\uFE0F prod"],
+      ["Persian with a zero-width non-joiner", "می\u200Cخواهم"],
+      ["full-width letters", "Ａｃｍｅ Ｐｒｏｄ"],
+      ["a ligature and a circled number", "ﬁnance ① db"],
+    ])("keeps %s", (_name, input) => {
+      expect(formatDatabaseLabel(input)).toBe(input);
+    });
+
+    it.each([
+      ["a right-to-left override", "\u202Eved-dorp", "ved-dorp"],
+      ["isolates", "prod\u2066db\u2069", "proddb"],
+      ["right-to-left marks", "\u200Fprod\u200E", "prod"],
+      ["an Arabic letter mark", "prod\u061C", "prod"],
+      ["a combining grapheme joiner", "pro\u034Fd", "prod"],
+      ["a Hangul filler", "prod\u3164db", "proddb"],
+      ["a zero-width space", "pro\u200Bd", "prod"],
+      ["a soft hyphen", "pro\u00ADd", "prod"],
+    ])("still removes %s from the shown text", (_name, input, expected) => {
+      expect(formatDatabaseLabel(input)).toBe(expected);
+    });
+
+    it("never lets a direction control or a hidden character through", () => {
+      const dangerous =
+        /[\u061C\u200B\u200E\u200F\u202A-\u202E\u2066-\u2069\u034F\u00AD\u115F\u1160\u3164\uFFA0]/u;
+
+      for (const input of [
+        "\u202EAcme\u034F prod\u2066x\u2069",
+        "Ａｃｍｅ\u202E\u3164 db",
+        "👨\u200D👩 \u200Fprod\u00AD",
+        "Staging (postgres://u:p@h\u202E/db)",
+        "Host=db\u2066;Database=app\u034F;Password=x",
+      ]) {
+        expect(formatDatabaseLabel(input) ?? "").not.toMatch(dangerous);
+      }
+    });
+
+    it("shows the cleaned form once anything is cut or reduced", () => {
+      expect(formatDatabaseLabel("Ａｃｍｅ password=s3cr3t")).toBe("Acme");
+      expect(formatDatabaseLabel("👨\u200D👩 Prod token=abc")).toBe(
+        "👨👩 Prod",
+      );
+    });
+
+    it("is idempotent", () => {
+      for (const input of [
+        "👨\u200D👩\u200D👧 prod",
+        "Ａｃｍｅ Ｐｒｏｄ",
+        "\u202Eved-dorp",
+        "Ａｃｍｅ password=s3cr3t",
+      ]) {
+        const once = formatDatabaseLabel(input);
+
+        expect(formatDatabaseLabel(once)).toBe(once);
+      }
+    });
+
+    it("stays fast near the length limit", () => {
+      for (const input of [
+        "👨\u200D👩\u200D👧 ".repeat(250),
+        "\u034F".repeat(2000),
+        "Ａ".repeat(2000),
+      ]) {
+        const start = performance.now();
+
+        formatDatabaseLabel(input);
+        expect(performance.now() - start).toBeLessThan(50);
+      }
+    });
+
+    it("drops a label that only passes the limit before normalizing", () => {
+      // U+FDFA becomes 18 characters under NFKC.
+      expect(formatDatabaseLabel("\uFDFA".repeat(200))).toBeNull();
+    });
+  });
+
+  it("never shows a secret disguised with hidden or look-alike characters", () => {
+    // Deterministic fuzz: hidden characters and full-width letters at random
+    // positions inside labels that hold the secret `s3cr3t`.
+    let seed = 42;
+    const random = () =>
+      (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+    const hidden = [
+      "\u200B",
+      "\u200C",
+      "\u200D",
+      "\u00AD",
+      "\u034F",
+      "\uFE0F",
+      "\u3164",
+      "\uFFA0",
+      "\u115F",
+      "\u202E",
+      "\u2066",
+      "\u200F",
+      "\u2060",
+      "\uFEFF",
+      "\u{E0041}",
+    ];
+    const fullWidth = (character: string) =>
+      character >= "!" && character <= "~"
+        ? String.fromCodePoint(character.codePointAt(0)! + 0xfee0)
+        : character;
+    const labels = [
+      "Prod password=s3cr3t",
+      "Prod api_key=s3cr3t",
+      "Prod token: s3cr3t",
+      "Host=db;Password=s3cr3t",
+      "host=db password=s3cr3t",
+      "Staging postgres://admin:s3cr3t@db.example.com/app",
+      "Prod Bearer s3cr3t123",
+      "Prod eyJs3cr3tAA.eyJs3cr3tBB.sig",
+    ];
+
+    for (let index = 0; index < 4000; index++) {
+      let input = "";
+
+      for (const character of labels[index % labels.length]!) {
+        input += random() < 0.15 ? fullWidth(character) : character;
+
+        if (random() < 0.2) {
+          input += hidden[Math.floor(random() * hidden.length)];
+        }
+      }
+
+      const label = formatDatabaseLabel(input) ?? "";
+      const visible = label
+        .normalize("NFKC")
+        .replace(/[\p{Default_Ignorable_Code_Point}\p{Cf}]/gu, "");
+
+      expect(visible, JSON.stringify(input)).not.toContain("s3cr3t");
+    }
+  });
+
   describe("secrets without a key", () => {
     it.each([
       [
