@@ -816,17 +816,12 @@ describe("copying empty and NULL cells (PRS-1265)", () => {
     await expect.poll(readClipboard).toBe("");
   });
 
-  it("Cmd/Ctrl+C on an empty-string cell, and on a range with empty cells, copies empty fields", async () => {
+  it("Cmd/Ctrl+C on a range with empty and NULL cells copies them as empty fields", async () => {
     await newPage();
     await runSql(
       "select 'a' as filled, '' as empty_text, null as null_value, 'z' as last_value",
     );
-    await cell(0, "filled").waitFor();
     await writeClipboard(STALE);
-
-    await focusCell(0, "empty_text");
-    await page.keyboard.press("ControlOrMeta+c");
-    await expect.poll(readClipboard).toBe("");
 
     // Empty and NULL cells stay as empty fields, so the columns still line up
     // when pasted into a spreadsheet.
@@ -838,22 +833,27 @@ describe("copying empty and NULL cells (PRS-1265)", () => {
     await expect.poll(readClipboard).toBe("a\t\t\tz");
   });
 
-  it("Cmd/Ctrl+C on a selected row whose only cell is NULL copies an empty value", async () => {
-    await newPage();
-    await runSql("select null as null_value");
-    await writeClipboard(STALE);
+  for (const { label, sql } of [
+    { label: "NULL", sql: "select null as only_value" },
+    { label: "an empty string", sql: "select '' as only_value" },
+  ]) {
+    it(`Cmd/Ctrl+C on a selected row whose only cell is ${label} copies an empty value`, async () => {
+      await newPage();
+      await runSql(sql);
+      await writeClipboard(STALE);
 
-    await tick(0).click();
-    await expect(rowSelectionStatus().textContent()).resolves.toBe(
-      "1 row selected",
-    );
-    await page.keyboard.press("ControlOrMeta+c");
-    await expect.poll(readClipboard).toBe("");
-  });
+      await tick(0).click();
+      await expect(rowSelectionStatus().textContent()).resolves.toBe(
+        "1 row selected",
+      );
+      await page.keyboard.press("ControlOrMeta+c");
+      await expect.poll(readClipboard).toBe("");
+    });
+  }
 
   it("Copy as csv without the header replaces the clipboard for a row whose only cell is NULL", async () => {
     await newPage();
-    await runSql("select null as null_value");
+    await runSql("select null as only_value");
     await writeClipboard(STALE);
 
     await tick(0).click();

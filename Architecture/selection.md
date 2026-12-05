@@ -147,6 +147,13 @@ Because `useUiState` is backed by a TanStack DB local collection (`uiLocalStateC
 - Cmd/Ctrl+Shift+Arrow extends the cell range to the edge of the loaded rows or columns in that direction and moves focus there so it stays in view.
 - Pasting into a selection that would change more than `LARGE_PASTE_CELL_COUNT` (20) writable cells asks for confirmation first (`usePasteConfirmation` in the table view), because a single copied value fills the whole selection.
 
+## Copying Empty Values
+
+- The clipboard text getters in `DataGrid` (focused cell, cell range, selected rows) and `buildSerializedSelectionExport` in `SelectionExportMenu` return `null` when there is nothing to copy, and a string otherwise.
+- An empty-string or NULL cell serializes to `""` (`stringifyCellValue`). That is a value to copy, not "nothing": copy handlers check `text == null`, never `!text`, so an empty cell still calls `preventDefault()` and replaces the clipboard. Returning early would let the browser's native copy run with nothing selected, which leaves the previous clipboard content in place.
+- Selected rows always keep one line each, even when every cell in the row is empty, so pasted values land on the right rows.
+- The window `copy` listener is only attached while the grid has a focused cell, a cell range or selected rows, so a copy with nothing to copy never touches the clipboard.
+
 ## Row Selector Column
 
 - The grid owns the row-selector (`__ps_select`) cell's content: `DataGrid` renders a decorative `Checkbox` marker into it, so every view gets the same marker without defining it in its column defs.
