@@ -382,8 +382,13 @@ describe("formatDatabaseLabel", () => {
     });
 
     it("never lets a direction control or a hidden character through", () => {
-      const dangerous =
-        /[\u061C\u200B\u200E\u200F\u202A-\u202E\u2066-\u2069\u034F\u00AD\u115F\u1160\u3164\uFFA0]/u;
+      // Code points, not a regex class: some of these combine with their
+      // neighbour, which a character class can't express clearly.
+      const dangerous = new Set([
+        0x00ad, 0x034f, 0x061c, 0x115f, 0x1160, 0x200b, 0x200e, 0x200f, 0x202a,
+        0x202b, 0x202c, 0x202d, 0x202e, 0x2066, 0x2067, 0x2068, 0x2069, 0x3164,
+        0xffa0,
+      ]);
 
       for (const input of [
         "\u202EAcme\u034F prod\u2066x\u2069",
@@ -392,7 +397,12 @@ describe("formatDatabaseLabel", () => {
         "Staging (postgres://u:p@h\u202E/db)",
         "Host=db\u2066;Database=app\u034F;Password=x",
       ]) {
-        expect(formatDatabaseLabel(input) ?? "").not.toMatch(dangerous);
+        const found = Array.from(
+          formatDatabaseLabel(input) ?? "",
+          (character) => character.codePointAt(0) ?? 0,
+        ).filter((codePoint) => dangerous.has(codePoint));
+
+        expect(found).toEqual([]);
       }
     });
 
@@ -473,6 +483,8 @@ describe("formatDatabaseLabel", () => {
       "Prod eyJs3cr3tAA.eyJs3cr3tBB.sig",
     ];
 
+    const leaks: string[] = [];
+
     for (let index = 0; index < 4000; index++) {
       let input = "";
 
@@ -489,8 +501,13 @@ describe("formatDatabaseLabel", () => {
         .normalize("NFKC")
         .replace(/[\p{Default_Ignorable_Code_Point}\p{Cf}]/gu, "");
 
-      expect(visible, JSON.stringify(input)).not.toContain("s3cr3t");
+      if (visible.includes("s3cr3t")) {
+        leaks.push(input);
+      }
     }
+
+    // Lists the inputs that leaked, if any.
+    expect(leaks).toEqual([]);
   });
 
   describe("secrets without a key", () => {
