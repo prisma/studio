@@ -305,6 +305,18 @@ These are the current high-signal places where Studio is bypassing a plausible s
 - Confidence:
   - Medium
 
+### Connected Database Label
+
+- Canonical component:
+  - `DatabaseLabel` in [`ui/studio/Navigation.tsx`](ui/studio/Navigation.tsx)
+- Closest standard ShadCN alternative:
+  - `Tooltip` with a `Button` as its trigger
+- Why it stays non-standard:
+  - The label names the connected database but has no action, since Studio cannot switch databases. A `Button` trigger made screen readers announce a control that does nothing.
+  - The trigger is a plain-text row (`tabIndex={0}`, no role) so keyboard users can still open the tooltip with the full label when it truncates, while screen readers read the full text without focusing it. It marks Enter, F2 and arrow keys as handled so the table view's page-wide grid keys skip them while it has focus.
+- Required internals:
+  - `Tooltip`, `TooltipTrigger`, `TooltipContent`, `TooltipProvider`
+
 ### SQL Result Visualization Strip
 
 - Files:

@@ -14,8 +14,16 @@
  *   mistaken for a host or path, so the URL and everything after it are
  *   dropped instead of guessed at. Studio then falls back to the name the
  *   database reports.
- * - Plain text is kept, except for words that hold credentials
- *   (`user:password@…`) and query strings (`?key=value`).
+ * - A key=value connection string (ADO.NET `Host=db;Password=…` or libpq
+ *   `host=db password=…`) becomes `host:port/database` built from its host,
+ *   port and database fields only. Every other field is dropped, and when it
+ *   names no host or database the label is dropped entirely.
+ * - Other plain text is kept up to the first secret: a `password`, `pwd`,
+ *   `secret`, `token`, `api_key`/`apikey` or user-name key followed by `=` or
+ *   `:` (any case, e.g. `PassWord=…`, `client_secret: …`). That key and
+ *   everything after it are dropped, since its value may hold spaces or
+ *   quotes and cannot be bounded safely. Words that hold credentials
+ *   (`user:password@…`) and query strings (`?key=value`) are dropped too.
  *
  * When the connection's fields are available, prefer building the label from
  * them (e.g. `${host}:${port}/${database}`).
@@ -29,7 +37,10 @@ export function formatDatabaseLabel(
     return null;
   }
 
-  const label = formatText(value).replace(/\s+/g, " ").trim();
+  const connection = formatConnectionString(value);
+  const text =
+    connection === undefined ? formatText(value) : (connection ?? "");
+  const label = text.replace(/\s+/g, " ").trim();
 
   return label.length > 0 ? label : null;
 }
@@ -40,11 +51,27 @@ const URL_START_PATTERN = /\b(?:[a-z][a-z0-9+.-]*:\/\/|file:)/i;
 /** Closing punctuation that belongs to the surrounding text, not the URL. */
 const TRAILING_PUNCTUATION_PATTERN = /[)\]}>,.;:'"]+$/;
 
-/** Opening punctuation left dangling when the URL after it is dropped. */
-const DANGLING_OPENER_PATTERN = /[\s([{<:,;'"-]+$/;
+/** Opening punctuation left dangling when what follows it is dropped. */
+const DANGLING_OPENER_PATTERN = /[\s([{<:,;?'"&|-]+$/;
+
+/**
+ * A key that holds a secret or a user name, followed by `=` or `:`. Keys may
+ * carry a prefix (`client_secret`, `sslpassword`, `x-api-key`).
+ */
+const SECRET_KEY_PATTERN =
+  /(^|[^a-z0-9])(?:[a-z0-9_-]*(?:password|passwd|pwd|secret|token|api[_-]?key)|user(?:[ _-]?(?:name|id))?|uid|login)\s*[=:]/i;
 
 function formatText(text: string): string {
   const start = URL_START_PATTERN.exec(text);
+  const head = start ? text.slice(0, start.index) : text;
+  const secret = SECRET_KEY_PATTERN.exec(head);
+
+  // A secret's value may hold spaces, quotes or a URL, so nothing after its
+  // key can be shown.
+  if (secret) {
+    const kept = head.slice(0, secret.index + (secret[1] ?? "").length);
+    return formatPlainText(kept).replace(DANGLING_OPENER_PATTERN, "");
+  }
 
   if (!start) {
     return formatPlainText(text);
@@ -65,6 +92,106 @@ function formatText(text: string): string {
   }
 
   return `${before}${formatted}${trailing}${formatText(after)}`;
+}
+
+const HOST_KEYS = new Set([
+  "address",
+  "addr",
+  "datasource",
+  "host",
+  "hostaddr",
+  "hostname",
+  "networkaddress",
+  "server",
+]);
+const PORT_KEYS = new Set(["port"]);
+const DATABASE_KEYS = new Set(["database", "db", "dbname", "initialcatalog"]);
+const USER_KEYS = new Set(["login", "uid", "user", "userid", "username"]);
+
+/** ADO.NET: `Key Name=value;`, values optionally quoted (`""`/`''` escapes). */
+const SEMICOLON_PAIR_PATTERN =
+  /[\s;]*([A-Za-z][\w .-]*?)\s*=\s*(?:"((?:[^"]|"")*)"|'((?:[^']|'')*)'|([^;"']*?))\s*(?:;|$)/y;
+
+/** libpq: `key=value` separated by whitespace, values optionally quoted. */
+const SPACE_PAIR_PATTERN =
+  /\s*([A-Za-z][\w.-]*)\s*=\s*(?:'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)"|([^\s'"]*))(?=\s|$)\s*/y;
+
+/**
+ * Reads a whole-label key=value connection string.
+ *
+ * @returns `undefined` when the label is not one, else the label built from
+ * its host, port and database (or `null` when it names neither).
+ */
+function formatConnectionString(text: string): string | null | undefined {
+  const pairs = parsePairs(
+    text,
+    text.includes(";") ? SEMICOLON_PAIR_PATTERN : SPACE_PAIR_PATTERN,
+  );
+
+  if (
+    !pairs ||
+    !pairs.some(
+      ([key]) =>
+        HOST_KEYS.has(key) ||
+        PORT_KEYS.has(key) ||
+        DATABASE_KEYS.has(key) ||
+        USER_KEYS.has(key) ||
+        SECRET_KEY_PATTERN.test(`${key}=`),
+    )
+  ) {
+    return undefined;
+  }
+
+  const find = (keys: Set<string>) =>
+    pairs.find(([key, value]) => keys.has(key) && value.length > 0)?.[1];
+  let host = find(HOST_KEYS)?.replace(/^tcp:/i, "");
+  let port = find(PORT_KEYS);
+  const database = find(DATABASE_KEYS);
+
+  // SQL Server writes the port after a comma: `Server=tcp:host,1433`.
+  const hostPort = host ? /^(.*),(\d+)$/.exec(host) : null;
+
+  if (hostPort) {
+    host = hostPort[1];
+    port ??= hostPort[2];
+  }
+
+  const label = host
+    ? `${host}${port ? `:${port}` : ""}${database ? `/${database}` : ""}`
+    : database;
+
+  // The fields are plain text too, so they get the same cleaning.
+  return label ? formatText(label) || null : null;
+}
+
+function parsePairs(
+  text: string,
+  pattern: RegExp,
+): Array<[key: string, value: string]> | undefined {
+  const pairs: Array<[string, string]> = [];
+  let index = 0;
+
+  while (index < text.length) {
+    if (/^[\s;]*$/.test(text.slice(index))) {
+      break;
+    }
+
+    pattern.lastIndex = index;
+    const match = pattern.exec(text);
+
+    if (!match || pattern.lastIndex === index) {
+      return undefined;
+    }
+
+    const [, key = "", doubleQuoted, singleQuoted, bare] = match;
+    pairs.push([
+      key.toLowerCase().replace(/[\s_.-]/g, ""),
+      (doubleQuoted ?? singleQuoted ?? bare ?? "").trim(),
+    ]);
+    index = pattern.lastIndex;
+  }
+
+  return pairs.length > 0 ? pairs : undefined;
 }
 
 function formatUrl(token: string): string | null {

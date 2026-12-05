@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   type DatabaseIdentity,
+  formatDocumentTitle,
   useDatabaseDocumentTitle,
   useDatabaseIdentity,
 } from "./use-database-identity";
@@ -176,7 +177,7 @@ describe("useDatabaseDocumentTitle", () => {
 
     render();
 
-    expect(document.title).toBe("db.example.com:5432/app · Prisma Studio");
+    expect(document.title).toBe("app · db.example.com:5432 · Prisma Studio");
 
     act(() => {
       root.unmount();
@@ -238,5 +239,30 @@ describe("useDatabaseDocumentTitle", () => {
       root.unmount();
     });
     expect(document.title).toBe("Host page");
+  });
+});
+
+describe("formatDocumentTitle", () => {
+  it.each([
+    // The database name leads, so narrow tabs show the part that differs.
+    [
+      "localhost:39831/template1",
+      "template1 · localhost:39831 · Prisma Studio",
+    ],
+    ["db.example.com:5432/app", "app · db.example.com:5432 · Prisma Studio"],
+    ["db.example.com/app", "app · db.example.com · Prisma Studio"],
+    ["[::1]:5432/app", "app · [::1]:5432 · Prisma Studio"],
+    ["localhost/app", "app · localhost · Prisma Studio"],
+    // Anything else is the host's own wording or a bare name: kept as is.
+    ["template1", "template1 · Prisma Studio"],
+    ["dev.db", "dev.db · Prisma Studio"],
+    ["Acme / production", "Acme / production · Prisma Studio"],
+    ["acme/production", "acme/production · Prisma Studio"],
+    [
+      "Staging (db.example.com:5432/app)",
+      "Staging (db.example.com:5432/app) · Prisma Studio",
+    ],
+  ])("titles %s as %s", (label, title) => {
+    expect(formatDocumentTitle(label)).toBe(title);
   });
 });

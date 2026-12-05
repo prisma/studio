@@ -154,6 +154,89 @@ describe("formatDatabaseLabel", () => {
     ).not.toBe(formatDatabaseLabel("postgres://u:p@prod.example.com:5432/app"));
   });
 
+  describe("labels that are not URLs", () => {
+    it.each([
+      ["Host=db;Username=admin;Password=s3cr3t", "db"],
+      [
+        "Host=db.internal;Port=5432;Database=app;Username=admin;Password=s3cr3t",
+        "db.internal:5432/app",
+      ],
+      [
+        "Server=tcp:sql.example.com,1433;Initial Catalog=app;User ID=admin;Password=s3cr3t;Encrypt=True",
+        "sql.example.com:1433/app",
+      ],
+      [
+        "Data Source=sql.example.com;Initial Catalog=app;User Id=admin;PWD=s3cr3t",
+        "sql.example.com/app",
+      ],
+      ['Server=db;Password="s3;cr3t";Database=app', "db/app"],
+      [
+        "host=db.internal port=5432 dbname=app user=admin password=s3cr3t",
+        "db.internal:5432/app",
+      ],
+      [
+        "host=db.internal dbname=app password='s3 cr3t' user=admin",
+        "db.internal/app",
+      ],
+    ])("reduces the connection string %s to %s", (input, expected) => {
+      const label = formatDatabaseLabel(input);
+
+      expect(label).toBe(expected);
+      expectNoSecrets(label);
+    });
+
+    it.each([
+      ["db:5432/app user=admin password=s3cr3t", "db:5432/app"],
+      ["Staging PassWord=s3cr3t", "Staging"],
+      ["Staging (PASSWORD: s3cr3t)", "Staging"],
+      ["Staging pwd = s3cr3t", "Staging"],
+      ["Prod secret=s3cr3t", "Prod"],
+      ["Prod client_secret=s3cr3t", "Prod"],
+      ["Prod token=s3cr3t", "Prod"],
+      ["Prod access_token=s3cr3t", "Prod"],
+      ["Prod api_key=sk_live_123", "Prod"],
+      ["Prod apikey=sk_live_123", "Prod"],
+      ["Prod x-api-key: sk_live_123", "Prod"],
+      ["Prod username=admin", "Prod"],
+      ["Prod; user=admin; region=eu", "Prod"],
+    ])("drops %s from the first secret on, giving %s", (input, expected) => {
+      const label = formatDatabaseLabel(input);
+
+      expect(label).toBe(expected);
+      expectNoSecrets(label);
+    });
+
+    it.each([
+      "Password=s3cr3t",
+      "password=s3cr3t;user=admin",
+      "Username=admin;Password=s3cr3t",
+      "  PWD = s3cr3t ",
+      "token=s3cr3t",
+      "user=admin password='s3 cr3t'",
+    ])("returns null when nothing readable is left (%s)", (input) => {
+      expect(formatDatabaseLabel(input)).toBeNull();
+    });
+
+    it("keeps key=value labels that hold no connection fields or secrets", () => {
+      expect(formatDatabaseLabel("env=prod")).toBe("env=prod");
+      expect(formatDatabaseLabel("region=eu-central-1 tier=gold")).toBe(
+        "region=eu-central-1 tier=gold",
+      );
+    });
+
+    it("is idempotent", () => {
+      for (const input of [
+        "Host=db.internal;Port=5432;Database=app;Password=s3cr3t",
+        "host=db.internal dbname=app password=s3cr3t",
+        "db:5432/app user=admin password=s3cr3t",
+      ]) {
+        const once = formatDatabaseLabel(input);
+
+        expect(formatDatabaseLabel(once)).toBe(once);
+      }
+    });
+  });
+
   it.each([undefined, null, "", "   ", "postgres://admin:s3cr3t@"])(
     "returns null when nothing displayable is left (%s)",
     (input) => {

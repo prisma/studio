@@ -50,6 +50,32 @@ export function useDatabaseIdentity(): DatabaseIdentity | null {
 }
 
 /**
+ * A `host[:port]/database` label: a host (`localhost`, a dotted name, an IPv6
+ * literal, or anything with a port) and one path segment.
+ */
+const HOST_AND_DATABASE_PATTERN =
+  /^((?:localhost|\[[0-9a-f:.]+\]|[^\s/]*[.:][^\s/]*))\/([^\s/]+)$/i;
+
+/**
+ * The browser tab title for a database label.
+ *
+ * Tabs are narrow and cut the title from the end, so the part that differs
+ * between tabs comes first: a `host:port/database` label becomes
+ * `database · host:port · Prisma Studio`. The port stays, because local
+ * databases often share a name (every Prisma Postgres dev database is
+ * `template1`) and differ only by port. Any other label is the host's own
+ * wording or a bare name, and is kept as it is.
+ */
+export function formatDocumentTitle(label: string): string {
+  const hostAndDatabase = HOST_AND_DATABASE_PATTERN.exec(label);
+  const parts = hostAndDatabase
+    ? [hostAndDatabase[2], hostAndDatabase[1]]
+    : [label];
+
+  return [...parts, "Prisma Studio"].join(" · ");
+}
+
+/**
  * Studios on this page that currently own the tab title, oldest first, and
  * the host's title from before the first of them took over. The newest owner
  * shows its title; when owners leave, the next one (or the host) gets it back.
@@ -90,7 +116,7 @@ export function useDatabaseDocumentTitle() {
       hostTitle = document.title;
     }
 
-    const owner = { title: `${label} · Prisma Studio` };
+    const owner = { title: formatDocumentTitle(label) };
     titleOwners.push(owner);
     applyOwnedTitle();
 

@@ -2,15 +2,16 @@
  * Real-browser checks for the connected-database label (#353, #1187).
  *
  * These cover what the happy-dom unit tests cannot see: the tooltip opening on
- * real hover and keyboard focus, the real browser tab title, a long label
- * truncating in the real sidebar layout, and what actually reaches the page.
+ * real hover and keyboard focus, real Enter presses reaching the table view,
+ * the real browser tab title, a long label truncating in the real sidebar
+ * layout, and what actually reaches the page.
  *
  * By default this starts its own demos on free ports. With STUDIO_E2E_URL set,
  * only the default-demo checks run, against that demo.
  *
  * First run on a new machine: `pnpm exec playwright install chromium`.
  */
-import { type Browser, chromium, type Page } from "playwright";
+import { type Browser, chromium, type Locator, type Page } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { DEMO_START_TIMEOUT_MS, type RunningDemo, startDemo } from "./demo";
@@ -43,6 +44,9 @@ async function openStudio(url: string): Promise<Page> {
   return page;
 }
 
+const databaseRow = (page: Page): Locator =>
+  page.getByTestId("studio-database");
+
 async function expectNoSecrets(page: Page, url: string) {
   const html = await page.content();
   const config = await (await fetch(`${url}/api/config`)).text();
@@ -72,8 +76,13 @@ describe("with the demo's own database", () => {
     const page = await openStudio(url);
     const label = await page.getByTestId("studio-database-label").innerText();
 
-    expect(label).toMatch(/^localhost:\d+\/template1$/);
-    await expect.poll(() => page.title()).toBe(`${label} · Prisma Studio`);
+    const [, host] = /^(localhost:\d+)\/template1$/.exec(label) ?? [];
+
+    expect(host).toBeTruthy();
+    // The database name leads, so narrow tabs show the part that differs.
+    await expect
+      .poll(() => page.title())
+      .toBe(`template1 · ${host} · Prisma Studio`);
     await expectNoSecrets(page, url);
     await page.context().close();
   });
@@ -90,10 +99,40 @@ describe("with the demo's own database", () => {
     await page.keyboard.press("Escape");
     await page.getByRole("tooltip").waitFor({ state: "detached" });
 
-    await label.focus();
+    await databaseRow(page).focus();
     await expect
       .poll(() => page.getByRole("tooltip").innerText())
       .toContain("PostgreSQL database template1");
+    await page.context().close();
+  });
+
+  it("is plain text, not a button, and Enter on it leaves the table alone", async () => {
+    const page = await openStudio(url);
+    const row = databaseRow(page);
+
+    expect(await row.evaluate((node) => node.tagName)).toBe("DIV");
+    expect(await row.getAttribute("role")).toBeNull();
+    expect(await row.locator("button").count()).toBe(0);
+    expect(await page.getByRole("button", { name: /template1/ }).count()).toBe(
+      0,
+    );
+
+    // A focused grid cell, then keyboard focus on the label.
+    const cell = page.locator(
+      'td[data-grid-row-index="2"][data-grid-column-id="name"]',
+    );
+    await cell.click();
+    await page.waitForTimeout(400);
+    expect(await cell.getAttribute("data-focused")).toBe("true");
+    await row.focus();
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("ArrowDown");
+    await page.waitForTimeout(200);
+
+    expect(await page.locator('[data-studio-cell-editor="true"]').count()).toBe(
+      0,
+    );
+    expect(await cell.getAttribute("data-focused")).toBe("true");
     await page.context().close();
   });
 });
@@ -139,6 +178,47 @@ describe.skipIf(Boolean(process.env.STUDIO_E2E_URL))(
       const page = await openStudio(demo.url);
 
       expect(await page.title()).toBe("Studio + ppg demo (direct tcp)");
+      await page.context().close();
+    });
+  },
+);
+
+describe.skipIf(Boolean(process.env.STUDIO_E2E_URL))(
+  "with a key=value connection string as the host label",
+  () => {
+    let demo: RunningDemo;
+
+    beforeAll(async () => {
+      demo = await startDemo({
+        STUDIO_DEMO_DATABASE_LABEL:
+          "Host=db.internal;Port=5432;Database=app;Username=admin;Password=s3cr3t",
+      });
+    }, DEMO_START_TIMEOUT_MS + 30_000);
+
+    afterAll(() => {
+      demo?.stop();
+    });
+
+    it("shows only the host, port and database, in the sidebar and the tab title", async () => {
+      const page = await openStudio(demo.url);
+
+      expect(await page.getByTestId("studio-database-label").innerText()).toBe(
+        "db.internal:5432/app",
+      );
+      await expect
+        .poll(() => page.title())
+        .toBe("app · db.internal:5432 · Prisma Studio");
+
+      const html = await page.content();
+      const config = await (await fetch(`${demo.url}/api/config`)).text();
+
+      for (const secret of ["s3cr3t", "Password=", "Username="]) {
+        expect(html).not.toContain(secret);
+        expect(config).not.toContain(secret);
+      }
+      // The user name may appear in table data, so check where the label goes.
+      expect(await page.title()).not.toContain("admin");
+      expect(config).not.toContain("admin");
       await page.context().close();
     });
   },

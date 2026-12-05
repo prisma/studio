@@ -422,11 +422,10 @@ describe("Navigation", () => {
       root.render(<Navigation />);
     });
 
-    // The database and schema rows sit above the scrolling lists; only section
-    // headings stick.
+    // The schema picker sits above the scrolling lists; only section headings stick.
     const schemaPicker = container
       .querySelector('[role="combobox"]')
-      ?.closest('[data-testid="studio-location"]');
+      ?.closest("div.px-4");
     expect(schemaPicker).not.toBeNull();
     expect(schemaPicker?.className).not.toContain("sticky");
 
@@ -585,7 +584,7 @@ describe("Navigation", () => {
     container.remove();
   });
 
-  describe("connected database and schema", () => {
+  describe("connected database", () => {
     function renderNavigation(args: {
       databaseLabel?: string | null;
       databaseName?: string;
@@ -666,41 +665,29 @@ describe("Navigation", () => {
       };
     }
 
-    function getSchemaSwitcher(container: HTMLElement) {
-      const trigger = container.querySelector<HTMLButtonElement>(
-        '[data-testid="studio-location"] [role="combobox"]',
-      );
-
-      if (!trigger) {
-        throw new Error("Expected the schema switcher");
-      }
-
-      return trigger;
-    }
-
-    function getSchemaOptions() {
-      return Array.from(
-        document.body.querySelectorAll<HTMLElement>('[role="option"]'),
-      );
-    }
-
-    function getLocationLabels(container: HTMLElement) {
-      return Array.from(
-        container.querySelectorAll('[data-testid="studio-location"] dt'),
-      ).map((term) => term.textContent);
-    }
+    const databaseRow = (container: HTMLElement) =>
+      container.querySelector<HTMLElement>('[data-testid="studio-database"]');
+    const databaseLabel = (container: HTMLElement) =>
+      container.querySelector('[data-testid="studio-database-label"]')
+        ?.textContent;
 
     it("names the connected database above the schema picker", () => {
       const { container, cleanup } = renderNavigation({
         databaseName: "app_dev",
       });
+      const row = databaseRow(container);
+      const picker = container.querySelector('[role="combobox"]');
 
-      expect(getLocationLabels(container)).toEqual(["Database", "Schema"]);
+      expect(row?.textContent).toBe("Database:app_dev");
+      expect(databaseLabel(container)).toBe("app_dev");
+      expect(picker?.textContent).toContain("Schema:");
+      // The database comes first, then the schema picker.
       expect(
-        container.querySelector('[data-testid="studio-database-label"]')
-          ?.textContent,
-      ).toBe("app_dev");
-      expect(getSchemaSwitcher(container).textContent).toBe("public");
+        row && picker
+          ? row.compareDocumentPosition(picker) &
+              Node.DOCUMENT_POSITION_FOLLOWING
+          : 0,
+      ).toBeTruthy();
 
       cleanup();
     });
@@ -711,10 +698,56 @@ describe("Navigation", () => {
         databaseName: "postgres",
       });
 
-      expect(
-        container.querySelector('[data-testid="studio-database-label"]')
-          ?.textContent,
-      ).toBe("Acme / production");
+      expect(databaseLabel(container)).toBe("Acme / production");
+
+      cleanup();
+    });
+
+    it("is plain text that keyboard users can still reach, not a button", () => {
+      const { container, cleanup } = renderNavigation({
+        databaseName: "app_dev",
+      });
+      const row = databaseRow(container)!;
+
+      expect(row.tagName).toBe("DIV");
+      expect(row.getAttribute("role")).toBeNull();
+      expect(row.querySelector("button")).toBeNull();
+      expect(row.closest("button")).toBeNull();
+      expect(row.tabIndex).toBe(0);
+
+      cleanup();
+    });
+
+    it("keeps Enter and arrow keys from reaching the table view's grid keys", () => {
+      const { container, cleanup } = renderNavigation({
+        databaseName: "app_dev",
+      });
+      const row = databaseRow(container)!;
+
+      for (const key of ["Enter", "F2", "ArrowDown", "ArrowRight"]) {
+        const event = new KeyboardEvent("keydown", {
+          bubbles: true,
+          cancelable: true,
+          key,
+        });
+        act(() => {
+          row.dispatchEvent(event);
+        });
+        expect(event.defaultPrevented).toBe(true);
+      }
+
+      // Tab still moves focus on, and shortcuts still reach the page.
+      for (const init of [{ key: "Tab" }, { key: "k", metaKey: true }]) {
+        const event = new KeyboardEvent("keydown", {
+          bubbles: true,
+          cancelable: true,
+          ...init,
+        });
+        act(() => {
+          row.dispatchEvent(event);
+        });
+        expect(event.defaultPrevented).toBe(false);
+      }
 
       cleanup();
     });
@@ -722,126 +755,8 @@ describe("Navigation", () => {
     it("shows only the schema picker when the database has no name to report", () => {
       const { container, cleanup } = renderNavigation({});
 
-      expect(getLocationLabels(container)).toEqual(["Schema"]);
-      expect(
-        container.querySelector('[data-testid="studio-database-label"]'),
-      ).toBeNull();
-
-      cleanup();
-    });
-
-    it("switches schema from a searchable list like Console's branch switcher", () => {
-      const { container, cleanup, setSchemaParam, setTableParam } =
-        renderNavigation({
-          schemas: {
-            analytics: ["events", "sessions"],
-            billing: ["invoices"],
-            public: ["organizations"],
-          },
-        });
-      const trigger = getSchemaSwitcher(container);
-
-      expect(trigger.getAttribute("aria-expanded")).toBe("false");
-      expect(trigger.getAttribute("aria-labelledby")).toBeTruthy();
-
-      act(() => {
-        click(trigger);
-      });
-
-      expect(trigger.getAttribute("aria-expanded")).toBe("true");
-      const input = document.body.querySelector<HTMLInputElement>(
-        'input[placeholder="Find schema…"]',
-      );
-      expect(input).not.toBeNull();
-      expect(getSchemaOptions().map((option) => option.textContent)).toEqual([
-        "analytics",
-        "billing",
-        "public",
-      ]);
-      // The current schema is marked, like Console's current branch.
-      expect(
-        getSchemaOptions()
-          .filter((option) => option.dataset.current === "true")
-          .map((option) => option.textContent),
-      ).toEqual(["public"]);
-
-      act(() => {
-        inputText(input!, "ana");
-      });
-
-      expect(getSchemaOptions().map((option) => option.textContent)).toEqual([
-        "analytics",
-      ]);
-
-      act(() => {
-        click(getSchemaOptions()[0]!);
-      });
-
-      expect(setSchemaParam).toHaveBeenCalledWith("analytics");
-      expect(setTableParam).toHaveBeenCalledWith("events");
-      expect(trigger.getAttribute("aria-expanded")).toBe("false");
-
-      cleanup();
-    });
-
-    it("leaves focus where the user clicked when the list is dismissed outside", async () => {
-      const { container, cleanup } = renderNavigation({
-        schemas: { analytics: ["events"], public: ["organizations"] },
-      });
-      const trigger = getSchemaSwitcher(container);
-      const outsideInput = document.createElement("input");
-      document.body.appendChild(outsideInput);
-
-      act(() => {
-        click(trigger);
-      });
-      const searchInput = document.body.querySelector<HTMLInputElement>(
-        'input[placeholder="Find schema…"]',
-      )!;
-      // A click inside the list, then a click on an input outside it.
-      act(() => {
-        searchInput.dispatchEvent(
-          new PointerEvent("pointerdown", { bubbles: true, button: 0 }),
-        );
-      });
-      act(() => {
-        outsideInput.dispatchEvent(
-          new PointerEvent("pointerdown", { bubbles: true, button: 0 }),
-        );
-        outsideInput.focus();
-      });
-      // Radix restores focus on close after the current task.
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 0));
-      });
-
-      expect(trigger.getAttribute("aria-expanded")).toBe("false");
-      expect(document.activeElement).toBe(outsideInput);
-
-      outsideInput.remove();
-      cleanup();
-    });
-
-    it("keeps the current table when the current schema is picked again", () => {
-      const { container, cleanup, setSchemaParam, setTableParam } =
-        renderNavigation({
-          schemas: { analytics: ["events"], public: ["organizations"] },
-        });
-      const trigger = getSchemaSwitcher(container);
-
-      act(() => {
-        click(trigger);
-      });
-      const current = getSchemaOptions().find(
-        (option) => option.dataset.current === "true",
-      );
-      act(() => {
-        click(current!);
-      });
-
-      expect(setSchemaParam).not.toHaveBeenCalled();
-      expect(setTableParam).not.toHaveBeenCalled();
-      expect(trigger.getAttribute("aria-expanded")).toBe("false");
+      expect(databaseRow(container)).toBeNull();
+      expect(container.querySelector('[role="combobox"]')).not.toBeNull();
 
       cleanup();
     });
@@ -852,9 +767,7 @@ describe("Navigation", () => {
         hasResolvedIntrospection: false,
       });
 
-      expect(
-        container.querySelector('[data-testid="studio-database-label"]'),
-      ).toBeNull();
+      expect(databaseRow(container)).toBeNull();
 
       cleanup();
     });
