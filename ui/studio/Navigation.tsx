@@ -1183,7 +1183,9 @@ function DatabaseLabel(props: { database: DatabaseIdentity }) {
         <TooltipTrigger asChild>
           <div
             data-testid="studio-database"
-            // Focusable for the tooltip only: it has no action.
+            // Focusable for the tooltip only: it has no action, so it is not a
+            // button (see Architecture/non-standard-ui.md).
+            // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
             tabIndex={0}
             className="flex h-7 min-w-0 items-center gap-1 rounded-md px-[13px] text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
             onKeyDown={(event) => {
