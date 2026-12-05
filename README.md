@@ -688,6 +688,7 @@ push to `main`. Each check is a separate job, so a red X names what failed:
 | `typecheck`    | `pnpm typecheck`                           | any TypeScript error                      |
 | `lint`         | `pnpm lint --max-warnings 176`             | any ESLint error, or more warnings than the cap |
 | `test`         | `pnpm test --run`                          | any failing Vitest test (MySQL tests skip) |
+| `build`        | `pnpm build` then `pnpm check:exports`     | a broken bundle or package export map     |
 | `test (mysql)` | `pnpm test:data:mysql --run`               | any failing MySQL data test, run against a MySQL 8.0 service container |
 
 The lint warning cap is today's warning count, so warnings can't grow. When you
