@@ -222,4 +222,45 @@ describe("SelectionExportMenu", () => {
 
     view.cleanup();
   });
+
+  it.each([
+    { label: "NULL", value: null },
+    { label: "an empty string", value: "" },
+  ])(
+    "replaces the clipboard when copying csv of a single cell holding $label without the header",
+    async ({ value }) => {
+      const writeText = vi.fn().mockResolvedValue(undefined);
+
+      vi.stubGlobal("navigator", {
+        ...navigator,
+        clipboard: { writeText },
+      });
+
+      const view = renderMenu({
+        cellSelectionRange: {
+          columnEnd: 1,
+          columnStart: 1,
+          rowEnd: 0,
+          rowStart: 0,
+        },
+        rows: [{ __ps_rowid: "row-1", email: value, id: "user_1" }],
+      });
+
+      dispatchPointerClick(findButtonByText("Copy as"));
+      await flush();
+
+      const headerToggle = Array.from(
+        document.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]'),
+      ).find((item) => item.textContent?.trim() === "include column header");
+      dispatchPointerClick(headerToggle);
+      await flush();
+      expect(headerToggle?.getAttribute("aria-checked")).toBe("false");
+
+      dispatchPointerClick(findMenuItemByText("copy csv"));
+
+      expect(writeText).toHaveBeenCalledWith("");
+
+      view.cleanup();
+    },
+  );
 });
