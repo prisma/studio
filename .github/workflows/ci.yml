@@ -94,8 +94,9 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      # Vitest runs once, without watching, because GitHub sets CI=true.
       - name: Test
-        run: pnpm test --run
+        run: pnpm test
 
   # The same build and export check `prepublishOnly` runs, so a broken bundle
   # or export map fails here instead of at publish time.
@@ -127,25 +128,30 @@ jobs:
         run: pnpm check:exports
 
   # The MySQL data tests skip without a server, so `test` above never runs them.
-  # This job gives them a throwaway MySQL 8.0 container (same version as
-  # docker-compose.yml), pinned by digest.
+  # This job runs them against the same Vitess test server as the `vitess`
+  # service in docker-compose.yml (their snapshots expect Vitess keyspace
+  # names), pinned by digest because the `mysql80` tag is rebuilt in place.
   test-mysql:
     name: test (mysql)
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     services:
-      mysql:
-        image: mysql:8.0.40@sha256:d58ac93387f644e4e040c636b8f50494e78e5afc27ca0a87348b2f577da2b7ff
+      vitess:
+        image: vitess/vttestserver:mysql80@sha256:a9e749762b198c27b6f65902f1b6bc8ed0af435b4ba43b182b7527af25d7228a
         env:
-          MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
-          MYSQL_DATABASE: studio
+          PORT: "15303"
+          KEYSPACES: studio
+          NUM_SHARDS: "1"
+          MYSQL_BIND_HOST: 0.0.0.0
+          VTCOMBO_BIND_HOST: 0.0.0.0
         ports:
-          - 3306:3306
+          - 15306:15306
         options: >-
-          --health-cmd "mysqladmin ping -h 127.0.0.1"
+          --health-cmd "mysql -h127.0.0.1 -P15306 -uroot -e 'SELECT 1'"
           --health-interval 5s
           --health-timeout 5s
-          --health-retries 30
+          --health-retries 60
+          --health-start-period 30s
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -165,5 +171,5 @@ jobs:
 
       - name: Test MySQL data layer
         env:
-          STUDIO_MYSQL_TEST_URL: mysql://root@127.0.0.1:3306/studio
-        run: pnpm test:data:mysql --run
+          STUDIO_MYSQL_TEST_URL: mysql://root@127.0.0.1:15306/studio
+        run: pnpm test:data:mysql
