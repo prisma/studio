@@ -207,6 +207,48 @@ describe("formatDatabaseLabel", () => {
     });
 
     it.each([
+      ["Prod pass=abc", "Prod"],
+      ["Prod pw=abc", "Prod"],
+      ["Prod PWD: abc", "Prod"],
+      ["Prod accesskey=AKIA123", "Prod"],
+      ["Prod access_key=AKIA123", "Prod"],
+      ["Prod aws-secret-access-key=abc", "Prod"],
+      ["Prod auth=abc", "Prod"],
+      ["Prod auth_token=abc", "Prod"],
+      ["Prod authorization=abc", "Prod"],
+      ["Prod credentials=abc", "Prod"],
+      ["Prod credential: abc", "Prod"],
+      ["prod (key: abc)", "prod"],
+      ["Prod private_key=abc", "Prod"],
+      ["Prod Bearer abc123def", "Prod"],
+      ["Prod bearer abc123def", "Prod"],
+      ["Prod (Authorization: Bearer abc123def)", "Prod"],
+    ])("drops %s from the secret on, giving %s", (input, expected) => {
+      const label = formatDatabaseLabel(input);
+
+      expect(label).toBe(expected);
+      expect(label).not.toMatch(/abc|AKIA/);
+    });
+
+    it.each([
+      "Keystone prod",
+      "Authors DB",
+      "Bypass replica",
+      "Passport service",
+      "Tokyo prod",
+      "Bearer Analytics",
+      // Words that merely end in or contain a secret word, before `=`/`:`.
+      "Turkey: eu-west",
+      "Bypass: replica",
+      "OAuth: SSO",
+      "Authors: Ann",
+      "Keystone=prod",
+      "Monkey=test",
+    ])("keeps %s, which holds no secret", (input) => {
+      expect(formatDatabaseLabel(input)).toBe(input);
+    });
+
+    it.each([
       "Password=s3cr3t",
       "password=s3cr3t;user=admin",
       "Username=admin;Password=s3cr3t",
@@ -215,6 +257,11 @@ describe("formatDatabaseLabel", () => {
       "user=admin password='s3 cr3t'",
     ])("returns null when nothing readable is left (%s)", (input) => {
       expect(formatDatabaseLabel(input)).toBeNull();
+    });
+
+    it("cuts a generic secret key even when its value is harmless", () => {
+      // The accepted cost of treating `key:` and `auth:` as secrets.
+      expect(formatDatabaseLabel("Shard key: region")).toBe("Shard");
     });
 
     it("keeps key=value labels that hold no connection fields or secrets", () => {

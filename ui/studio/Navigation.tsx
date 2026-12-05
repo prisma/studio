@@ -1185,12 +1185,12 @@ function DatabaseLabel(props: { database: DatabaseIdentity }) {
 
   return (
     <div className="flex min-w-0 flex-col gap-1 pb-2">
-      <span
+      <h2
         data-testid="studio-database-heading"
         className={sidebarHeadingClasses}
       >
         Database
-      </span>
+      </h2>
       <TooltipProvider delayDuration={300}>
         <Tooltip>
           <TooltipTrigger asChild>

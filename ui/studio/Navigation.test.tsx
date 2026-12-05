@@ -687,6 +687,9 @@ describe("Navigation", () => {
       // A heading in the same type as the sidebar's "Studio" heading, with the
       // name on its own line underneath.
       expect(heading?.textContent).toBe("Database");
+      // The same element and level as "Studio", so screen readers list it.
+      expect(heading?.tagName).toBe(studioHeading?.tagName);
+      expect(heading?.tagName).toBe("H2");
       expect(heading?.className).toBe(studioHeading?.className);
       expect(row?.textContent).toBe("app_dev");
       expect(heading && row ? heading.contains(row) : true).toBe(false);

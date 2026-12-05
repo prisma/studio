@@ -18,11 +18,19 @@
  *   `host=db password=…`) becomes `host:port/database` built from its host,
  *   port and database fields only. Every other field is dropped, and when it
  *   names no host or database the label is dropped entirely.
- * - Other plain text is kept up to the first secret: a `password`, `pwd`,
- *   `secret`, `token`, `api_key`/`apikey` or user-name key followed by `=` or
- *   `:` (any case, e.g. `PassWord=…`, `client_secret: …`). That key and
- *   everything after it are dropped, since its value may hold spaces or
- *   quotes and cannot be bounded safely. Words that hold credentials
+ * - Other plain text is kept up to the first secret, in any case: a key
+ *   followed by `=` or `:` that holds a secret or a user name, or a
+ *   `Bearer <token>`. A key holds a secret when one of its whole parts
+ *   (split on `_`, `-`, `.`) is `pass`, `passwd`, `password`, `pw`, `pwd`,
+ *   `secret(s)`, `token`, `auth`, `key`, `credential(s)`, `apikey` or
+ *   `accesskey` (so `access_key`, `x-api-key`, `private_key`), or when it
+ *   contains `password`, `passwd`, `secret`, `token`, `credential`, `apikey`,
+ *   `accesskey`, `privatekey` or `authorization` anywhere (`sslpassword`,
+ *   `client_secret`). Short words only match a whole part, so `Turkey:`,
+ *   `Bypass:` and `OAuth:` are kept. User-name keys are `user`, `username`,
+ *   `user id`, `uid` and `login`. That key and everything after it are
+ *   dropped, since its value may hold spaces or quotes and cannot be bounded
+ *   safely. Words that hold credentials
  *   (`user:password@…`) and query strings (`?key=value`) are dropped too.
  *
  * When the connection's fields are available, prefer building the label from
@@ -54,23 +62,94 @@ const TRAILING_PUNCTUATION_PATTERN = /[)\]}>,.;:'"]+$/;
 /** Opening punctuation left dangling when what follows it is dropped. */
 const DANGLING_OPENER_PATTERN = /[\s([{<:,;?'"&|-]+$/;
 
+/** A `key=` or `key:` in plain text. `User ID` and `User Name` may hold a space. */
+const KEY_PATTERN =
+  /(^|[^a-z0-9_.-])([a-z][a-z0-9_.-]*(?: (?:id|name))?)\s*[=:]/gi;
+
 /**
- * A key that holds a secret or a user name, followed by `=` or `:`. Keys may
- * carry a prefix (`client_secret`, `sslpassword`, `x-api-key`).
+ * Whole words (or `_`/`-`/`.`-separated parts of a key) that hold a secret.
+ * Short words only match a whole part, so `Turkey:`, `Bypass:` and `OAuth:`
+ * are not cut while `key:`, `access_key=` and `x-api-key:` are.
  */
-const SECRET_KEY_PATTERN =
-  /(^|[^a-z0-9])(?:[a-z0-9_-]*(?:password|passwd|pwd|secret|token|api[_-]?key)|user(?:[ _-]?(?:name|id))?|uid|login)\s*[=:]/i;
+const SECRET_KEY_PARTS = new Set([
+  "accesskey",
+  "apikey",
+  "auth",
+  "credential",
+  "credentials",
+  "key",
+  "pass",
+  "passwd",
+  "password",
+  "pw",
+  "pwd",
+  "secret",
+  "secrets",
+  "token",
+]);
+
+/** Long, unambiguous words that hold a secret wherever they appear in a key. */
+const SECRET_KEY_WORD_PATTERN =
+  /password|passwd|secret|token|credential|apikey|accesskey|privatekey|authorization/;
+
+/** Keys that hold a user name. */
+const USER_KEYS = new Set(["login", "uid", "user", "userid", "username"]);
+
+/**
+ * `Bearer <token>`. A token holds a digit or token punctuation, or is long,
+ * so a name such as `Bearer Analytics` is kept.
+ */
+const BEARER_PATTERN = /(^|[^a-z0-9])bearer\s+(?=\S*[0-9._~+/=-]|[a-z]{20,})/i;
+
+function isSecretKey(key: string): boolean {
+  const lower = key.toLowerCase();
+  const compact = lower.replace(/[\s_.-]/g, "");
+
+  return (
+    USER_KEYS.has(compact) ||
+    lower.split(/[\s_.-]+/).some((part) => SECRET_KEY_PARTS.has(part)) ||
+    SECRET_KEY_WORD_PATTERN.test(compact)
+  );
+}
+
+/**
+ * Where the first secret in plain text starts: a key that holds a secret or a
+ * user name, followed by `=` or `:`, or a `Bearer` token.
+ *
+ * @returns the index to cut at, or `-1` when there is none.
+ */
+function findSecret(text: string): number {
+  let cut = -1;
+
+  for (const match of text.matchAll(KEY_PATTERN)) {
+    if (isSecretKey(match[2] ?? "")) {
+      cut = (match.index ?? 0) + (match[1] ?? "").length;
+      break;
+    }
+  }
+
+  const bearer = BEARER_PATTERN.exec(text);
+
+  if (bearer) {
+    const index = bearer.index + (bearer[1] ?? "").length;
+    cut = cut === -1 ? index : Math.min(cut, index);
+  }
+
+  return cut;
+}
 
 function formatText(text: string): string {
   const start = URL_START_PATTERN.exec(text);
   const head = start ? text.slice(0, start.index) : text;
-  const secret = SECRET_KEY_PATTERN.exec(head);
+  const secret = findSecret(head);
 
   // A secret's value may hold spaces, quotes or a URL, so nothing after its
   // key can be shown.
-  if (secret) {
-    const kept = head.slice(0, secret.index + (secret[1] ?? "").length);
-    return formatPlainText(kept).replace(DANGLING_OPENER_PATTERN, "");
+  if (secret !== -1) {
+    return formatPlainText(head.slice(0, secret)).replace(
+      DANGLING_OPENER_PATTERN,
+      "",
+    );
   }
 
   if (!start) {
@@ -106,7 +185,6 @@ const HOST_KEYS = new Set([
 ]);
 const PORT_KEYS = new Set(["port"]);
 const DATABASE_KEYS = new Set(["database", "db", "dbname", "initialcatalog"]);
-const USER_KEYS = new Set(["login", "uid", "user", "userid", "username"]);
 
 /** ADO.NET: `Key Name=value;`, values optionally quoted (`""`/`''` escapes). */
 const SEMICOLON_PAIR_PATTERN =
@@ -136,7 +214,7 @@ function formatConnectionString(text: string): string | null | undefined {
         PORT_KEYS.has(key) ||
         DATABASE_KEYS.has(key) ||
         USER_KEYS.has(key) ||
-        SECRET_KEY_PATTERN.test(`${key}=`),
+        isSecretKey(key),
     )
   ) {
     return undefined;

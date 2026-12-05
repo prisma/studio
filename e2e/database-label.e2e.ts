@@ -76,6 +76,11 @@ describe("with the demo's own database", () => {
     const page = await openStudio(url);
     const label = await page.getByTestId("studio-database-label").innerText();
 
+    // Announced as a heading, like "Studio" and "Tables".
+    expect(
+      await page.getByRole("heading", { level: 2, name: "Database" }).count(),
+    ).toBe(1);
+
     const [, host] = /^template1 · (localhost:\d+)$/.exec(label) ?? [];
 
     // The database name leads, so the sidebar and narrow tabs keep the part
