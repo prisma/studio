@@ -57,3 +57,48 @@ export function formatDatatypeName(
 
   return isArray ? `${alias}[]` : alias;
 }
+
+export interface ColumnTypeDescription {
+  /**
+   * The storage affinity, set only when it tells the user something the
+   * label does not: the declared type maps to a different affinity, or the
+   * column has no declared type. `null` otherwise.
+   */
+  affinity: string | null;
+  /** The declared type exactly as written, or `null` for untyped columns. */
+  declaredType: string | null;
+  /** The type to show next to the column name. */
+  label: string;
+}
+
+/**
+ * Describes a column's type for display, preferring what the user declared.
+ *
+ * In SQLite a column's declared type (`datetime`, `varchar(255)`) differs
+ * from the affinity SQLite derives from it (`NUMERIC`, `TEXT`). The declared
+ * type is what the user wrote, so it is the label; the affinity is secondary
+ * and only returned when it differs. SQLite columns declared without a type
+ * have no declared type, so they fall back to their affinity (`BLOB`).
+ *
+ * Dialects that don't set an affinity get {@link formatDatatypeName} as
+ * before. Display-only: never use the returned values for type logic or SQL.
+ */
+export function describeColumnType(
+  datatype: Pick<DataType, "affinity" | "name" | "schema">,
+): ColumnTypeDescription {
+  const declaredType = datatype.name.trim() || null;
+  const affinity = datatype.affinity?.trim() || null;
+
+  if (!declaredType) {
+    return { affinity, declaredType: null, label: affinity ?? "" };
+  }
+
+  return {
+    affinity:
+      affinity && affinity.toLowerCase() !== declaredType.toLowerCase()
+        ? affinity
+        : null,
+    declaredType,
+    label: formatDatatypeName(datatype),
+  };
+}

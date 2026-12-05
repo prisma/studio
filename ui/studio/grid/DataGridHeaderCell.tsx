@@ -8,7 +8,7 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "../../components/ui/tooltip";
-import { formatDatatypeName } from "../../lib/datatype-display";
+import { describeColumnType } from "../../lib/datatype-display";
 import { ColumnBadge } from "../ColumnBadge";
 
 function HeaderTooltipIcon(props: { children: ReactNode; tooltip: ReactNode }) {
@@ -24,6 +24,40 @@ function HeaderTooltipIcon(props: { children: ReactNode; tooltip: ReactNode }) {
         </TooltipTrigger>
         <TooltipContent side="bottom" className="text-xs">
           {tooltip}
+        </TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
+  );
+}
+
+/**
+ * The column's type next to its name: the declared type, with SQLite's
+ * affinity in a tooltip when it differs (see {@link describeColumnType}).
+ */
+function ColumnTypeText(props: { datatype: Column["datatype"] }) {
+  const { affinity, declaredType, label } = describeColumnType(props.datatype);
+  const text = (
+    <span
+      data-column-type-label=""
+      className="min-w-0 truncate lowercase text-muted-foreground"
+    >
+      {label}
+    </span>
+  );
+
+  if (!affinity) {
+    return text;
+  }
+
+  return (
+    <TooltipProvider delayDuration={120}>
+      <Tooltip>
+        <TooltipTrigger asChild>{text}</TooltipTrigger>
+        <TooltipContent side="bottom" className="text-xs">
+          <p className={declaredType ? "font-mono" : undefined}>
+            {declaredType ?? "No declared type"}
+          </p>
+          <p className="text-muted-foreground">SQLite affinity: {affinity}</p>
         </TooltipContent>
       </Tooltip>
     </TooltipProvider>
@@ -85,9 +119,7 @@ export function DataGridHeaderCell({ column }: { column: Column }) {
         </HeaderTooltipIcon>
       )}
       <span className="min-w-0 truncate font-medium">{name}</span>
-      <span className="min-w-0 truncate lowercase text-muted-foreground">
-        {datatype.affinity || formatDatatypeName(datatype)}
-      </span>
+      <ColumnTypeText datatype={datatype} />
     </div>
   );
 }

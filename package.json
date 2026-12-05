@@ -160,6 +160,7 @@
     "demo:ppg": "bun demo/ppg-dev/server.ts",
     "demo:ppg:build": "rm -rf demo/ppg-dev/bundle && bun build demo/ppg-dev/server.ts --target bun --outdir demo/ppg-dev/bundle",
     "demo:ppg:bundle": "pnpm demo:ppg:build && bun demo/ppg-dev/bundle/server.js",
+    "demo:sqlite": "bun demo/sqlite-dev/server.ts",
     "demo:ppg:seed-scale": "bun demo/ppg-dev/seed-streams-scale.ts",
     "lint": "eslint --cache --cache-location ./node_modules/.cache/eslint .",
     "lint:fix": "eslint --fix --cache --cache-location ./node_modules/.cache/eslint .",
