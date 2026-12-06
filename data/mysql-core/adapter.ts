@@ -304,11 +304,13 @@ export function createMySQLAdapter(
           );
         });
 
-        // TODO: handle classic partial filter object cases (e.g. uuid) here or before requesting from adapter.
+        // MySQL has no RETURNING, so Studio reads new rows back by primary key.
+        // It can only learn a key MySQL generated for AUTO_INCREMENT columns,
+        // so other key columns must be filled in. Nothing is written.
         if (!autoincrementColumn && hasPartialFilterObjects) {
           return createMySQLAdapterError({
             error: new Error(
-              "Cannot proceed with the insertion, some rows cannot be refetched after insertion.",
+              getMissingPrimaryKeyMessage({ columns, filterObjects }),
             ),
             query: getInsertQuery(details, otherRequirements),
           });
@@ -460,10 +462,20 @@ export function createMySQLAdapter(
         }
 
         if (errors.length > 0) {
+          // Show MySQL's own reason (for example "Field 'name' doesn't have a
+          // default value"), not only which rows failed.
+          if (results.length === 1) {
+            return [errors[0]![1]];
+          }
+
+          const reasons = [
+            ...new Set(errors.map(([, error]) => error.message)),
+          ].join(" ");
+
           return createMySQLAdapterError({
             error: new AggregateError(
               errors.map(([, error]) => error),
-              `Row${errors.length > 1 ? "s" : ""} ${errors.map(([index]) => index).join(", ")} could not be inserted or refetched.`,
+              `Row${errors.length > 1 ? "s" : ""} ${errors.map(([index]) => index + 1).join(", ")} could not be saved: ${reasons}`,
             ),
             query: query!,
           });
@@ -789,6 +801,28 @@ export function mockIntrospect() {
     filterOperators: FilterOperator[];
     query: Query;
   } satisfies AdapterIntrospectResult;
+}
+
+function getMissingPrimaryKeyMessage(args: {
+  columns: Table["columns"];
+  filterObjects: Record<string, unknown>[];
+}): string {
+  const { columns, filterObjects } = args;
+  const pkColumnNames = Object.values(columns)
+    .filter((column) => column.pkPosition != null)
+    .sort((a, b) => a.pkPosition! - b.pkPosition!)
+    .map((column) => column.name);
+
+  if (pkColumnNames.length === 0) {
+    return "Studio can't add rows to this MySQL table because it has no primary key to find the new rows by.";
+  }
+
+  const missing = pkColumnNames.filter((name) =>
+    filterObjects.some((filterObject) => filterObject[name] == null),
+  );
+  const names = missing.map((name) => `"${name}"`).join(", ");
+
+  return `Enter a value for ${names} before saving. Studio finds a new row by its primary key, and MySQL only reports generated keys back for AUTO_INCREMENT columns. Nothing was saved.`;
 }
 
 function joinSequence(

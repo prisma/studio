@@ -5,6 +5,10 @@ import { DEFAULT_ARRAY_DISPLAY, DEFAULT_JSON } from "../../../data/defaults";
 import { usePopoverActions } from "../../components/ui/popover-cell";
 import type { CellEditNavigationDirection } from "./get-input";
 import { InputActions } from "./InputActions";
+import {
+  InsertExplicitValueActions,
+  prefillsRequiredPlaceholder,
+} from "./insert-empty-value";
 import { useInput } from "./use-input";
 
 export interface JsonInputProps {
@@ -33,22 +37,16 @@ export function JsonInput(props: JsonInputProps) {
     startEmpty,
     value,
   } = props;
-  const { datatype, defaultValue, fkColumn, isRequired, nullable } = column;
+  const { datatype, isRequired, nullable } = column;
+  const prefill = prefillsRequiredPlaceholder(column, context);
   const { isArray } = datatype;
 
   const valueAsString = useMemo(
-    () =>
-      value == null
-        ? context === "insert" && isRequired && !fkColumn
-          ? isArray
-            ? DEFAULT_ARRAY_DISPLAY
-            : DEFAULT_JSON
-          : ""
-        : JSON.stringify(value, null, 2),
-    [context, fkColumn, isArray, isRequired, value],
+    () => (value == null ? "" : JSON.stringify(value, null, 2)),
+    [value],
   );
   const emptyValue =
-    context === "insert" && defaultValue != null
+    context === "insert"
       ? undefined
       : nullable
         ? null
@@ -64,7 +62,7 @@ export function JsonInput(props: JsonInputProps) {
     onNavigate,
     onSave: () => {
       const currentValueForComparison =
-        !currentValue && isRequired && !fkColumn
+        !currentValue && prefill
           ? isArray
             ? DEFAULT_ARRAY_DISPLAY
             : DEFAULT_JSON
@@ -117,7 +115,16 @@ export function JsonInput(props: JsonInputProps) {
             : undefined
         }
         showSave={showSaveAction}
-      />
+      >
+        {!currentValue ? (
+          <InsertExplicitValueActions
+            column={column}
+            context={context}
+            disabled={readonly}
+            onSubmit={onSubmit}
+          />
+        ) : null}
+      </InputActions>
     </div>
   );
 }

@@ -6,6 +6,10 @@ import { Label } from "../../components/ui/label";
 import { usePopoverActions } from "../../components/ui/popover-cell";
 import type { CellEditNavigationDirection } from "./get-input";
 import { InputActions } from "./InputActions";
+import {
+  InsertExplicitValueActions,
+  prefillsRequiredPlaceholder,
+} from "./insert-empty-value";
 import { useInput } from "./use-input";
 
 export interface NumericInputProps {
@@ -30,20 +34,12 @@ export function NumericInput(props: NumericInputProps) {
     showSaveAction,
     value,
   } = props;
-  const { defaultValue, fkColumn, isRequired } = column;
+  const { isRequired } = column;
+  const prefill = prefillsRequiredPlaceholder(column, context);
 
   const valueAsString =
-    value == null
-      ? isRequired && !fkColumn
-        ? String(DEFAULT_NUMERIC)
-        : ""
-      : String(value);
-  const emptyValue =
-    context === "insert" && defaultValue != null
-      ? undefined
-      : isRequired && !fkColumn
-        ? 0
-        : null;
+    value == null ? (prefill ? String(DEFAULT_NUMERIC) : "") : String(value);
+  const emptyValue = context === "insert" ? undefined : prefill ? 0 : null;
 
   const { setValue: setCurrentValue, value: currentValue } = useInput({
     initialValue: initialDraft ?? valueAsString,
@@ -68,9 +64,7 @@ export function NumericInput(props: NumericInputProps) {
     onNavigate,
     onSave: () => {
       const currentValueForComparison =
-        !currentValue && isRequired && !fkColumn
-          ? String(DEFAULT_NUMERIC)
-          : currentValue;
+        !currentValue && prefill ? String(DEFAULT_NUMERIC) : currentValue;
 
       if (currentValueForComparison !== valueAsString) {
         if (currentValue === "") {
@@ -127,7 +121,16 @@ export function NumericInput(props: NumericInputProps) {
             : undefined
         }
         showSave={showSaveAction}
-      />
+      >
+        {currentValue === "" ? (
+          <InsertExplicitValueActions
+            column={column}
+            context={context}
+            disabled={readonly}
+            onSubmit={onSubmit}
+          />
+        ) : null}
+      </InputActions>
     </div>
   );
 }

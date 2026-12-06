@@ -108,6 +108,11 @@ Failure diagnostics MUST include:
 
 `studio_launched` MUST only be emitted once per adapter lifecycle, even if introspection is manually refetched successfully multiple times.
 
+## Column Defaults Contract
+
+`Column.defaultValue` is the database's own default expression, as the database reports it: `pg_get_expr(adbin)` on PostgreSQL (for example `now()`, `gen_random_uuid()`, `'User'::user_role`), `information_schema.COLUMNS.COLUMN_DEFAULT` on MySQL (literals unquoted, expressions such as `uuid()`), and `pragma table_xinfo.dflt_value` on SQLite. It is display data only: inserts leave untouched columns out instead of sending the expression (see `cell-editing.md`, Insert-Row Defaults Contract), so a hostile default string can never become SQL.
+Identity and serial columns are `isAutoincrement`, generated columns are `isComputed`, and `isRequired` means NOT NULL with neither a default nor database generation. Defaults that only Prisma Client applies (`cuid()`, `ulid()`, `uuid()`, `nanoid()`, `@updatedAt`) are not in the database and are not introspected.
+
 ## Testing Requirements
 
 Changes to this subsystem MUST include tests for:

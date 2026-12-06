@@ -26,7 +26,7 @@ import type { Either } from "../type-utils";
 import { determineColumnMetadata } from "./datatype";
 import {
   getDeleteQuery,
-  getInsertQuery,
+  getInsertQueries,
   getSelectQuery,
   getUpdateQuery,
 } from "./dml";
@@ -183,12 +183,48 @@ export function createSQLiteAdapter(
       options,
     ): Promise<Either<AdapterError, AdapterInsertResult>> {
       try {
-        const query = getInsertQuery(details, otherRequirements);
+        const queries = getInsertQueries(details, otherRequirements);
+        const query = joinQueries(queries);
 
-        const [error, rows] = await executor.execute(query, options);
+        if (queries.length === 1) {
+          const [error, rows] = await executor.execute(queries[0]!, options);
 
-        if (error) {
-          return createSQLiteAdapterError({ error, query });
+          if (error) {
+            return createSQLiteAdapterError({ error, query });
+          }
+
+          return [null, { rows, query }];
+        }
+
+        // Rows that leave different columns untouched need their own
+        // statements (see `getInsertQueries`). Run them atomically where the
+        // executor can, so a failing row does not leave earlier rows behind.
+        if (typeof executor.executeTransaction === "function") {
+          const [error, results] = await executor.executeTransaction(
+            queries,
+            options,
+          );
+
+          if (error) {
+            return createSQLiteAdapterError({ error, query });
+          }
+
+          return [
+            null,
+            { rows: results.flat() as AdapterInsertResult["rows"], query },
+          ];
+        }
+
+        const rows: AdapterInsertResult["rows"] = [];
+
+        for (const insertQuery of queries) {
+          const [error, result] = await executor.execute(insertQuery, options);
+
+          if (error) {
+            return createSQLiteAdapterError({ error, query: insertQuery });
+          }
+
+          rows.push(...result);
         }
 
         return [null, { rows, query }];
@@ -485,4 +521,15 @@ export function mockIntrospect() {
     filterOperators: FilterOperator[];
     query: Query;
   } satisfies AdapterIntrospectResult;
+}
+
+function joinQueries(queries: Query<unknown>[]): Query<unknown> {
+  if (queries.length === 1) {
+    return queries[0]!;
+  }
+
+  return {
+    parameters: queries.flatMap((query) => query.parameters),
+    sql: queries.map((query) => query.sql).join(";\n"),
+  };
 }

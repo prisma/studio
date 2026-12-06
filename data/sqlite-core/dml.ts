@@ -17,6 +17,8 @@ import {
   type BuilderRequirements,
   compile,
   getSelectFilterExpression,
+  groupRowsByTouchedColumns,
+  isUntouchedRow,
 } from "../query";
 import type { BigIntString } from "../type-utils";
 import { getSQLiteBuilder } from "./builder";
@@ -157,7 +159,11 @@ export function getDeleteQuery(
 }
 
 /**
- * Inserts one or more rows into a table and returns the inserted rows along with their `ctid`.
+ * Inserts rows that all touch the same columns, and returns them.
+ *
+ * SQLite has no `DEFAULT` keyword inside `VALUES`, so callers with rows that
+ * touch different columns must use `getInsertQueries`. A row that touches no
+ * column at all is written with `DEFAULT VALUES`.
  */
 export function getInsertQuery(
   details: AdapterInsertDetails,
@@ -170,20 +176,40 @@ export function getInsertQuery(
 
   const builder =
     getSQLiteBuilder<Record<string, Record<string, unknown>>>(requirements);
+  const insert = builder.insertInto(tableName);
 
   return compile(
-    builder
-      .insertInto(tableName)
-      .values(
-        applyTransformations({
-          columns,
-          context: "insert",
-          supportsDefaultKeyword: false,
-          values: rows,
-        }),
-      )
+    (rows.length === 1 && isUntouchedRow(rows[0]!)
+      ? insert.defaultValues()
+      : insert.values(
+          applyTransformations({
+            columns,
+            context: "insert",
+            supportsDefaultKeyword: false,
+            values: rows,
+          }),
+        )
+    )
       .returning(Object.keys(columns))
       .returning(getCurrentTimestampMillis().as("__ps_inserted_at__")),
+  );
+}
+
+/**
+ * Inserts rows into a table with as few statements as SQLite allows: one per
+ * run of rows that touch the same columns, and one per untouched row. Columns
+ * a row leaves untouched are left out, so SQLite applies their defaults.
+ */
+export function getInsertQueries(
+  details: AdapterInsertDetails,
+  requirements?: Omit<BuilderRequirements, "Adapter" | "QueryCompiler">,
+) {
+  const { rows, table } = details;
+
+  return groupRowsByTouchedColumns(rows).flatMap((group) =>
+    isUntouchedRow(group[0]!)
+      ? group.map((row) => getInsertQuery({ rows: [row], table }, requirements))
+      : [getInsertQuery({ rows: group, table }, requirements)],
   );
 }
 

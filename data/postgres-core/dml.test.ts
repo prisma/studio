@@ -1282,7 +1282,7 @@ describe("postgres-core/dml", () => {
       expect(query).toMatchInlineSnapshot(`
         {
           "parameters": [],
-          "sql": "insert into "public"."search_types" ("id", "arr_col") values ('row_insert_inline_arr', cast(array['tag1', 'tag2', 'tag3'] as text[])) returning "id", "str_col", "dt_col", "bool_col", "enum_col", "time_col", "raw_col", "num_col", "json_col", "arr_col", cast(floor(extract(epoch from now()) * 1000) as text) as "__ps_inserted_at__"",
+          "sql": "insert into "public"."search_types" ("arr_col", "id") values (cast(array['tag1', 'tag2', 'tag3'] as text[]), 'row_insert_inline_arr') returning "id", "str_col", "dt_col", "bool_col", "enum_col", "time_col", "raw_col", "num_col", "json_col", "arr_col", cast(floor(extract(epoch from now()) * 1000) as text) as "__ps_inserted_at__"",
           "transformations": undefined,
         }
       `);
