@@ -25,9 +25,9 @@ export function DefaultValueCell(props: DefaultValueCellProps) {
     <TooltipProvider delayDuration={120}>
       <Tooltip>
         <TooltipTrigger asChild>
-          <span className="flex min-w-0 items-baseline select-none text-muted-foreground">
-            <span className="shrink-0 whitespace-pre italic">(default) </span>
-            <code className="truncate font-mono text-xs">
+          <span className="block min-w-0 truncate select-none text-muted-foreground">
+            <span className="italic">(default)</span>{" "}
+            <code className="font-mono text-xs">
               {truncate(expression, MAX_CELL_EXPRESSION_LENGTH)}
             </code>
           </span>
