@@ -132,6 +132,17 @@ Existing-row cell edits MUST stage into table-scoped UI state before persistence
 
 For bulk paste, value coercion is handled in table view before invoking update mutations.
 
+## Insert-Row Defaults Contract
+
+Studio never invents a value for a column the user did not touch in an insert-row draft (PRS-1370):
+
+- An untouched draft cell holds `undefined`. `getCell` MUST render it as what the database will do: `(default) <expression>` when `column.defaultValue` is set (`DefaultValueCell`, expression shortened and rendered as text), `NULL` when the column is nullable, otherwise `(required)` (`RequiredValueCell`). It MUST NOT render a placeholder value (`(empty string)`, `0`, `false`, `Date(0)`, `{}`).
+- Insert-context editors MUST start an untouched cell empty (`prefillsRequiredPlaceholder` is false for `context === "insert"`), and emptying a cell MUST submit `undefined`, which returns it to untouched. Explicit `NULL` (nullable columns with a default) and explicit `""` (text editors) are separate actions (`InsertExplicitValueActions`). `EnumInput` already offers explicit `(NULL)` and `(default value)` choices.
+- `applyTransformations({ context: "insert" })` MUST leave `undefined` values out of the statement and send every other value as entered: `null` is `NULL` and `""` is `""`. It MUST NOT add values for required columns. Update and filter paths keep their own empty-value rules.
+- Dialects without a `DEFAULT` keyword inside `VALUES` (SQLite) MUST NOT combine rows that touch different columns into one statement: `getInsertQueries` splits rows into runs with the same touched columns (one statement each, run in one transaction when the executor supports it) and writes an untouched row with `DEFAULT VALUES`.
+- MySQL has no `RETURNING`, so it reads new rows back by primary key. A row whose primary key is neither entered nor `AUTO_INCREMENT` MUST be rejected before anything is written, with a message naming the key column.
+- Defaults that only Prisma Client applies are invisible to introspection; such columns show as `(required)`.
+
 Do not call adapter persistence methods directly from input components.
 
 ## Interaction With Grid Selection

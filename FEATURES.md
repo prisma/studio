@@ -375,6 +375,13 @@ Updates and deletes use optimistic collection mutations so feedback is immediate
 Insertion supports staged draft rows with per-cell editors and explicit save/cancel controls before committing.
 Saving staged edits, discarding staged edits, and selected-row deletion all use compact confirmation dialogs that count the affected rows or cells so destructive and write-heavy actions stay explicit before they run.
 
+## Database Defaults in New Rows
+
+A new row shows what the database will do with every cell you leave untouched: `(default) now()` (the database default expression read during introspection), `(auto-increment)`, `(computed)`, `NULL`, or `(required)` when the column needs a value and has no database default.
+Saving leaves untouched columns out of the `INSERT`, so the database applies its own defaults on PostgreSQL, MySQL and SQLite; Studio never fills in `""`, `0`, `false` or a 1970 date on its own, and a required column left empty fails with the database's error instead of being saved.
+An explicit empty string or `NULL` is a deliberate action in the cell editor (`Set to empty string`, `Set to NULL`) and is stored exactly as chosen.
+Defaults that only Prisma Client applies (`@default(cuid())`, `@default(ulid())`, `@default(uuid())`, `@updatedAt`, ...) do not exist in the database, so Studio shows those columns as `(required)`.
+
 ## Operation Console and Error Visibility
 
 Introspection and data operations emit structured success/error events with SQL text, parameters, timestamps, and status.
