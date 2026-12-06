@@ -238,4 +238,87 @@ describe("PopoverCell", () => {
     expect(document.activeElement).not.toBe(editor.input);
     editor.unmount();
   });
+
+  async function renderKeyboardEditor(actions: {
+    onNavigate?: (direction: "down" | "left" | "right" | "tab" | "up") => void;
+    onSave: () => boolean | "block";
+  }) {
+    function Editor() {
+      const { handleKeyDown } = usePopoverActions(actions);
+
+      return <input data-testid="editor" onKeyDown={handleKeyDown} />;
+    }
+
+    const openChanges: boolean[] = [];
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    act(() => {
+      root.render(
+        <PopoverCell
+          open
+          onOpenChange={(open) => {
+            openChanges.push(open);
+          }}
+        >
+          <PopoverCellTrigger>open</PopoverCellTrigger>
+          <PopoverCellContent>
+            <Editor />
+          </PopoverCellContent>
+        </PopoverCell>,
+      );
+    });
+    await flushMicrotasks();
+
+    const input = document.querySelector('[data-testid="editor"]');
+
+    if (!(input instanceof HTMLInputElement)) {
+      throw new Error("Could not find the editor input");
+    }
+
+    act(() => {
+      input.focus();
+    });
+
+    return {
+      input,
+      openChanges,
+      pressKey(key: string) {
+        act(() => {
+          input.dispatchEvent(
+            new KeyboardEvent("keydown", {
+              bubbles: true,
+              cancelable: true,
+              key,
+            }),
+          );
+        });
+      },
+      unmount: () => act(() => root.unmount()),
+    };
+  }
+
+  it("keeps the editor open when the save is rejected", async () => {
+    const editor = await renderKeyboardEditor({ onSave: () => "block" });
+
+    editor.pressKey("Enter");
+
+    expect(editor.openChanges).toEqual([]);
+    expect(document.activeElement).toBe(editor.input);
+    editor.unmount();
+  });
+
+  it("does not navigate with Tab when the save is rejected", async () => {
+    const onNavigate = vi.fn();
+    const editor = await renderKeyboardEditor({
+      onNavigate,
+      onSave: () => "block",
+    });
+
+    editor.pressKey("Tab");
+
+    expect(onNavigate).not.toHaveBeenCalled();
+    editor.unmount();
+  });
 });
