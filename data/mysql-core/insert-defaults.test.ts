@@ -253,9 +253,6 @@ describeMysql("mysql-core insert defaults", () => {
 
   it("treats hostile column names and default expressions as data", async () => {
     const table = await getTable("insert_hostile_demo");
-    // mysql2's client-side placeholder substitution does not understand
-    // backtick identifiers, so names with \`?\`, \`'\` or \`--\` break any
-    // parameterised MySQL query. That executor bug is tracked separately.
     const hostileColumn = "a`); drop table insert_hostile_demo;";
 
     expect(table.columns[hostileColumn]?.defaultValue).toBe(
