@@ -8,6 +8,10 @@ import { Input } from "../../components/ui/input";
 import { usePopoverActions } from "../../components/ui/popover-cell";
 import type { CellEditNavigationDirection } from "./get-input";
 import { InputActions } from "./InputActions";
+import {
+  InsertExplicitValueActions,
+  prefillsRequiredPlaceholder,
+} from "./insert-empty-value";
 import { useInput } from "./use-input";
 
 dayjs.extend(localizedFormat);
@@ -38,26 +42,20 @@ export function TimeInput(props: TimeInputProps) {
     startEmpty,
     value,
   } = props;
-  const { datatype, fkColumn, isRequired } = column;
+  const { datatype, isRequired } = column;
   const { format } = datatype;
 
   if (!format) {
     throw new Error("TimeInput requires a format in the datatype.");
   }
 
+  const prefill = prefillsRequiredPlaceholder(column, context);
+
   const valueAsString =
-    value == null
-      ? isRequired && !fkColumn
-        ? getDate0(format)
-        : ""
-      : String(value);
+    value == null ? (prefill ? getDate0(format) : "") : String(value);
 
   const emptyValue =
-    context === "insert" && column.defaultValue != null
-      ? undefined
-      : isRequired && !fkColumn
-        ? getDate0(format)
-        : null;
+    context === "insert" ? undefined : prefill ? getDate0(format) : null;
 
   const { handleOnChange, value: inputValue } = useInput({
     initialValue: startEmpty ? "" : valueAsString,
@@ -101,7 +99,7 @@ export function TimeInput(props: TimeInputProps) {
       // An empty draft on an optional column means "no value". Decide that
       // before formatting: an empty time formats as midnight, which would
       // make clearing a stored 00:00:00 look like no change.
-      if (!inputValue && !(isRequired && !fkColumn)) {
+      if (!inputValue && !prefill) {
         if (value == null) {
           return false;
         }
@@ -112,7 +110,7 @@ export function TimeInput(props: TimeInputProps) {
       }
 
       const formattedInputValue =
-        !inputValue && isRequired && !fkColumn
+        !inputValue && prefill
           ? getDate0(format)
           : formatTime(inputValue, format);
       const formattedValue = formatTime(valueAsString, format);
@@ -158,7 +156,16 @@ export function TimeInput(props: TimeInputProps) {
             : undefined
         }
         showSave={showSaveAction}
-      />
+      >
+        {!inputValue ? (
+          <InsertExplicitValueActions
+            column={column}
+            context={context}
+            disabled={readonly}
+            onSubmit={onSubmit}
+          />
+        ) : null}
+      </InputActions>
     </div>
   );
 }

@@ -17,6 +17,10 @@ import {
 import { useStableUiStateKey, useUiState } from "../../hooks/use-ui-state";
 import type { CellEditNavigationDirection } from "./get-input";
 import { InputActions } from "./InputActions";
+import {
+  InsertExplicitValueActions,
+  prefillsRequiredPlaceholder,
+} from "./insert-empty-value";
 import { useInput } from "./use-input";
 
 dayjs.extend(localeData);
@@ -75,26 +79,20 @@ export function DateInput(props: DateInputProps) {
     startEmpty,
     value,
   } = props;
-  const { datatype, defaultValue, fkColumn, isRequired } = column;
+  const { datatype, isRequired } = column;
   const { format, group } = datatype;
 
   if (!format) {
     throw new Error("DateInput requires a format in the datatype.");
   }
 
+  const prefill = prefillsRequiredPlaceholder(column, context);
+
   const valueAsString =
-    value == null
-      ? isRequired && !fkColumn
-        ? getDate0(format)
-        : ""
-      : String(value);
+    value == null ? (prefill ? getDate0(format) : "") : String(value);
 
   const emptyValue =
-    context === "insert" && defaultValue != null
-      ? undefined
-      : isRequired && !fkColumn
-        ? getDate0(format)
-        : null;
+    context === "insert" ? undefined : prefill ? getDate0(format) : null;
 
   const initialSelectedDate = useMemo(() => {
     const date = dayjs(valueAsString);
@@ -206,7 +204,7 @@ export function DateInput(props: DateInputProps) {
     onNavigate,
     onSave: () => {
       const formattedInputValue =
-        !inputValue && isRequired && !fkColumn
+        !inputValue && prefill
           ? getDate0(format)
           : formatComparableDateValue(inputValue, format);
       const formattedValue = formatComparableDateValue(valueAsString, format);
@@ -498,7 +496,16 @@ export function DateInput(props: DateInputProps) {
             : undefined
         }
         showSave={showSaveAction}
-      />
+      >
+        {!inputValue ? (
+          <InsertExplicitValueActions
+            column={column}
+            context={context}
+            disabled={readonly}
+            onSubmit={onSubmit}
+          />
+        ) : null}
+      </InputActions>
     </div>
   );
 }

@@ -5,6 +5,7 @@ import { Input } from "../../components/ui/input";
 import { usePopoverActions } from "../../components/ui/popover-cell";
 import type { CellEditNavigationDirection } from "./get-input";
 import { InputActions } from "./InputActions";
+import { InsertExplicitValueActions } from "./insert-empty-value";
 import { useInput } from "./use-input";
 
 export interface RawInputProps {
@@ -32,12 +33,10 @@ export function RawInput(props: RawInputProps) {
   const { defaultValue, isRequired, nullable } = column;
 
   const valueAsString = value == null ? "" : String(value);
-  const emptyValue =
-    context === "insert" && defaultValue != null
-      ? undefined
-      : nullable
-        ? null
-        : "";
+  // In the insert row an emptied cell goes back to untouched: the database
+  // decides (default, NULL or an error). An empty string is an explicit
+  // action there (see `InsertExplicitValueActions`).
+  const emptyValue = context === "insert" ? undefined : nullable ? null : "";
 
   const { handleOnChange, value: inputValue } = useInput({
     initialValue: initialDraft ?? valueAsString,
@@ -90,11 +89,21 @@ export function RawInput(props: RawInputProps) {
         onSave={handleSave}
         saveText={
           !inputValue
-            ? `Set to ${emptyValue === null ? "NULL" : emptyValue === undefined ? "default value" : emptyValue === "" ? "empty string" : emptyValue}`
+            ? `Set to ${emptyValue === null ? "NULL" : emptyValue === undefined ? (defaultValue != null ? "default value" : "untouched") : emptyValue === "" ? "empty string" : emptyValue}`
             : undefined
         }
         showSave={showSaveAction}
-      />
+      >
+        {!inputValue ? (
+          <InsertExplicitValueActions
+            allowEmptyString
+            column={column}
+            context={context}
+            disabled={readonly}
+            onSubmit={onSubmit}
+          />
+        ) : null}
+      </InputActions>
     </div>
   );
 }

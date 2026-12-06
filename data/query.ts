@@ -34,13 +34,6 @@ import type {
   SqlFilter,
   Table,
 } from "./adapter";
-import {
-  DEFAULT_BOOLEAN,
-  DEFAULT_JSON,
-  DEFAULT_NUMERIC,
-  DEFAULT_STRING,
-  getDate0,
-} from "./defaults";
 
 export interface BuilderRequirements {
   Adapter: { new (): DialectAdapter };
@@ -309,18 +302,18 @@ function transformValues(
 ): InsertObject<unknown, never> | UpdateObject<unknown, never> {
   const { columns, context, supportsDefaultKeyword, values } = props;
 
-  const valueEntries = Object.entries(values);
+  // `undefined` means the user never touched the cell. Such a column is left
+  // out of the statement so the database decides: it applies its own default,
+  // stores NULL, or rejects the row. Studio never invents a value for it.
+  const valueEntries = Object.entries(values).filter(
+    ([, value]) => value !== undefined,
+  );
 
-  const requiredColumns =
-    context === "update"
-      ? []
-      : Object.values(columns).filter((col) => col.isRequired);
-
-  if (
-    context === "insert" &&
-    valueEntries.length === 0 &&
-    requiredColumns.length === 0
-  ) {
+  if (context === "insert" && valueEntries.length === 0) {
+    // `INSERT INTO t (first) VALUES (DEFAULT)` is how a row with no values is
+    // written in one multi-row statement. Dialects without the `DEFAULT`
+    // keyword (SQLite) never get here: they insert such rows with
+    // `DEFAULT VALUES` instead (see `groupRowsByTouchedColumns`).
     return {
       [Object.keys(columns).at(0)!]: supportsDefaultKeyword
         ? sql`default`
@@ -328,61 +321,88 @@ function transformValues(
     };
   }
 
-  return valueEntries.reduce(
-    (obj, [key, value]) => ({
-      ...obj,
-      [key]: transformValue(value, columns[key]!, supportsDefaultKeyword),
-    }),
-    requiredColumns.reduce((defaults, column) => {
-      const { datatype, fkColumn, name } = column;
-      const { format, group, isArray } = datatype;
+  return Object.fromEntries(
+    valueEntries.map(([key, value]) => [
+      key,
+      context === "insert"
+        ? transformInsertValue(value, columns[key]!)
+        : transformValue(value, columns[key]!, supportsDefaultKeyword),
+    ]),
+  ) as InsertObject<unknown, never> | UpdateObject<unknown, never>;
+}
 
-      // do not attempt to set a default value for foreign keys, as it'll probably
-      // fail due to referential integrity checks!
-      if (fkColumn) {
-        return defaults;
-      }
+/**
+ * Splits rows into runs that touch the same set of columns, keeping their
+ * order. Dialects without a `DEFAULT` keyword in `VALUES` (SQLite) must insert
+ * each run separately: in one multi-row statement every row lists the same
+ * columns, and a column one row leaves untouched would be written as NULL
+ * instead of getting its default.
+ */
+export function groupRowsByTouchedColumns(
+  rows: Record<string, unknown>[],
+): Record<string, unknown>[][] {
+  const groups: Record<string, unknown>[][] = [];
+  let previousKey: string | undefined;
 
-      if (isArray || group === "json") {
-        return { ...defaults, [name]: DEFAULT_JSON };
-      }
+  for (const row of rows) {
+    const key = JSON.stringify(
+      Object.keys(row)
+        .filter((column) => row[column] !== undefined)
+        .sort(),
+    );
 
-      if (group === "boolean") {
-        return { ...defaults, [name]: DEFAULT_BOOLEAN };
-      }
+    if (key === previousKey) {
+      groups.at(-1)!.push(row);
+    } else {
+      groups.push([row]);
+      previousKey = key;
+    }
+  }
 
-      if (group === "string") {
-        return { ...defaults, [name]: DEFAULT_STRING };
-      }
+  return groups;
+}
 
-      if (group === "numeric") {
-        return { ...defaults, [name]: DEFAULT_NUMERIC };
-      }
+/**
+ * Returns whether a row leaves every column untouched.
+ */
+export function isUntouchedRow(row: Record<string, unknown>): boolean {
+  return Object.values(row).every((value) => value === undefined);
+}
 
-      if ((group === "datetime" || group === "time") && format) {
-        return { ...defaults, [name]: getDate0(format) };
-      }
+/**
+ * An insert sends exactly what the user entered: `null` is NULL, and an empty
+ * string is an empty string, even where the column is nullable or has a
+ * default.
+ */
+function transformInsertValue(
+  value: unknown,
+  column: Column,
+): ReturnType<typeof transformValue> {
+  if (value === null) {
+    return expressionBuilder().lit(null);
+  }
 
-      return defaults;
-    }, {}) as InsertObject<unknown, never> | UpdateObject<unknown, never>,
-  );
+  return transformValue(value, column, true, { literalEmptyString: true });
 }
 
 function transformValue(
   value: unknown,
   column: Column,
   supportsDefaultKeyword = true,
+  options: { literalEmptyString?: boolean } = {},
 ): Expression<any> {
   const { datatype, defaultValue, nullable } = column;
 
   const eb = expressionBuilder();
 
-  if (value === null || (value === "" && nullable)) {
-    return eb.lit(null);
-  }
+  if (!options.literalEmptyString) {
+    if (value === null || (value === "" && nullable)) {
+      return eb.lit(null);
+    }
 
-  if ((value === "" || value === undefined) && defaultValue != null) {
-    return supportsDefaultKeyword ? sql`default` : eb.lit(null);
+    if ((value === "" || value === undefined) && defaultValue != null) {
+      return supportsDefaultKeyword ? sql`default` : eb.lit(null);
+    }
   }
 
   if (datatype.isArray && Array.isArray(value)) {

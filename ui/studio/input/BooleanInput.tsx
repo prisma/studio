@@ -9,6 +9,11 @@ import { Label } from "../../components/ui/label";
 import { usePopoverActions } from "../../components/ui/popover-cell";
 import type { CellEditNavigationDirection } from "./get-input";
 import { InputActions } from "./InputActions";
+import {
+  describeUntouchedInsertValue,
+  InsertExplicitValueActions,
+  prefillsRequiredPlaceholder,
+} from "./insert-empty-value";
 
 export interface BooleanInputProps {
   column: Column;
@@ -30,14 +35,14 @@ export function BooleanInput(props: BooleanInputProps) {
     showSaveAction,
     value,
   } = props;
-  const { defaultValue, fkColumn, isRequired } = column;
+  const { isRequired } = column;
 
-  const indeterminateValue =
-    context === "insert" && defaultValue != null ? undefined : null;
+  // In the insert row "indeterminate" means untouched: the database decides.
+  const indeterminateValue = context === "insert" ? undefined : null;
 
   const valueWithDefaults =
     value == null
-      ? isRequired && !fkColumn
+      ? prefillsRequiredPlaceholder(column, context)
         ? DEFAULT_BOOLEAN
         : "indeterminate"
       : Boolean(value);
@@ -81,9 +86,9 @@ export function BooleanInput(props: BooleanInputProps) {
         />
         <Label htmlFor="boolean-input">
           {inputValue === "indeterminate"
-            ? indeterminateValue === null
-              ? "NULL"
-              : "(default value)"
+            ? context === "insert"
+              ? describeUntouchedInsertValue(column)
+              : "NULL"
             : String(inputValue)}
         </Label>
       </div>
@@ -92,7 +97,16 @@ export function BooleanInput(props: BooleanInputProps) {
         onCancel={handleCancel}
         onSave={handleSave}
         showSave={showSaveAction}
-      />
+      >
+        {inputValue === "indeterminate" ? (
+          <InsertExplicitValueActions
+            column={column}
+            context={context}
+            disabled={readonly}
+            onSubmit={() => onSubmit(null)}
+          />
+        ) : null}
+      </InputActions>
     </div>
   );
 }

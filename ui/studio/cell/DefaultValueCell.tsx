@@ -6,22 +6,77 @@ import {
 } from "../../components/ui/tooltip";
 
 export interface DefaultValueCellProps {
-  defaultValue: unknown;
+  defaultValue: string;
 }
 
+/** Longest default expression shown inside the cell. */
+const MAX_CELL_EXPRESSION_LENGTH = 80;
+/** Longest default expression shown in the tooltip. */
+const MAX_TOOLTIP_EXPRESSION_LENGTH = 1_000;
+
+/**
+ * An untouched insert-row cell whose column has a database default. Studio
+ * leaves the column out of the INSERT, so the database fills it in.
+ */
 export function DefaultValueCell(props: DefaultValueCellProps) {
+  const expression = formatDefaultExpression(props.defaultValue);
+
   return (
     <TooltipProvider delayDuration={120}>
       <Tooltip>
-        <TooltipTrigger>
-          <span className="italic text-muted-foreground select-none">
-            (default value)
+        <TooltipTrigger asChild>
+          <span className="flex min-w-0 items-baseline select-none text-muted-foreground">
+            <span className="shrink-0 whitespace-pre italic">(default) </span>
+            <code className="truncate font-mono text-xs">
+              {truncate(expression, MAX_CELL_EXPRESSION_LENGTH)}
+            </code>
           </span>
         </TooltipTrigger>
-        <TooltipContent side="bottom" className="text-xs">
-          <span>{String(props.defaultValue)}</span>
+        <TooltipContent side="bottom" className="max-w-sm text-xs">
+          <p>The database fills this in when the row is saved:</p>
+          <code className="break-all font-mono">
+            {truncate(expression, MAX_TOOLTIP_EXPRESSION_LENGTH)}
+          </code>
         </TooltipContent>
       </Tooltip>
     </TooltipProvider>
   );
+}
+
+/**
+ * An untouched insert-row cell whose column is NOT NULL and has no database
+ * default. Studio sends nothing for it, so saving fails unless a value is
+ * entered. Defaults that live only in Prisma Client (`@default(ulid())`,
+ * `@default(cuid())`, `@updatedAt`, ...) are invisible to the database and
+ * land here too.
+ */
+export function RequiredValueCell() {
+  return (
+    <TooltipProvider delayDuration={120}>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <span className="italic select-none text-muted-foreground">
+            (required)
+          </span>
+        </TooltipTrigger>
+        <TooltipContent side="bottom" className="max-w-sm text-xs">
+          This column has no database default. Enter a value before saving.
+        </TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
+  );
+}
+
+/**
+ * Shows a Postgres literal default such as `'User'::user_role` as `'User'`.
+ * Every other expression is shown as the database reports it.
+ */
+export function formatDefaultExpression(defaultValue: string): string {
+  const literalWithCast = /^('(?:[^']|'')*')::[\w ."[\]]+$/.exec(defaultValue);
+
+  return literalWithCast ? literalWithCast[1]! : defaultValue;
+}
+
+function truncate(text: string, maxLength: number): string {
+  return text.length > maxLength ? `${text.slice(0, maxLength - 1)}…` : text;
 }
