@@ -284,17 +284,22 @@ export function usePopoverActions(actions: {
       }
 
       if (event.key === "Tab") {
+        // The save result decides before navigation: a blocked save keeps
+        // the editor open, with or without a navigation callback, so
+        // native focus movement cannot dismiss the draft.
+        if (handleSave() === "block") {
+          event.preventDefault();
+          event.stopPropagation();
+
+          return;
+        }
+
         if (!onNavigate) {
           return;
         }
 
         event.preventDefault();
         event.stopPropagation();
-
-        if (handleSave() === "block") {
-          return;
-        }
-
         onNavigate("tab");
         return;
       }

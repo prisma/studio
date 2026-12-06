@@ -285,15 +285,20 @@ describe("PopoverCell", () => {
       input,
       openChanges,
       pressKey(key: string) {
+        let defaultPrevented = false;
+
         act(() => {
-          input.dispatchEvent(
-            new KeyboardEvent("keydown", {
-              bubbles: true,
-              cancelable: true,
-              key,
-            }),
-          );
+          const event = new KeyboardEvent("keydown", {
+            bubbles: true,
+            cancelable: true,
+            key,
+          });
+
+          input.dispatchEvent(event);
+          defaultPrevented = event.defaultPrevented;
         });
+
+        return defaultPrevented;
       },
       unmount: () => act(() => root.unmount()),
     };
@@ -302,7 +307,7 @@ describe("PopoverCell", () => {
   it("keeps the editor open when the save is rejected", async () => {
     const editor = await renderKeyboardEditor({ onSave: () => "block" });
 
-    editor.pressKey("Enter");
+    expect(editor.pressKey("Enter")).toBe(true);
 
     expect(editor.openChanges).toEqual([]);
     expect(document.activeElement).toBe(editor.input);
@@ -316,9 +321,21 @@ describe("PopoverCell", () => {
       onSave: () => "block",
     });
 
-    editor.pressKey("Tab");
+    expect(editor.pressKey("Tab")).toBe(true);
 
     expect(onNavigate).not.toHaveBeenCalled();
+    editor.unmount();
+  });
+
+  it("evaluates the save on Tab even without a navigation callback", async () => {
+    const onSave = vi.fn(() => "block" as const);
+    const editor = await renderKeyboardEditor({ onSave });
+
+    expect(editor.pressKey("Tab")).toBe(true);
+
+    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(editor.openChanges).toEqual([]);
+    expect(document.activeElement).toBe(editor.input);
     editor.unmount();
   });
 });
