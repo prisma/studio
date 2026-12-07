@@ -25,7 +25,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 const DEMO_START_TIMEOUT_MS = 240_000;
 
-let baseUrl = process.env.STUDIO_E2E_URL ?? "";
+let baseUrl = (process.env.STUDIO_E2E_URL ?? "").replace(/\/+$/, "");
 let demo: ChildProcess | undefined;
 let browser: Browser;
 let context: BrowserContext;
