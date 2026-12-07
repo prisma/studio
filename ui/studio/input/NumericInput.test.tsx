@@ -71,6 +71,7 @@ function renderNumericInput(args: {
       });
       container.remove();
     },
+    container,
     input,
   };
 }
@@ -116,9 +117,11 @@ describe("NumericInput", () => {
     harness.cleanup();
   });
 
-  it("submits non-numeric text as-is instead of NaN", () => {
-    // Reproduces prisma/studio#1361: typing a date-like string into a SQLite
-    // NUMERIC-affinity column must never be written as NaN.
+  it("rejects non-numeric text with a validation message and stages nothing", () => {
+    // Reproduces prisma/studio#1361 and PRS-1221: non-numeric text must
+    // neither be written as NaN (which reached the database as NULL for
+    // nullable columns) nor passed through as text. The editor refuses the
+    // save with a short message until the value is a valid number.
     const onSubmit = vi.fn();
     const harness = renderNumericInput({
       onSubmit,
@@ -132,8 +135,42 @@ describe("NumericInput", () => {
       pressEnter(harness.input);
     });
 
-    expect(onSubmit).toHaveBeenCalledTimes(1);
-    expect(onSubmit).toHaveBeenCalledWith("2021-11-01 22:30:00");
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(harness.container.querySelector('[role="alert"]')?.textContent).toBe(
+      "Enter a valid number",
+    );
+    expect(harness.input.getAttribute("aria-invalid")).toBe("true");
+
+    // Correcting the draft stages the parsed number and clears the message.
+    act(() => {
+      inputText(harness.input, "42.5");
+    });
+    act(() => {
+      pressEnter(harness.input);
+    });
+
+    expect(onSubmit).toHaveBeenCalledWith(42.5);
+    expect(harness.container.querySelector('[role="alert"]')).toBeNull();
+
+    harness.cleanup();
+  });
+
+  it("rejects whitespace-only text instead of saving it as a number", () => {
+    // `Number(" ")` is 0, so whitespace must not sneak a 0 or a NULL in.
+    const onSubmit = vi.fn();
+    const harness = renderNumericInput({ onSubmit, value: 1 });
+
+    act(() => {
+      inputText(harness.input, "   ");
+    });
+    act(() => {
+      pressEnter(harness.input);
+    });
+
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(harness.container.querySelector('[role="alert"]')?.textContent).toBe(
+      "Enter a valid number",
+    );
 
     harness.cleanup();
   });
