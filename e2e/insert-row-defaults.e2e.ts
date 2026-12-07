@@ -98,11 +98,6 @@ afterAll(async () => {
   }
 });
 
-const cell = (row: number, column: string): Locator =>
-  page.locator(
-    `td[data-grid-row-index="${row}"][data-grid-column-id="${column}"]`,
-  );
-
 // Staged rows render before the persisted rows, but a staged cell only carries
 // `data-grid-visual-row-index` (never `data-grid-row-index`), so the visual
 // index alone is ambiguous with persisted rows — the class is the discriminator.
@@ -126,7 +121,9 @@ async function insertRow(): Promise<void> {
 
 async function openOrganizationsTable(): Promise<void> {
   await page.goto(`${baseUrl}/#table=organizations&schema=public&view=table`);
-  await cell(0, "id").waitFor();
+  // The insert control renders whether or not the table has rows, so an
+  // empty demo table cannot strand the readiness wait.
+  await page.getByRole("button", { name: "Insert row" }).waitFor();
 }
 
 async function discardStagedRow(): Promise<void> {
