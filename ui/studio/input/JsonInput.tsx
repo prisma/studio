@@ -1,4 +1,4 @@
-import { useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 
 import type { Column } from "../../../data/adapter";
 import { DEFAULT_ARRAY_DISPLAY, DEFAULT_JSON } from "../../../data/defaults";
@@ -71,6 +71,29 @@ export function JsonInput(props: JsonInputProps) {
     !fkColumn &&
     defaultValue == null;
   const touchedRef = useRef(Boolean(startEmpty));
+  // React suppresses synthetic change events whose target value did not
+  // change, but pasting the placeholder back is still an explicit entry,
+  // so touched is tracked by the native input event the browser fires
+  // for every edit operation, value unchanged or not.
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    const textarea = textareaRef.current;
+
+    if (!textarea) {
+      return;
+    }
+
+    const markTouched = () => {
+      touchedRef.current = true;
+    };
+
+    textarea.addEventListener("input", markTouched);
+
+    return () => {
+      textarea.removeEventListener("input", markTouched);
+    };
+  }, []);
 
   const { handleSave, handleCancel, handleKeyDown } = usePopoverActions({
     onNavigate,
@@ -106,10 +129,8 @@ export function JsonInput(props: JsonInputProps) {
           className="cell-input-base appearance-none w-full border-none outline-none shadow-none bg-transparent focus-visible:ring-0 resize px-(--studio-cell-spacing)"
           disabled={readonly}
           lang="en_EN"
-          onChange={(event) => {
-            touchedRef.current = true;
-            handleOnChange(event);
-          }}
+          onChange={handleOnChange}
+          ref={textareaRef}
           required={isRequired}
           rows={5}
           value={currentValue}

@@ -1,4 +1,4 @@
-import { type FocusEvent, useRef, useState } from "react";
+import { type FocusEvent, useEffect, useRef, useState } from "react";
 
 import type { Column } from "../../../data/adapter";
 import { DEFAULT_NUMERIC } from "../../../data/defaults";
@@ -55,6 +55,29 @@ export function NumericInput(props: NumericInputProps) {
     !fkColumn &&
     defaultValue == null;
   const touchedRef = useRef(initialDraft !== undefined);
+  // React suppresses synthetic change events whose target value did not
+  // change, but retyping the placeholder is still an explicit entry, so
+  // touched is tracked by the native input event the browser fires for
+  // every edit operation, value unchanged or not.
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const input = inputRef.current;
+
+    if (!input) {
+      return;
+    }
+
+    const markTouched = () => {
+      touchedRef.current = true;
+    };
+
+    input.addEventListener("input", markTouched);
+
+    return () => {
+      input.removeEventListener("input", markTouched);
+    };
+  }, []);
 
   const { setValue: setCurrentValue, value: currentValue } = useInput({
     initialValue: initialDraft ?? valueAsString,
@@ -132,11 +155,11 @@ export function NumericInput(props: NumericInputProps) {
           inputMode="numeric"
           lang="en_EN"
           onChange={(event) => {
-            touchedRef.current = true;
             setCurrentValue(event.target.value);
             setValidationError(null);
           }}
           pattern="\d*"
+          ref={inputRef}
           required={isRequired}
           step="any"
           onFocus={handleFocus}

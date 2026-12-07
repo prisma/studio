@@ -131,6 +131,29 @@ describe("JsonInput insert placeholder drafts", () => {
     harness.cleanup();
   });
 
+  it("stages a placeholder-equal edit that leaves the text unchanged", () => {
+    // Selecting the placeholder and pasting `{}` back is an explicit
+    // entry, but React suppresses the synthetic change event when the
+    // text is identical. The native input event the browser fires for
+    // the edit operation must still mark the draft touched. Plain
+    // assignment goes through React's value tracker, which is exactly
+    // the suppression path this test exercises.
+    const onSubmit = vi.fn();
+    const harness = renderInsertInput({ onSubmit });
+
+    act(() => {
+      harness.textarea.value = "{}";
+      harness.textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    act(() => {
+      pressEnter(harness.textarea);
+    });
+
+    expect(onSubmit).toHaveBeenCalledWith({});
+
+    harness.cleanup();
+  });
+
   it("stages a typed object", () => {
     const onSubmit = vi.fn();
     const harness = renderInsertInput({ onSubmit });

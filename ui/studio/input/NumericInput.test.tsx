@@ -288,6 +288,29 @@ describe("NumericInput insert placeholder drafts", () => {
     harness.cleanup();
   });
 
+  it("stages a placeholder-equal edit that leaves the text unchanged", () => {
+    // Selecting the placeholder and retyping it is an explicit entry, but
+    // React suppresses the synthetic change event when the text is
+    // identical. The native input event the browser fires for the edit
+    // operation must still mark the draft touched. Plain assignment goes
+    // through React's value tracker, which is exactly the suppression
+    // path this test exercises.
+    const onSubmit = vi.fn();
+    const harness = renderInsertInput({ onSubmit });
+
+    act(() => {
+      harness.input.value = "0";
+      harness.input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    act(() => {
+      pressEnter(harness.input);
+    });
+
+    expect(onSubmit).toHaveBeenCalledWith(0);
+
+    harness.cleanup();
+  });
+
   it("stages the placeholder empty value after typing and clearing", () => {
     const onSubmit = vi.fn();
     const harness = renderInsertInput({ onSubmit });
