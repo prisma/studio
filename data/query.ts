@@ -358,28 +358,7 @@ function transformValues(
 
   const valueEntries = Object.entries(values);
 
-  if (context === "insert" && valueEntries.length === 0) {
-    const firstColumn = columns[Object.keys(columns).at(0)!]!;
-
-    if (supportsDefaultKeyword) {
-      return { [firstColumn.name]: sql`default` } as InsertObject<
-        unknown,
-        never
-      >;
-    }
-
-    if (hasDatabaseDefault(firstColumn)) {
-      return {
-        [firstColumn.name]: sql.raw(String(firstColumn.defaultValue)),
-      } as InsertObject<unknown, never>;
-    }
-
-    return {
-      [firstColumn.name]: expressionBuilder().lit(null),
-    } as InsertObject<unknown, never>;
-  }
-
-  return valueEntries.reduce(
+  const transformed = valueEntries.reduce(
     (obj, [key, value]) => {
       const column = columns[key]!;
 
@@ -405,6 +384,35 @@ function transformValues(
     },
     {} as InsertObject<unknown, never> | UpdateObject<unknown, never>,
   );
+
+  // Dropping keys can empty a row whose supplied cells were all cleared, and
+  // an empty insert has no keys either. Kysely compiles such a row to an
+  // invalid values () list, so fall back to the first column's database
+  // default — or to an explicit NULL the database can judge, which rejects
+  // loudly when that column must be supplied. Update semantics are
+  // unaffected: an empty update stays {}.
+  if (context === "insert" && Object.keys(transformed).length === 0) {
+    const firstColumn = columns[Object.keys(columns).at(0)!]!;
+
+    if (supportsDefaultKeyword) {
+      return { [firstColumn.name]: sql`default` } as InsertObject<
+        unknown,
+        never
+      >;
+    }
+
+    if (hasDatabaseDefault(firstColumn)) {
+      return {
+        [firstColumn.name]: sql.raw(String(firstColumn.defaultValue)),
+      } as InsertObject<unknown, never>;
+    }
+
+    return {
+      [firstColumn.name]: expressionBuilder().lit(null),
+    } as InsertObject<unknown, never>;
+  }
+
+  return transformed;
 }
 
 function transformValue(

@@ -1631,4 +1631,38 @@ describe("insert row defaults", () => {
     expect(results![1]!.bio).toBe("set");
     expect(results![1]!.greet).toBe("hello");
   });
+
+  it("inserts the database default when every supplied cell was cleared", async () => {
+    const query = getInsertQuery({
+      rows: [{ created_at: undefined }],
+      table: notes,
+    });
+
+    // The only supplied cell was cleared, so the row reduces to no keys at
+    // all; it must not compile to an invalid values () list.
+    expect(insertStatement(query)).toBe(
+      'insert into "notes" ("created_at") values (CURRENT_TIMESTAMP)',
+    );
+
+    const [error, results] = await executor.execute(query);
+
+    expect(error).toBeNull();
+    expect(results![0]!.created_at).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+  });
+
+  it("inserts defaults for multi-row inserts whose rows all dropped to empty", async () => {
+    const query = getInsertQuery({
+      rows: [{ created_at: undefined }, { created_at: undefined }],
+      table: notes,
+    });
+
+    expect(insertStatement(query)).toBe(
+      'insert into "notes" ("created_at") values (CURRENT_TIMESTAMP), (CURRENT_TIMESTAMP)',
+    );
+
+    const [error, results] = await executor.execute(query);
+
+    expect(error).toBeNull();
+    expect(results).toHaveLength(2);
+  });
 });
