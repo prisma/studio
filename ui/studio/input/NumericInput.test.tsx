@@ -203,6 +203,40 @@ describe("NumericInput", () => {
     harness.cleanup();
   });
 
+  it("rejects drafts Number() accepts but databases store as TEXT in a numeric column", () => {
+    // "0x1F" converts through `Number()` to 31, but staging its text
+    // makes SQLite affinity rules silently store TEXT in a numeric
+    // column, so only decimal text may stage.
+    const onSubmit = vi.fn();
+    const harness = renderNumericInput({ onSubmit, value: 1 });
+
+    for (const draft of ["0x1F", "0b101", "0o17", "Infinity"]) {
+      act(() => {
+        inputText(harness.input, draft);
+      });
+      act(() => {
+        pressEnter(harness.input);
+      });
+
+      expect(onSubmit).not.toHaveBeenCalled();
+      expect(
+        harness.container.querySelector('[role="alert"]')?.textContent,
+      ).toBe("Enter a valid number");
+    }
+
+    // Exponent notation is decimal text and every driver parses it.
+    act(() => {
+      inputText(harness.input, "1e5");
+    });
+    act(() => {
+      pressEnter(harness.input);
+    });
+
+    expect(onSubmit).toHaveBeenCalledWith("1e5");
+
+    harness.cleanup();
+  });
+
   it("submits the empty value when cleared", () => {
     const onSubmit = vi.fn();
     const harness = renderNumericInput({ onSubmit, value: 1 });
