@@ -1,7 +1,6 @@
 import { type FocusEvent, useRef, useState } from "react";
 
 import type { Column } from "../../../data/adapter";
-import { DEFAULT_NUMERIC } from "../../../data/defaults";
 import { Label } from "../../components/ui/label";
 import { usePopoverActions } from "../../components/ui/popover-cell";
 import type { CellEditNavigationDirection } from "./get-input";
@@ -32,12 +31,10 @@ export function NumericInput(props: NumericInputProps) {
   } = props;
   const { defaultValue, fkColumn, isRequired } = column;
 
-  const valueAsString =
-    value == null
-      ? isRequired && !fkColumn
-        ? String(DEFAULT_NUMERIC)
-        : ""
-      : String(value);
+  // The editor starts empty: an untouched cell is omitted from the INSERT so
+  // the database applies its own default (or rejects the insert), so there is
+  // no pre-filled value that could silently be saved.
+  const valueAsString = value == null ? "" : String(value);
   const emptyValue =
     context === "insert" && defaultValue != null
       ? undefined
@@ -49,6 +46,9 @@ export function NumericInput(props: NumericInputProps) {
     initialValue: initialDraft ?? valueAsString,
   });
   const [validationError, setValidationError] = useState<string | null>(null);
+  // Distinguishes an edited cell from an untouched one, so an explicit 0 is
+  // staged while an untouched cell stays out of the INSERT.
+  const [isTouched, setIsTouched] = useState(false);
   // A typed first character opens the editor; keep the caret after it so
   // the next keystrokes add to it instead of replacing the selected text.
   const keepCaretAfterDraftRef = useRef(initialDraft !== undefined);
@@ -68,18 +68,20 @@ export function NumericInput(props: NumericInputProps) {
   const { handleSave, handleCancel, handleKeyDown } = usePopoverActions({
     onNavigate,
     onSave: () => {
-      const currentValueForComparison =
-        !currentValue && isRequired && !fkColumn
-          ? String(DEFAULT_NUMERIC)
-          : currentValue;
-
-      if (currentValueForComparison !== valueAsString) {
-        if (currentValue === "") {
-          onSubmit(emptyValue);
-
-          return true;
+      if (currentValue === "") {
+        // An untouched cell stages nothing; an edited cell stages the empty
+        // value: 0 for required columns, NULL for nullable ones, and the
+        // database default for defaulted columns.
+        if (!isTouched && valueAsString === "") {
+          return false;
         }
 
+        onSubmit(emptyValue);
+
+        return true;
+      }
+
+      if (currentValue !== valueAsString) {
         const trimmedValue = currentValue.trim();
         const parsed = Number(trimmedValue);
 
@@ -122,6 +124,7 @@ export function NumericInput(props: NumericInputProps) {
           inputMode="numeric"
           lang="en_EN"
           onChange={(event) => {
+            setIsTouched(true);
             setCurrentValue(event.target.value);
             setValidationError(null);
           }}
@@ -147,7 +150,7 @@ export function NumericInput(props: NumericInputProps) {
         onCancel={handleCancel}
         onSave={handleSave}
         saveText={
-          currentValue === ""
+          currentValue === "" && (isTouched || valueAsString !== "")
             ? `Set to ${emptyValue === null ? "NULL" : emptyValue === undefined ? "default value" : emptyValue}`
             : undefined
         }

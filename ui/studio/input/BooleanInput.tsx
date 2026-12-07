@@ -1,4 +1,5 @@
 import type { CheckedState } from "@radix-ui/react-checkbox";
+import { useState } from "react";
 
 import { Checkbox } from "@/ui/components/ui/checkbox";
 import { useStableUiStateKey, useUiState } from "@/ui/hooks/use-ui-state";
@@ -48,11 +49,14 @@ export function BooleanInput(props: BooleanInputProps) {
     valueWithDefaults,
     { cleanupOnUnmount: true },
   );
+  // Distinguishes an edited cell from an untouched one, so an explicit false
+  // is staged while an untouched cell stays out of the INSERT.
+  const [isTouched, setIsTouched] = useState(false);
 
   const { handleCancel, handleKeyDown, handleSave } = usePopoverActions({
     onNavigate,
     onSave: () => {
-      if (inputValue === valueWithDefaults) {
+      if (!isTouched && inputValue === valueWithDefaults) {
         return false;
       }
 
@@ -73,11 +77,12 @@ export function BooleanInput(props: BooleanInputProps) {
           checked={inputValue}
           disabled={readonly}
           id="boolean-input"
-          onCheckedChange={() =>
+          onCheckedChange={() => {
+            setIsTouched(true);
             setInputValue((prev) =>
               !isRequired && prev === true ? "indeterminate" : !prev,
-            )
-          }
+            );
+          }}
         />
         <Label htmlFor="boolean-input">
           {inputValue === "indeterminate"

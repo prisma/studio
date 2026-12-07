@@ -1,4 +1,4 @@
-import { type FocusEvent, useRef } from "react";
+import { type FocusEvent, useRef, useState } from "react";
 
 import type { Column } from "../../../data/adapter";
 import { Input } from "../../components/ui/input";
@@ -42,6 +42,9 @@ export function RawInput(props: RawInputProps) {
   const { handleOnChange, value: inputValue } = useInput({
     initialValue: initialDraft ?? valueAsString,
   });
+  // Distinguishes an edited cell from an untouched one, so an explicit empty
+  // string is staged while an untouched cell stays out of the INSERT.
+  const [isTouched, setIsTouched] = useState(false);
   // A typed first character opens the editor; keep the caret after it so
   // the next keystrokes add to it instead of replacing the selected text.
   const keepCaretAfterDraftRef = useRef(initialDraft !== undefined);
@@ -61,7 +64,7 @@ export function RawInput(props: RawInputProps) {
   const { handleSave, handleCancel, handleKeyDown } = usePopoverActions({
     onNavigate,
     onSave: () => {
-      if (inputValue !== valueAsString) {
+      if (isTouched || inputValue !== valueAsString) {
         onSubmit(!inputValue ? emptyValue : inputValue);
 
         return true;
@@ -78,7 +81,10 @@ export function RawInput(props: RawInputProps) {
         aria-required={isRequired}
         className="cell-input-leading border-none shadow-none focus-visible:ring-0 resize-none px-(--studio-cell-spacing)"
         disabled={readonly}
-        onChange={handleOnChange}
+        onChange={(event) => {
+          setIsTouched(true);
+          handleOnChange(event);
+        }}
         required={isRequired}
         onFocus={handleFocus}
         type="text"
@@ -89,7 +95,7 @@ export function RawInput(props: RawInputProps) {
         onCancel={handleCancel}
         onSave={handleSave}
         saveText={
-          !inputValue
+          !inputValue && (isTouched || valueAsString !== "")
             ? `Set to ${emptyValue === null ? "NULL" : emptyValue === undefined ? "default value" : emptyValue === "" ? "empty string" : emptyValue}`
             : undefined
         }
