@@ -220,6 +220,21 @@ describe("getCell", () => {
       },
     );
 
+    it("shows (required) for a required foreign-key column without a default", () => {
+      const column = createColumn(
+        { group: "numeric", typeName: "int4" },
+        {
+          fkColumn: "users.id",
+          fkSchema: "public",
+          fkTable: "users",
+          isRequired: true,
+          nullable: false,
+        },
+      );
+
+      expect(renderText(undefined, column)).toBe("(required)");
+    });
+
     it("shows (default value) for a column with a database default", () => {
       const column = createColumn(
         { group: "numeric", typeName: "int4" },

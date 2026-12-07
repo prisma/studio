@@ -36,17 +36,17 @@ export function getCell(props: GetCellProps) {
       return <NullCell />;
     }
 
-    // we don't attempt to input anything for foreign keys, as it'll probably fail
-    // due to referential integrity checks!
-    if (fkColumn) {
-      return null;
-    }
-
     // the database has no default for this column, so it must be filled in
     // before the row can be saved - nothing is sent for it otherwise and the
     // database rejects the insert.
     if (isRequired) {
       return <RequiredCell />;
+    }
+
+    // we don't attempt to input anything for foreign keys, as it'll probably fail
+    // due to referential integrity checks!
+    if (fkColumn) {
+      return null;
     }
 
     if (isArray) {
