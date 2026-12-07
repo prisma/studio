@@ -107,15 +107,21 @@ function renderGrid(args?: {
       ) => void)
     | undefined;
 
+  let replaceRows: ((nextRows: GridRow[]) => void) | undefined;
+
   function GridHarness() {
     const [rowSelectionState, setRowSelectionState] =
       useState<RowSelectionState>({});
+    const [replacedRows, setReplacedRows] = useState<GridRow[] | null>(null);
     const [focusedCell, setFocusedCellState] = useState(
       args?.focusedCell ?? null,
     );
     const manageFocusedCell = args?.manageFocusedCell === true;
 
     setFocusedCell = setFocusedCellState;
+    // Like a host refetch that drops rows without clearing row selection:
+    // the selected row ID survives in selection state while the row is gone.
+    replaceRows = setReplacedRows;
 
     return (
       <div
@@ -159,7 +165,7 @@ function renderGrid(args?: {
           pageCount={args?.pageCount ?? 1}
           paginationState={{ pageIndex: 0, pageSize: 20 }}
           pinnedColumnIds={args?.pinnedColumnIds}
-          rows={args?.rows ?? rows}
+          rows={replacedRows ?? args?.rows ?? rows}
           rowSelectionState={rowSelectionState}
         />
       </div>
@@ -203,6 +209,15 @@ function renderGrid(args?: {
     container,
     getCell,
     getSelectedRowCount,
+    replaceRows: (nextRows: GridRow[]) => {
+      act(() => {
+        if (!replaceRows) {
+          throw new Error("Could not update rows");
+        }
+
+        replaceRows(nextRows);
+      });
+    },
     setFocusedCell: (
       nextFocusedCell: {
         columnId: string;
@@ -2148,6 +2163,31 @@ describe("DataGrid interactions", () => {
 
     expect(copyEvent.defaultPrevented).toBe(true);
     expect(setData).toHaveBeenCalledWith("text/plain", "");
+
+    cleanup();
+  });
+
+  it("leaves the clipboard untouched when the selected row has disappeared", () => {
+    createSelection({ isCollapsed: true });
+
+    const { cleanup, getCell, getSelectedRowCount, replaceRows } = renderGrid({
+      columnDefs: createReadOnlyColumns({ includeRowSelector: true }),
+    });
+
+    dispatchMouse(getCell(0, "__ps_select"), "mousedown", { button: 0 });
+    dispatchMouse(window, "mouseup");
+
+    expect(getSelectedRowCount()).toBe(1);
+
+    replaceRows([{ __ps_rowid: "row_4", id: "org_new", name: "New Org" }]);
+
+    // The selection state still holds the removed row's ID.
+    expect(getSelectedRowCount()).toBe(1);
+
+    const { copyEvent, setData } = dispatchCopyEvent();
+
+    expect(copyEvent.defaultPrevented).toBe(false);
+    expect(setData).not.toHaveBeenCalled();
 
     cleanup();
   });

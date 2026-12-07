@@ -1681,25 +1681,32 @@ export function DataGrid(props: DataGridProps) {
           ? getSelectedClipboardText()
           : getFocusedCellClipboardText();
 
-      // An empty string is a real result here: a NULL or empty cell copies as
+      const cellCount = hasRowSelection
+        ? getSelectedRowCellCount()
+        : hasCellSelection && selectionRange
+          ? getRangeCellCount({
+              columnCount: selectableColumnIds.length,
+              range: selectionRange,
+              rowCount: rows.length,
+            })
+          : 1;
+
+      // Selection state can outlive the rows it was made on: row IDs and
+      // ranges survive data refreshes that remove the underlying rows. With
+      // no visible target left, keep the clipboard as it is. An empty result
+      // with a visible target is real though: a NULL or empty cell copies as
       // "", so pasting later cannot resurrect a previously copied value.
+      if (cellCount === 0) {
+        return;
+      }
+
       event.preventDefault();
       event.clipboardData?.setData("text/plain", text);
       showCopyFeedback(
         focusedCell
           ? `td[data-grid-visual-row-index="${focusedCell.rowIndex}"][data-grid-column-id="${CSS.escape(focusedCell.columnId)}"]`
           : null,
-        getCopyFeedbackLabel(
-          hasRowSelection
-            ? getSelectedRowCellCount()
-            : hasCellSelection && selectionRange
-              ? getRangeCellCount({
-                  columnCount: selectableColumnIds.length,
-                  range: selectionRange,
-                  rowCount: rows.length,
-                })
-              : 1,
-        ),
+        getCopyFeedbackLabel(cellCount),
         true,
       );
     };
