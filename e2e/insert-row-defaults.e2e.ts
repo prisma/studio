@@ -136,6 +136,19 @@ async function stagedCellText(column: string): Promise<string> {
   return ((await stagedCell(column).textContent()) ?? "").trim();
 }
 
+let insertedRowId: string | undefined;
+
+async function deleteCommittedRow(rowId: string): Promise<void> {
+  const row = page
+    .locator("tr")
+    .filter({ has: page.locator(`td:has-text("${rowId}")`) });
+
+  await row.locator('td[data-grid-column-id="__ps_select"]').click();
+  await page.getByRole("button", { name: "Delete 1 row" }).click();
+  await page.getByRole("button", { name: "delete", exact: true }).click();
+  await row.waitFor({ state: "detached" });
+}
+
 describe("insert row defaults (PRS-1370)", () => {
   afterEach(async () => {
     const staged = await stagedCell("id")
@@ -144,6 +157,14 @@ describe("insert row defaults (PRS-1370)", () => {
 
     if (staged) {
       await discardStagedRow();
+    }
+
+    // A failure after the insert committed would leave the row behind, and
+    // its per-run id would let the next run past the primary key anyway —
+    // best effort removal keeps a long-running demo clean.
+    if (insertedRowId !== undefined) {
+      await deleteCommittedRow(insertedRowId).catch(() => {});
+      insertedRowId = undefined;
     }
   });
 
@@ -191,10 +212,15 @@ describe("insert row defaults (PRS-1370)", () => {
     await openOrganizationsTable();
     await insertRow();
 
+    // A per-run id keeps reruns and a long-running demo from colliding on
+    // the primary key.
+    const rowId = `e2e-insert-defaults-${Date.now()}`;
+    insertedRowId = rowId;
+
     // id/name are text inputs; tier is CHECK-constraint text (no native pg
     // enum), so it also edits as a text input.
     await openStagedCellEditor("id");
-    await editorInput().fill("e2e-insert-defaults-1");
+    await editorInput().fill(rowId);
     await page.keyboard.press("Enter");
     await editorInput().waitFor({ state: "detached" });
 
@@ -215,13 +241,7 @@ describe("insert row defaults (PRS-1370)", () => {
     await stagedCell("id").waitFor({ state: "detached" });
 
     // Cleanup: delete the inserted row through the UI.
-    const insertedRow = page
-      .locator("tr")
-      .filter({ has: page.locator('td:has-text("e2e-insert-defaults-1")') });
-
-    await insertedRow.locator('td[data-grid-column-id="__ps_select"]').click();
-    await page.getByRole("button", { name: "Delete 1 row" }).click();
-    await page.getByRole("button", { name: "delete", exact: true }).click();
-    await insertedRow.waitFor({ state: "detached" });
+    await deleteCommittedRow(rowId);
+    insertedRowId = undefined;
   });
 });
