@@ -83,10 +83,29 @@ export function formatBytesAsHex(
     : hex;
 }
 
-/** Column datatypes by column id, for copy paths that only see row values. */
+/**
+ * Column datatypes by column id, for copy paths that only see row values.
+ * Look these up with {@link getColumnDatatype}, which ignores inherited keys.
+ */
 export type ColumnDatatypesById = Readonly<
   Record<string, { datatype: BytesDataTypeLike } | undefined>
 >;
+
+/**
+ * Looks up a column datatype, ignoring inherited properties: a metadata-free
+ * column named "constructor" or "__proto__" must find nothing, not a value
+ * from `Object.prototype`.
+ */
+export function getColumnDatatype(
+  columns: ColumnDatatypesById | undefined,
+  columnId: string,
+): { datatype: BytesDataTypeLike } | undefined {
+  if (columns == null || !Object.hasOwn(columns, columnId)) {
+    return undefined;
+  }
+
+  return columns[columnId];
+}
 
 /** Narrows untyped column `meta` (set to a `Column` by table and SQL views) to one carrying a datatype. */
 export function hasColumnDatatype(

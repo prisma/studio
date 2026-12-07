@@ -80,6 +80,17 @@ describe("cell-selection", () => {
     );
   });
 
+  it("ignores inherited properties when looking up column datatypes", () => {
+    const text = buildClipboardText({
+      range: { rowStart: 0, rowEnd: 0, columnStart: 0, columnEnd: 1 },
+      rows: [{ constructor: "x" }],
+      columnIds: ["constructor"],
+      columns: {},
+    });
+
+    expect(text).toBe("x");
+  });
+
   it("parses clipboard matrix", () => {
     expect(parseClipboardMatrix("a\tb\n1\t2\n")).toEqual([
       ["a", "b"],

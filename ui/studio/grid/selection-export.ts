@@ -6,6 +6,7 @@ import type {
 import {
   type ColumnDatatypesById,
   formatBytesAsHex,
+  getColumnDatatype,
 } from "../../lib/format-bytes";
 import type { GridSelectionRange } from "./cell-selection";
 
@@ -231,7 +232,7 @@ function serializeSelectionExportCsv(args: {
         row.map((value, index) =>
           stringifySelectionExportValue(
             value,
-            table.columns?.[table.columnIds[index] ?? ""],
+            getColumnDatatype(table.columns, table.columnIds[index] ?? ""),
           ),
         ),
       ),
@@ -271,7 +272,7 @@ function serializeSelectionExportMarkdown(args: {
         row.map((value, index) =>
           stringifySelectionExportValue(
             value,
-            table.columns?.[table.columnIds[index] ?? ""],
+            getColumnDatatype(table.columns, table.columnIds[index] ?? ""),
           ),
         ),
       ),

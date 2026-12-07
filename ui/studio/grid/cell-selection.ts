@@ -1,6 +1,7 @@
 import {
   type ColumnDatatypesById,
   formatBytesAsHex,
+  getColumnDatatype,
 } from "../../lib/format-bytes";
 
 export interface GridCellCoordinate {
@@ -117,7 +118,9 @@ export function buildClipboardText(args: {
         continue;
       }
 
-      values.push(stringifyCellValue(row[columnId], columns?.[columnId]));
+      values.push(
+        stringifyCellValue(row[columnId], getColumnDatatype(columns, columnId)),
+      );
     }
 
     lines.push(values.join("\t"));
