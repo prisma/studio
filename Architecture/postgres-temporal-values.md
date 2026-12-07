@@ -14,7 +14,7 @@ postgres.js handles OIDs 1082 (`date`), 1114 (`timestamp`) and 1184 (`timestampt
 
 - `createPostgresJSExecutor` MUST wrap the client's 1082, 1114 and 1184 parsers and serializers once.
   - The 1082 parser MUST return the original Postgres text when the underlying parser yields an Invalid Date.
-  - The 1114 and 1184 parsers MUST NOT produce `Date` instances. They MUST rewrite Postgres text into a UTC string that keeps every fractional digit: `2026-03-29 01:59:59.999999+01` becomes `2026-03-29T00:59:59.999999Z`, and a `timestamp` keeps its wall-clock fields with a `Z` appended, which Postgres ignores on input. Text that does not match Postgres's ISO output shape MUST be passed through unchanged.
+  - The 1114 and 1184 parsers MUST NOT produce `Date` instances. They MUST rewrite Postgres text into a UTC string that keeps every fractional digit: `2026-03-29 01:59:59.999999+01` becomes `2026-03-29T00:59:59.999999Z`, and a `timestamp` keeps its wall-clock fields with a `Z` appended, which Postgres ignores on input. Text that does not match Postgres's ISO output shape, or whose UTC conversion would leave the four-digit year range, MUST be passed through unchanged.
   - A wrapped serializer MUST send a string unchanged when `new Date(string)` is invalid, so Postgres parses its own syntax.
   - This covers `infinity`, `-infinity` and BC dates.
 - postgres.js asks the server for the parameter types of every query before binding. A string change for a `timestamp` or `timestamptz` column is therefore bound with that column's OID and would be serialized with `new Date(value).toISOString()`, silently truncating microseconds before Postgres ever sees the value.

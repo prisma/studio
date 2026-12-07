@@ -518,7 +518,15 @@ function formatStoredTimestamptzText(text: string): string | null {
     return null;
   }
 
-  return `${new Date(utcMs).toISOString().slice(0, 19)}${fraction}Z`;
+  const utc = new Date(utcMs);
+
+  // toISOString() expands years beyond four digits to "+010000-…", which the
+  // fixed-width slicing below would mangle. Pass such values through as text.
+  if (utc.getUTCFullYear() < 0 || utc.getUTCFullYear() > 9999) {
+    return null;
+  }
+
+  return `${utc.toISOString().slice(0, 19)}${fraction}Z`;
 }
 
 function getZoneOffsetMinutes(zone: string): number {

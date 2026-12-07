@@ -125,6 +125,15 @@ describe("postgresjs executor", () => {
     expect(parsers[1184]?.("0027-05-05 10:00:00+01")).toBe(
       "0027-05-05T09:00:00Z",
     );
+    // The UTC instant falls in year 0, still within the four-digit range.
+    expect(parsers[1184]?.("0001-01-01 00:30:00+01")).toBe(
+      "0000-12-31T23:30:00Z",
+    );
+    // Converting to UTC would expand the year to +100000, and toISOString's
+    // expanded-year format would be mangled by the fixed-width slicing.
+    expect(parsers[1184]?.("9999-12-31 23:30:00.123456-01")).toBe(
+      "9999-12-31 23:30:00.123456-01",
+    );
   });
 
   it("sends temporal text that a JS Date cannot represent to Postgres unchanged", () => {
