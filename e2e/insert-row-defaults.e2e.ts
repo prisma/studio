@@ -82,7 +82,9 @@ async function startDemo(): Promise<string> {
 }
 
 beforeAll(async () => {
-  baseUrl = await startDemo();
+  if (!baseUrl) {
+    baseUrl = await startDemo();
+  }
   browser = await chromium.launch();
   context = await browser.newContext();
   page = await context.newPage();
