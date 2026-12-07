@@ -522,6 +522,31 @@ describe("cell ranges", () => {
       block([1, 2, 3, 4]),
     );
   });
+
+  it("a plain click after a range selection targets the paste at the clicked cell", async () => {
+    await newPage();
+    await openTable();
+
+    await cell(2, "name").hover();
+    await page.mouse.down();
+    await cell(4, "name").hover();
+    await page.mouse.up();
+    await expect(selectedCellCoordinates()).resolves.toEqual([
+      "2:name",
+      "3:name",
+      "4:name",
+    ]);
+
+    await focusCell(5, "id");
+
+    await page.evaluate(() => navigator.clipboard.writeText("org_pasted"));
+    await page.keyboard.press("ControlOrMeta+v");
+    await page.waitForTimeout(300);
+
+    // Staged only; the test's browser context closes without saving.
+    await expect(stagedCellCount()).resolves.toBe(1);
+    await expect(cell(5, "id").textContent()).resolves.toContain("org_pasted");
+  });
 });
 
 describe("row selection", () => {

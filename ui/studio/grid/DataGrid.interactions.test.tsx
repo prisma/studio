@@ -17,6 +17,7 @@ import {
   dispatchCopyEvent,
   dispatchKeyboard,
   dispatchMouse,
+  dispatchPasteEvent,
   type GridColumnDef,
   type GridRow,
 } from "./test-utils";
@@ -2129,6 +2130,54 @@ describe("DataGrid interactions", () => {
     cleanup();
   });
 
+  it("pastes into the focused cell when no cells are selected", () => {
+    createSelection({ isCollapsed: true });
+
+    const onPasteSelection = vi.fn();
+    const { cleanup } = renderGrid({
+      focusedCell: {
+        columnId: "name",
+        rowIndex: 1,
+      },
+      onPasteSelection,
+    });
+
+    const pasteEvent = dispatchPasteEvent("PASTED");
+
+    expect(pasteEvent.defaultPrevented).toBe(true);
+    expect(onPasteSelection).toHaveBeenCalledWith([
+      { columnId: "name", rowIndex: 1, value: "PASTED" },
+    ]);
+
+    cleanup();
+  });
+
+  it("does not paste into the focused cell while rows are selected", () => {
+    createSelection({ isCollapsed: true });
+
+    const onPasteSelection = vi.fn();
+    const { cleanup, getCell, getSelectedRowCount } = renderGrid({
+      columnDefs: createReadOnlyColumns({ includeRowSelector: true }),
+      focusedCell: {
+        columnId: "name",
+        rowIndex: 1,
+      },
+      onPasteSelection,
+    });
+
+    dispatchMouse(getCell(0, "__ps_select"), "mousedown", { button: 0 });
+    dispatchMouse(window, "mouseup");
+
+    expect(getSelectedRowCount()).toBe(1);
+
+    const pasteEvent = dispatchPasteEvent("PASTED");
+
+    expect(pasteEvent.defaultPrevented).toBe(false);
+    expect(onPasteSelection).not.toHaveBeenCalled();
+
+    cleanup();
+  });
+
   it("keeps the last row bottom border styling enabled", () => {
     createSelection({ isCollapsed: true });
 
@@ -2562,18 +2611,7 @@ describe("DataGrid cell ranges with a pinned column", () => {
     dispatchMouse(getCell(0, "id"), "mouseover", { button: 0 });
     dispatchMouse(window, "mouseup");
 
-    const pasteEvent = new Event("paste", {
-      bubbles: true,
-      cancelable: true,
-    }) as ClipboardEvent;
-    Object.defineProperty(pasteEvent, "clipboardData", {
-      configurable: true,
-      value: { getData: () => "enterprise\torg_new" },
-    });
-
-    act(() => {
-      window.dispatchEvent(pasteEvent);
-    });
+    dispatchPasteEvent("enterprise\torg_new");
 
     expect(onPasteSelection).toHaveBeenCalledWith([
       { columnId: "plan", rowIndex: 0, value: "enterprise" },

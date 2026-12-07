@@ -1711,7 +1711,23 @@ export function DataGrid(props: DataGridProps) {
         return;
       }
 
-      if (!selectionRange) {
+      // Like Excel and the copy fallback below: with no explicit cell range the
+      // focused cell is the paste target, so pasting after a plain click (which
+      // clears the range) does not silently do nothing.
+      const range =
+        selectionRange ??
+        (hasRowSelection
+          ? null
+          : focusedCellCopyTarget
+            ? {
+                columnEnd: focusedCellCopyTarget.columnIndex,
+                columnStart: focusedCellCopyTarget.columnIndex,
+                rowEnd: focusedCellCopyTarget.rowIndex,
+                rowStart: focusedCellCopyTarget.rowIndex,
+              }
+            : null);
+
+      if (!range) {
         return;
       }
 
@@ -1746,7 +1762,7 @@ export function DataGrid(props: DataGridProps) {
         },
         columnIds: selectableColumnIds,
         matrix,
-        range: selectionRange,
+        range,
         rowCount: rows.length,
       });
 
