@@ -1681,10 +1681,8 @@ export function DataGrid(props: DataGridProps) {
           ? getSelectedClipboardText()
           : getFocusedCellClipboardText();
 
-      if (!text) {
-        return;
-      }
-
+      // An empty string is a real result here: a NULL or empty cell copies as
+      // "", so pasting later cannot resurrect a previously copied value.
       event.preventDefault();
       event.clipboardData?.setData("text/plain", text);
       showCopyFeedback(

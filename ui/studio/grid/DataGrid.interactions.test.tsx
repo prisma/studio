@@ -2129,6 +2129,29 @@ describe("DataGrid interactions", () => {
     cleanup();
   });
 
+  it("copies an empty string for a NULL focused cell instead of skipping the clipboard", () => {
+    createSelection({ isCollapsed: true });
+
+    const { cleanup } = renderGrid({
+      focusedCell: {
+        columnId: "name",
+        rowIndex: 1,
+      },
+      rows: [
+        { __ps_rowid: "row_1", id: "org_acme", name: "Acme Labs" },
+        { __ps_rowid: "row_2", id: "org_northwind", name: null },
+        { __ps_rowid: "row_3", id: "org_globex", name: "Globex Corp" },
+      ],
+    });
+
+    const { copyEvent, setData } = dispatchCopyEvent();
+
+    expect(copyEvent.defaultPrevented).toBe(true);
+    expect(setData).toHaveBeenCalledWith("text/plain", "");
+
+    cleanup();
+  });
+
   it("keeps the last row bottom border styling enabled", () => {
     createSelection({ isCollapsed: true });
 
