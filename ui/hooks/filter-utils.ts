@@ -6,6 +6,7 @@ import type {
   SqlFilter,
   Table,
 } from "../../data/adapter";
+import { isUuidColumn, isUuidLiteral } from "../../data/uuid";
 import { coerceToString } from "../../lib/conversionUtils";
 import {
   hasEmbeddedSqlStatementSeparator,
@@ -215,8 +216,6 @@ const TEXT_MATCH_OPERATORS = new Set<FilterOperator>([
   "not ilike",
   "not like",
 ]);
-const UUID_PATTERN =
-  /^[\da-f]{8}-[\da-f]{4}-[1-8][\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i;
 
 type ColumnSyntaxKind =
   | "array"
@@ -389,7 +388,7 @@ export function getEditingFilterSyntaxIssue(
     case "unknown":
       return null;
     case "uuid":
-      return isValidUuidLiteral(normalizedValue)
+      return isUuidLiteral(normalizedValue)
         ? null
         : {
             code: "invalid-uuid",
@@ -627,7 +626,7 @@ function getSupportedScalarOperatorsForKind(
 function getScalarColumnSyntaxKind(
   column: Column,
 ): Exclude<ColumnSyntaxKind, "array"> {
-  if (isUuidLikeColumn(column)) {
+  if (isUuidColumn(column)) {
     return "uuid";
   }
 
@@ -727,18 +726,6 @@ function isTextLikeRawColumn(column: Column): boolean {
   );
 }
 
-function isUuidLikeColumn(column: Column): boolean {
-  return getNormalizedTypeName(column) === "uuid";
-}
-
 function getNormalizedTypeName(column: Column): string {
   return column.datatype.name.toLowerCase();
-}
-
-function isValidUuidLiteral(value: string): boolean {
-  if (value.length === 0) {
-    return false;
-  }
-
-  return UUID_PATTERN.test(value);
 }
