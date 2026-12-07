@@ -11,6 +11,13 @@ PostgreSQL connection strings can carry the standard libpq SSL parameters `sslro
 The `createPostgresJSConnectionConfig` helper in `@prisma/studio-core/data/postgresjs` consumes these parameters client-side — reading certificate files from disk and mapping the mode to TLS verification behavior — and strips the SSL file parameters (`sslrootcert`, `sslcert`, `sslkey`, `sslpassword`), plus any accompanying `sslmode`, from the connection string so postgres.js does not forward them to the server as runtime configuration parameters.
 A standalone `sslmode` without SSL file parameters is left in the connection string untouched, since postgres.js consumes it natively.
 
+## Prisma ORM Connection Parameters
+
+PostgreSQL connection strings from Prisma ORM (Prisma docs examples, `.env` files copied from ORM projects, Neon or Supabase URLs with `?schema=public` or `?pgbouncer=true&connection_limit=5`) open in Studio instead of failing with the server error `unrecognized configuration parameter "..."`.
+The `createPostgresJSConnectionConfig` helper consumes the Prisma ORM-specific parameters `schema`, `connection_limit`, `pool_timeout`, `pgbouncer`, `statement_cache_size`, `socket_timeout`, `sslaccept`, and `sslidentity` client-side and removes them from the string, because postgres.js would otherwise forward them to the server as runtime configuration parameters (these parameters configure the ORM's pool, prepared statements, and TLS verification, not the server).
+Genuine server parameters such as `application_name`, `connect_timeout`, and `options` (for example `options=-c search_path=my_schema`) keep reaching the server.
+If an unknown parameter still trips this server error, the executor rewrites the fatal driver message into plain words that name the parameter and point at the connection string's query string.
+
 ## Live Introspection and Schema Discovery
 
 Studio introspects connected databases to build schemas, tables, columns, relationships, filter operators, and timezone metadata.
