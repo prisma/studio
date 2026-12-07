@@ -1808,7 +1808,8 @@ describe("insert row defaults", () => {
           nullable: false,
         }),
         seq_id: column("seq_id", integerType(), {
-          defaultValue: "nextval('public.insert_defaults_seq_id_seq'::regclass)",
+          defaultValue:
+            "nextval('public.insert_defaults_seq_id_seq'::regclass)",
           nullable: false,
         }),
         token: column("token", uuidType(), {
@@ -1855,7 +1856,9 @@ describe("insert row defaults", () => {
 
   it("stores the database default when a cleared cell is saved", async () => {
     const query = getInsertQuery({
-      rows: [{ id: "row-2", label: "second", weight: undefined, bio: undefined }],
+      rows: [
+        { id: "row-2", label: "second", weight: undefined, bio: undefined },
+      ],
       table,
     });
 

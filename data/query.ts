@@ -307,7 +307,12 @@ function transformInsertRows({
   values,
 }: TransformInsertRowsProps): InsertObject<any, any>[] {
   const rows = values.map((row) =>
-    transformValues({ columns, context: "insert", supportsDefaultKeyword, values: row }),
+    transformValues({
+      columns,
+      context: "insert",
+      supportsDefaultKeyword,
+      values: row,
+    }),
   ) as InsertObject<any, any>[];
 
   // Kysely unions the keys of a multi-row insert and fills the rows that are
@@ -357,7 +362,7 @@ function transformValues(
     const firstColumn = columns[Object.keys(columns).at(0)!]!;
 
     if (supportsDefaultKeyword) {
-      return { [firstColumn.name!]: sql`default` } as InsertObject<
+      return { [firstColumn.name]: sql`default` } as InsertObject<
         unknown,
         never
       >;
@@ -365,12 +370,12 @@ function transformValues(
 
     if (hasDatabaseDefault(firstColumn)) {
       return {
-        [firstColumn.name!]: sql.raw(String(firstColumn.defaultValue)),
+        [firstColumn.name]: sql.raw(String(firstColumn.defaultValue)),
       } as InsertObject<unknown, never>;
     }
 
     return {
-      [firstColumn.name!]: expressionBuilder().lit(null),
+      [firstColumn.name]: expressionBuilder().lit(null),
     } as InsertObject<unknown, never>;
   }
 

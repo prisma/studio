@@ -2,13 +2,13 @@ import { Cell } from "@tanstack/react-table";
 import { isObjectType } from "remeda";
 
 import type { Column } from "../../../data/adapter";
-import { BYTES_DISPLAY_LIMIT, formatBytesAsHex } from "../../lib/format-bytes";
 import {
   Tooltip,
   TooltipContent,
   TooltipProvider,
   TooltipTrigger,
 } from "../../components/ui/tooltip";
+import { BYTES_DISPLAY_LIMIT, formatBytesAsHex } from "../../lib/format-bytes";
 import { DefaultValueCell } from "./DefaultValueCell";
 import { HighlightSearchMatch } from "./highlight-search-match";
 import { StringCell } from "./StringCell";

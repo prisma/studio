@@ -1558,7 +1558,9 @@ describe("insert row defaults", () => {
     const [error, results] = await executor.execute(query);
 
     expect(error).toBeNull();
-    expect(results![0]!.created_at).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+    expect(results![0]!.created_at).toMatch(
+      /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/,
+    );
     expect(typeof results![0]!.id).toBe("number");
   });
 

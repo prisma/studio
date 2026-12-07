@@ -10,7 +10,7 @@ import {
 } from "vitest";
 
 import { formatBytesAsHex } from "../../ui/lib/format-bytes";
-import type { Table } from "../adapter";
+import type { Column, Table } from "../adapter";
 import type { Executor } from "../executor";
 import { createMySQL2Executor } from "../mysql2";
 import type { Query } from "../query";
@@ -1462,5 +1462,286 @@ describeMysql("mysql-core/dml", () => {
       expect(await readPayloadHex()).toEqual(before);
       expect(before).toEqual(["48656c6c6f", "", null]);
     });
+  });
+});
+
+describe("insert row defaults (compiled)", () => {
+  // mirrors the schema from the PRS-1370 report: a required primary key with
+  // no database default next to columns that do have database defaults.
+  function createInsertDefaultsTable(): Table {
+    function column(
+      name: string,
+      datatype: Column["datatype"],
+      overrides: Partial<Column> = {},
+    ): Column {
+      return {
+        datatype,
+        defaultValue: null,
+        fkColumn: null,
+        fkSchema: null,
+        fkTable: null,
+        isAutoincrement: false,
+        isComputed: false,
+        isRequired: false,
+        name,
+        nullable: true,
+        pkPosition: null,
+        schema: "studio",
+        table: "insert_defaults",
+        ...overrides,
+      };
+    }
+
+    function varcharType(): Column["datatype"] {
+      return {
+        group: "string",
+        isArray: false,
+        isNative: true,
+        name: "varchar",
+        options: [],
+        schema: "studio",
+      };
+    }
+
+    function intType(): Column["datatype"] {
+      return {
+        group: "numeric",
+        isArray: false,
+        isNative: true,
+        name: "int",
+        options: [],
+        schema: "studio",
+      };
+    }
+
+    return {
+      columns: {
+        id: column("id", varcharType(), {
+          isRequired: true,
+          nullable: false,
+          pkPosition: 1,
+        }),
+        weight: column("weight", intType(), {
+          defaultValue: "0",
+          nullable: false,
+        }),
+        bio: column("bio", varcharType(), {
+          defaultValue: "'unknown'",
+        }),
+        name: column("name", varcharType(), {
+          isRequired: true,
+          nullable: false,
+        }),
+      },
+      name: "insert_defaults",
+      schema: "studio",
+    };
+  }
+
+  const table = createInsertDefaultsTable();
+
+  it("omits untouched columns so the database applies its defaults", () => {
+    const query = getInsertQuery({
+      rows: [{ id: "row-1", name: "first" }],
+      table,
+    });
+
+    expect(query.sql).toBe(
+      "insert into `insert_defaults` (`id`, `name`) values (?, ?)",
+    );
+    expect(query.parameters).toEqual(["row-1", "first"]);
+  });
+
+  it("emits the DEFAULT keyword when a cleared cell is saved", () => {
+    const query = getInsertQuery({
+      rows: [{ id: "row-2", name: "second", bio: undefined }],
+      table,
+    });
+
+    expect(query.sql).toBe(
+      "insert into `insert_defaults` (`id`, `name`, `bio`) values (?, ?, default)",
+    );
+    expect(query.parameters).toEqual(["row-2", "second"]);
+  });
+
+  it("emits the DEFAULT keyword for default-having columns left untouched in a multi-row insert", () => {
+    const query = getInsertQuery({
+      rows: [
+        { id: "row-3a", name: "A" },
+        { id: "row-3b", name: "B", weight: 5 },
+      ],
+      table,
+    });
+
+    expect(query.sql).toBe(
+      "insert into `insert_defaults` (`id`, `name`, `weight`) values (?, ?, default), (?, ?, ?)",
+    );
+  });
+
+  it("compiles an entirely empty insert to a single-column DEFAULT insert", () => {
+    const query = getInsertQuery({ rows: [{}], table });
+
+    expect(query.sql).toBe(
+      "insert into `insert_defaults` (`id`) values (default)",
+    );
+  });
+});
+
+describeMysql("insert row defaults (real database)", () => {
+  let pool: Pool;
+  let executor: Executor;
+  let table: Table;
+
+  function createInsertDefaultsTable(): Table {
+    function column(
+      name: string,
+      datatype: Column["datatype"],
+      overrides: Partial<Column> = {},
+    ): Column {
+      return {
+        datatype,
+        defaultValue: null,
+        fkColumn: null,
+        fkSchema: null,
+        fkTable: null,
+        isAutoincrement: false,
+        isComputed: false,
+        isRequired: false,
+        name,
+        nullable: true,
+        pkPosition: null,
+        schema: "studio",
+        table: "insert_defaults",
+        ...overrides,
+      };
+    }
+
+    function varcharType(): Column["datatype"] {
+      return {
+        group: "string",
+        isArray: false,
+        isNative: true,
+        name: "varchar",
+        options: [],
+        schema: "studio",
+      };
+    }
+
+    function intType(): Column["datatype"] {
+      return {
+        group: "numeric",
+        isArray: false,
+        isNative: true,
+        name: "int",
+        options: [],
+        schema: "studio",
+      };
+    }
+
+    return {
+      columns: {
+        id: column("id", varcharType(), {
+          isRequired: true,
+          nullable: false,
+          pkPosition: 1,
+        }),
+        weight: column("weight", intType(), {
+          defaultValue: "0",
+          nullable: false,
+        }),
+        bio: column("bio", varcharType(), {
+          defaultValue: "'unknown'",
+        }),
+        name: column("name", varcharType(), {
+          isRequired: true,
+          nullable: false,
+        }),
+      },
+      name: "insert_defaults",
+      schema: "studio",
+    };
+  }
+
+  async function readInserted(id: string): Promise<Record<string, unknown>> {
+    const [rows] = await pool.query(
+      "select * from `insert_defaults` where `id` = ?",
+      [id],
+    );
+
+    const row = (rows as Record<string, unknown>[])[0] as
+      | Record<string, unknown>
+      | undefined;
+
+    return row ?? {};
+  }
+
+  beforeAll(async () => {
+    pool = createPool(getMysqlTestUrl());
+    executor = createMySQL2Executor(pool);
+
+    await pool.query("drop table if exists `insert_defaults`");
+    await pool.query(`
+      create table \`insert_defaults\` (
+        \`id\` varchar(255) primary key,
+        \`weight\` int not null default 0,
+        \`bio\` varchar(255) default 'unknown',
+        \`name\` varchar(255) not null
+      )
+    `);
+
+    table = createInsertDefaultsTable();
+  });
+
+  afterAll(async () => {
+    await pool.end();
+  });
+
+  it("applies database defaults for columns the user left untouched", async () => {
+    const query = getInsertQuery({
+      rows: [{ id: "row-1", name: "first" }],
+      table,
+    });
+
+    const [error] = await executor.execute(query);
+
+    expect(error).toBeNull();
+
+    const row = await readInserted("row-1");
+
+    expect(row.weight).toBe(0);
+    expect(row.bio).toBe("unknown");
+  });
+
+  it("stores the database default when a cleared cell is saved", async () => {
+    const query = getInsertQuery({
+      rows: [{ id: "row-2", name: "second", bio: undefined }],
+      table,
+    });
+
+    const [error] = await executor.execute(query);
+
+    expect(error).toBeNull();
+
+    const row = await readInserted("row-2");
+
+    expect(row.weight).toBe(0);
+    expect(row.bio).toBe("unknown");
+  });
+
+  it("stores an explicitly typed empty string", async () => {
+    const query = getInsertQuery({
+      rows: [{ id: "row-3", name: "" }],
+      table,
+    });
+
+    const [error] = await executor.execute(query);
+
+    expect(error).toBeNull();
+
+    const row = await readInserted("row-3");
+
+    expect(row.name).toBe("");
+    expect(row.weight).toBe(0);
+    expect(row.bio).toBe("unknown");
   });
 });
