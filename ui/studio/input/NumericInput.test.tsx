@@ -101,7 +101,7 @@ afterEach(() => {
 });
 
 describe("NumericInput", () => {
-  it("submits numeric text as a number", () => {
+  it("submits numeric text as the validated string", () => {
     const onSubmit = vi.fn();
     const harness = renderNumericInput({ onSubmit, value: 1 });
 
@@ -112,7 +112,26 @@ describe("NumericInput", () => {
       pressEnter(harness.input);
     });
 
-    expect(onSubmit).toHaveBeenCalledWith(42.5);
+    expect(onSubmit).toHaveBeenCalledWith("42.5");
+
+    harness.cleanup();
+  });
+
+  it("submits precise decimals unchanged instead of rounding through Number", () => {
+    // PRS-1211: `Number()` is a 64-bit float, so converting the draft
+    // rounded decimals beyond ~15-17 significant digits. The validated
+    // text must be staged as-is; the database applies the column's scale.
+    const onSubmit = vi.fn();
+    const harness = renderNumericInput({ onSubmit, value: 1 });
+
+    act(() => {
+      inputText(harness.input, "12345678901234.123456");
+    });
+    act(() => {
+      pressEnter(harness.input);
+    });
+
+    expect(onSubmit).toHaveBeenCalledWith("12345678901234.123456");
 
     harness.cleanup();
   });
@@ -141,7 +160,7 @@ describe("NumericInput", () => {
     );
     expect(harness.input.getAttribute("aria-invalid")).toBe("true");
 
-    // Correcting the draft stages the parsed number and clears the message.
+    // Correcting the draft stages the validated text and clears the message.
     act(() => {
       inputText(harness.input, "42.5");
     });
@@ -149,7 +168,7 @@ describe("NumericInput", () => {
       pressEnter(harness.input);
     });
 
-    expect(onSubmit).toHaveBeenCalledWith(42.5);
+    expect(onSubmit).toHaveBeenCalledWith("42.5");
     expect(harness.container.querySelector('[role="alert"]')).toBeNull();
 
     harness.cleanup();

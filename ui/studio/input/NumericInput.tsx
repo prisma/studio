@@ -94,7 +94,11 @@ export function NumericInput(props: NumericInputProps) {
           return "block";
         }
 
-        onSubmit(parsed);
+        // The validated text is staged as-is: converting it through Number
+        // would round decimals beyond the 64-bit float's ~15-17 significant
+        // digits (PRS-1211) and BigInts above 2^53 (PRS-1210). The database
+        // applies the column's own scale.
+        onSubmit(trimmedValue);
 
         return true;
       }
