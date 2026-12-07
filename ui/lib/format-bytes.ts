@@ -22,7 +22,10 @@ const BYTES_TYPE_NAMES = new Set([
   "varbinary",
 ]);
 
-export type BytesDataTypeLike = Pick<DataType, "affinity" | "isArray" | "name">;
+export type BytesDataTypeLike = Pick<
+  DataType,
+  "affinity" | "isArray" | "isNative" | "name"
+>;
 
 /** True for binary column types (bytea, the MySQL blob/binary family, SQLite BLOB affinity). */
 export function isBytesDataType(datatype: BytesDataTypeLike): boolean {
@@ -34,7 +37,10 @@ export function isBytesDataType(datatype: BytesDataTypeLike): boolean {
     return true;
   }
 
-  return BYTES_TYPE_NAMES.has(datatype.name.toLowerCase());
+  // A user-defined type can shadow a binary name: a PostgreSQL domain
+  // `public.blob AS jsonb` reports name "blob" but arrives as parsed JSON.
+  // Only native types match by name.
+  return datatype.isNative && BYTES_TYPE_NAMES.has(datatype.name.toLowerCase());
 }
 
 /**

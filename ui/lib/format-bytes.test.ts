@@ -6,10 +6,18 @@ import {
   isBytesDataType,
 } from "./format-bytes";
 
-const bytea = { isArray: false, name: "bytea" };
-const jsonb = { isArray: false, name: "jsonb" };
-const text = { isArray: false, name: "text" };
-const sqliteBlob = { affinity: "BLOB", isArray: false, name: "BLOB" };
+const bytea = { isArray: false, isNative: true, name: "bytea" };
+const jsonb = { isArray: false, isNative: true, name: "jsonb" };
+const text = { isArray: false, isNative: true, name: "text" };
+const sqliteBlob = {
+  affinity: "BLOB",
+  isArray: false,
+  isNative: true,
+  name: "BLOB",
+};
+// A PostgreSQL domain `public.blob AS jsonb` reports the domain name and the
+// driver parses its values as JSON.
+const blobDomain = { isArray: false, isNative: false, name: "blob" };
 
 const hello = [72, 101, 108, 108, 111];
 
@@ -25,22 +33,32 @@ describe("isBytesDataType", () => {
     "bit",
     "VARBINARY",
   ])("treats %s as bytes", (name) => {
-    expect(isBytesDataType({ isArray: false, name })).toBe(true);
+    expect(isBytesDataType({ isArray: false, isNative: true, name })).toBe(
+      true,
+    );
   });
 
   it.each(["text", "jsonb", "json", "varchar binary", "char binary"])(
     "does not treat %s as bytes",
     (name) => {
-      expect(isBytesDataType({ isArray: false, name })).toBe(false);
+      expect(isBytesDataType({ isArray: false, isNative: true, name })).toBe(
+        false,
+      );
     },
   );
+
+  it("does not treat a user-defined type that shadows a binary name as bytes", () => {
+    expect(isBytesDataType(blobDomain)).toBe(false);
+  });
 
   it("uses SQLite BLOB affinity", () => {
     expect(isBytesDataType(sqliteBlob)).toBe(true);
   });
 
   it("ignores bytea arrays", () => {
-    expect(isBytesDataType({ isArray: true, name: "bytea" })).toBe(false);
+    expect(
+      isBytesDataType({ isArray: true, isNative: true, name: "bytea" }),
+    ).toBe(false);
   });
 });
 
@@ -105,6 +123,12 @@ describe("formatBytesAsHex", () => {
     const lookalike = { type: "Buffer", data: hello };
     expect(formatBytesAsHex(lookalike, jsonb)).toBeNull();
     expect(formatBytesAsHex(lookalike, text)).toBeNull();
+  });
+
+  it("leaves JSON alone on a user-defined type that shadows a binary name", () => {
+    expect(
+      formatBytesAsHex({ type: "Buffer", data: hello }, blobDomain),
+    ).toBeNull();
   });
 
   it("does not guess from other values in a bytes column", () => {

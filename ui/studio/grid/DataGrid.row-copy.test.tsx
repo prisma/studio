@@ -174,7 +174,12 @@ describe("DataGrid row copy behavior", () => {
         ? {
             ...columnDef,
             meta: {
-              datatype: { group: "string", isArray: false, name: "bytea" },
+              datatype: {
+                group: "string",
+                isArray: false,
+                isNative: true,
+                name: "bytea",
+              },
             },
           }
         : columnDef,

@@ -73,7 +73,9 @@ describe("selection-export", () => {
 
   it("exports bytes columns as hex in csv and markdown", () => {
     const columns = {
-      payload: { datatype: { isArray: false, name: "bytea" } },
+      payload: {
+        datatype: { isArray: false, isNative: true, name: "bytea" },
+      },
     };
     const rows = [
       {
@@ -273,11 +275,7 @@ describe("selection-export", () => {
         includeColumnHeader: true,
       }),
     ).toBe(
-      JSON.stringify(
-        { id: "org_acme", count: "42", optional: null },
-        null,
-        2,
-      ),
+      JSON.stringify({ id: "org_acme", count: "42", optional: null }, null, 2),
     );
   });
 

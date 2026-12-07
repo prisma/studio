@@ -52,8 +52,12 @@ describe("cell-selection", () => {
   });
 
   it("copies bytes columns as full, untruncated hex", () => {
-    const bytea = { datatype: { isArray: false, name: "bytea" } };
-    const jsonb = { datatype: { isArray: false, name: "jsonb" } };
+    const bytea = {
+      datatype: { isArray: false, isNative: true, name: "bytea" },
+    };
+    const jsonb = {
+      datatype: { isArray: false, isNative: true, name: "jsonb" },
+    };
     const lookalike = { type: "Buffer", data: [72, 105] };
     const text = buildClipboardText({
       range: { rowStart: 0, rowEnd: 0, columnStart: 0, columnEnd: 2 },
