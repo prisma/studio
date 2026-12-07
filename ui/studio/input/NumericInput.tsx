@@ -83,18 +83,23 @@ export function NumericInput(props: NumericInputProps) {
         const trimmedValue = currentValue.trim();
         const parsed = Number(trimmedValue);
 
-        // Only a finite number is staged: staging NaN once reached the
-        // database as NULL (PRS-1221), and passing raw text through either
-        // made the database reject it with a cryptic error or had SQLite
-        // affinity rules silently store it as TEXT. The editor stays open
-        // with a validation message until the value is a valid number.
+        // A changed draft is staged only when it is a finite number:
+        // staging NaN once reached the database as NULL (PRS-1221), and
+        // passing arbitrary raw text through either made the database
+        // reject it with a cryptic error or had SQLite affinity rules
+        // silently store it as TEXT. The editor stays open with a
+        // validation message until the value is a valid number.
+        //
+        // The validated text itself is staged, not `parsed`: `Number()`
+        // is a 64-bit float and rounds digits away beyond ~15 significant
+        // digits (PRS-1211). The database applies the column's own scale.
         if (trimmedValue === "" || !Number.isFinite(parsed)) {
           setValidationError("Enter a valid number");
 
           return "block";
         }
 
-        onSubmit(parsed);
+        onSubmit(trimmedValue);
 
         return true;
       }

@@ -104,6 +104,13 @@ describe("postgres-core/dml", () => {
         );
         insert into "public"."enum_array_users" ("roles")
         values (array['ADMIN', 'VISIT']::"public"."studio_role"[]);
+        create table "public"."decimal_scale" (
+          "id" serial primary key,
+          "exact" numeric(30, 6),
+          "unbounded" numeric
+        );
+        insert into "public"."decimal_scale" ("exact", "unbounded")
+        values (12345678901234.123456, 12345678901234567890.123456789);
     `);
   });
 
@@ -391,6 +398,81 @@ describe("postgres-core/dml", () => {
         },
       },
       name: "enum_array_users",
+      schema: "public",
+    };
+  }
+
+  function createDecimalScaleTable(): Table {
+    return {
+      columns: {
+        id: {
+          datatype: {
+            group: "numeric",
+            isArray: false,
+            isNative: true,
+            name: "int4",
+            options: [],
+            schema: "pg_catalog",
+          },
+          defaultValue: "nextval('decimal_scale_id_seq'::regclass)",
+          fkColumn: null,
+          fkSchema: null,
+          fkTable: null,
+          isAutoincrement: true,
+          isComputed: false,
+          isRequired: false,
+          name: "id",
+          nullable: false,
+          pkPosition: 1,
+          schema: "public",
+          table: "decimal_scale",
+        },
+        exact: {
+          datatype: {
+            group: "numeric",
+            isArray: false,
+            isNative: true,
+            name: "numeric",
+            options: ["30", "6"],
+            schema: "pg_catalog",
+          },
+          defaultValue: null,
+          fkColumn: null,
+          fkSchema: null,
+          fkTable: null,
+          isAutoincrement: false,
+          isComputed: false,
+          isRequired: false,
+          name: "exact",
+          nullable: true,
+          pkPosition: null,
+          schema: "public",
+          table: "decimal_scale",
+        },
+        unbounded: {
+          datatype: {
+            group: "numeric",
+            isArray: false,
+            isNative: true,
+            name: "numeric",
+            options: [],
+            schema: "pg_catalog",
+          },
+          defaultValue: null,
+          fkColumn: null,
+          fkSchema: null,
+          fkTable: null,
+          isAutoincrement: false,
+          isComputed: false,
+          isRequired: false,
+          name: "unbounded",
+          nullable: true,
+          pkPosition: null,
+          schema: "public",
+          table: "decimal_scale",
+        },
+      },
+      name: "decimal_scale",
       schema: "public",
     };
   }
@@ -1167,6 +1249,46 @@ describe("postgres-core/dml", () => {
         ]
       `);
     });
+
+    it("persists decimal digits exactly when insert rows are staged as text", async () => {
+      // PRS-1211: numeric values are staged as text so the database applies
+      // the column's own scale without a 64-bit float rounding the digits away.
+      const table = createDecimalScaleTable();
+      const query = getInsertQuery({
+        table,
+        rows: [
+          {
+            exact: "12345678901234.123456",
+            unbounded: "0.1234567890123456789",
+          },
+        ],
+      });
+
+      expect(query.parameters).toEqual([
+        "12345678901234.123456",
+        "0.1234567890123456789",
+        1000,
+      ]);
+
+      const [error, results] = await executor.execute(query);
+
+      expect(error).toBeNull();
+
+      const persisted = await pglite.query<{
+        exact: string;
+        unbounded: string;
+      }>(
+        `
+          select "exact"::text as "exact", "unbounded"::text as "unbounded"
+          from "public"."decimal_scale"
+          where "id" = ${String(results![0]!.id)}
+        `,
+      );
+
+      expect(persisted.rows).toEqual([
+        { exact: "12345678901234.123456", unbounded: "0.1234567890123456789" },
+      ]);
+    });
   });
 
   describe("getUpdateQuery", () => {
@@ -1398,6 +1520,49 @@ describe("postgres-core/dml", () => {
       `);
 
       expect(persisted.rows).toEqual([{ roles: "{ADMIN,MANAGE}" }]);
+    });
+
+    it("persists decimal digits exactly when update changes are staged as text", async () => {
+      // PRS-1211: numeric values are staged as text so the database applies
+      // the column's own scale without a 64-bit float rounding the digits away.
+      const table = createDecimalScaleTable();
+      const query = getUpdateQuery({
+        changes: {
+          exact: "12345678901234.123456",
+          unbounded: "12345678901234567890.123456789",
+        },
+        row: { id: 1 },
+        table,
+      });
+
+      expect(query.parameters).toEqual([
+        "12345678901234.123456",
+        "12345678901234567890.123456789",
+        1,
+        1000,
+      ]);
+
+      const [error] = await executor.execute(query);
+
+      expect(error).toBeNull();
+
+      const persisted = await pglite.query<{
+        exact: string;
+        unbounded: string;
+      }>(
+        `
+          select "exact"::text as "exact", "unbounded"::text as "unbounded"
+          from "public"."decimal_scale"
+          where "id" = 1
+        `,
+      );
+
+      expect(persisted.rows).toEqual([
+        {
+          exact: "12345678901234.123456",
+          unbounded: "12345678901234567890.123456789",
+        },
+      ]);
     });
   });
 
