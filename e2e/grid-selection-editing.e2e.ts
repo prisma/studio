@@ -88,6 +88,8 @@ const cell = (row: number, column: string): Locator =>
 const tick = (row: number): Locator => cell(row, "__ps_select");
 const editorInput = (): Locator =>
   page.locator('[data-studio-cell-editor="true"] input');
+const editorInputHasFocus = () =>
+  editorInput().evaluate((element) => element === document.activeElement);
 const stagedCellCount = () => page.locator("td.ps-staged-cell").count();
 const rowSelectionStatus = (): Locator =>
   page.locator("[data-row-selection-status]");
@@ -225,6 +227,45 @@ describe("cell editing", () => {
     await page
       .locator('[data-studio-cell-editor="true"]')
       .waitFor({ timeout: 3000 });
+
+    // Edits are only staged in this page and never saved.
+    await page.keyboard.press("Escape");
+  });
+
+  it("a numeric editor rejects non-numeric text and keeps the draft", async () => {
+    await newPage();
+    await page.goto(`${baseUrl}/#table=feature_flags&schema=public&view=table`);
+    await cell(0, "rollout").waitFor();
+
+    await focusCell(0, "rollout");
+    await page.keyboard.type("abc");
+    await editorInput().waitFor();
+    await expect(editorInput().inputValue()).resolves.toBe("abc");
+
+    // Tab and Cmd/Ctrl+Arrow must neither stage the text nor move the focus
+    // out of the editor: in a real browser the native Tab focus movement
+    // would dismiss the editor and discard the draft.
+    await page.keyboard.press("Tab");
+    await page.waitForTimeout(300);
+    expect(await editorInput().count()).toBe(1);
+    expect(await stagedCellCount()).toBe(0);
+    await expect(editorInput().inputValue()).resolves.toBe("abc");
+    expect(await editorInputHasFocus()).toBe(true);
+
+    await page.keyboard.press("Control+ArrowRight");
+    await page.waitForTimeout(300);
+    expect(await editorInput().count()).toBe(1);
+    expect(await stagedCellCount()).toBe(0);
+    await expect(editorInput().inputValue()).resolves.toBe("abc");
+    expect(await editorInputHasFocus()).toBe(true);
+
+    // Correcting the value stages it as usual.
+    await editorInput().fill("42");
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(300);
+    expect(await editorInput().count()).toBe(0);
+    expect(await stagedCellCount()).toBe(1);
+    await expect(cell(0, "rollout").textContent()).resolves.toBe("42");
 
     // Edits are only staged in this page and never saved.
     await page.keyboard.press("Escape");

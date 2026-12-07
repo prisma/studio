@@ -99,7 +99,8 @@ Required semantics:
 - The inline editor popover MUST keep the cancel action but MUST NOT expose a per-cell save button once table-level staging is enabled.
 - Staging should only submit when value changed according to component rules.
 - Empty value semantics (`NULL`, default, empty string) MUST be explicit and type-aware per input component.
-- `NumericInput` (and numeric value coercion in paste/filter paths) MUST never stage `NaN`: input is only coerced to a number when it parses as one, otherwise the raw text is staged (SQLite NUMERIC-affinity columns store it as TEXT per affinity rules; stricter engines reject it with a clear error). SQLite columns with date-like declared types (`date`, `datetime`, `timestamp`) are introspected with group `string` so they edit as text in the first place.
+- An input can reject a save (e.g. failed validation) by signalling `"block"` from its `onSave`: the editor stays open with focus intact, nothing is staged, and Tab/`Cmd`+arrow navigation does not move off the cell. Outside dismissal still closes the editor without staging.
+- `NumericInput` (and numeric value coercion in paste/filter paths) MUST never stage `NaN`: a changed draft is only staged when it is a finite number, and any other non-empty text (including whitespace-only) MUST be rejected with a short validation message instead of being passed through as text or cleared to an empty value (PRS-1221: staging NaN reached PostgreSQL as NULL; raw text made SQLite affinity rules silently store TEXT). SQLite columns with date-like declared types (`date`, `datetime`, `timestamp`) are introspected with group `string` so they edit as text in the first place.
 
 ## Focused-Cell Contract
 
