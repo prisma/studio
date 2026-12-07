@@ -1724,6 +1724,7 @@ export function ActiveTableView(_props: ViewProps) {
         <SelectionExportMenu
           cellSelectionRange={cellSelectionRange}
           columnIds={selectionExportColumnIds}
+          columns={activeTable?.columns}
           filenameBase={`${activeTable.schema}-${activeTable.name}`}
           rows={displayRows}
           rowSelectionState={rowSelectionState}

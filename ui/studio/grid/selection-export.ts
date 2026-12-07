@@ -3,6 +3,10 @@ import type {
   RowSelectionState,
 } from "@tanstack/react-table";
 
+import {
+  type ColumnDatatypesById,
+  formatBytesAsHex,
+} from "../../lib/format-bytes";
 import type { GridSelectionRange } from "./cell-selection";
 
 const ROW_SELECTION_COLUMN_ID = "__ps_select";
@@ -12,14 +16,16 @@ export type SelectionExportFormat = "csv" | "json" | "markdown";
 export interface SelectionExportTable {
   columnIds: string[];
   rows: unknown[][];
+  columns?: ColumnDatatypesById;
 }
 
 export function buildCellSelectionExportTable(args: {
   range: GridSelectionRange;
   rows: Record<string, unknown>[];
   columnIds: string[];
+  columns?: ColumnDatatypesById;
 }): SelectionExportTable {
-  const { columnIds, range, rows } = args;
+  const { columnIds, columns, range, rows } = args;
   const selectedColumnIds: string[] = [];
   const selectedRows: unknown[][] = [];
 
@@ -51,14 +57,13 @@ export function buildCellSelectionExportTable(args: {
       continue;
     }
 
-    selectedRows.push(
-      selectedColumnIds.map((columnId) => row[columnId]),
-    );
+    selectedRows.push(selectedColumnIds.map((columnId) => row[columnId]));
   }
 
   return {
     columnIds: selectedColumnIds,
     rows: selectedRows,
+    columns,
   };
 }
 
@@ -66,8 +71,9 @@ export function buildRowSelectionExportTable(args: {
   rows: Record<string, unknown>[];
   rowSelectionState: RowSelectionState;
   columnIds: string[];
+  columns?: ColumnDatatypesById;
 }): SelectionExportTable {
-  const { columnIds, rowSelectionState, rows } = args;
+  const { columnIds, columns, rowSelectionState, rows } = args;
 
   if (columnIds.length === 0) {
     return {
@@ -87,6 +93,7 @@ export function buildRowSelectionExportTable(args: {
   return {
     columnIds: [...columnIds],
     rows: selectedRows,
+    columns,
   };
 }
 
@@ -179,7 +186,7 @@ export function downloadSelectionExport(args: {
         ? "text/csv;charset=utf-8"
         : format === "json"
           ? "application/json;charset=utf-8"
-        : "text/markdown;charset=utf-8",
+          : "text/markdown;charset=utf-8",
   });
   const objectUrl = URL.createObjectURL(blob);
   const link = document.createElement("a");
@@ -219,7 +226,16 @@ function serializeSelectionExportCsv(args: {
   }
 
   for (const row of table.rows) {
-    lines.push(serializeCsvRow(row.map(stringifySelectionExportValue)));
+    lines.push(
+      serializeCsvRow(
+        row.map((value, index) =>
+          stringifySelectionExportValue(
+            value,
+            table.columns?.[table.columnIds[index] ?? ""],
+          ),
+        ),
+      ),
+    );
   }
 
   return lines.join("\n");
@@ -250,7 +266,16 @@ function serializeSelectionExportMarkdown(args: {
   }
 
   for (const row of table.rows) {
-    lines.push(serializeMarkdownRow(row.map(stringifySelectionExportValue)));
+    lines.push(
+      serializeMarkdownRow(
+        row.map((value, index) =>
+          stringifySelectionExportValue(
+            value,
+            table.columns?.[table.columnIds[index] ?? ""],
+          ),
+        ),
+      ),
+    );
   }
 
   return lines.join("\n");
@@ -298,7 +323,17 @@ function normalizeSelectionExportJsonValue(value: unknown): unknown {
   return value;
 }
 
-function stringifySelectionExportValue(value: unknown): string {
+function stringifySelectionExportValue(
+  value: unknown,
+  column?: ColumnDatatypesById[string],
+): string {
+  const bytesHex =
+    column == null ? null : formatBytesAsHex(value, column.datatype);
+
+  if (bytesHex != null) {
+    return bytesHex;
+  }
+
   if (value == null) {
     return "";
   }
