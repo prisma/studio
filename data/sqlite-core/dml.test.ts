@@ -1341,6 +1341,11 @@ describe("insert row defaults", () => {
         "greet" text default hello,
         "flag" boolean default true
       );
+
+      create table "generated_defaults" (
+        "g" text generated always as ("v" || '!') virtual,
+        "v" text default 'fallback'
+      );
     `);
 
     weights = createWeightsTable();
@@ -1664,5 +1669,58 @@ describe("insert row defaults", () => {
 
     expect(error).toBeNull();
     expect(results).toHaveLength(2);
+  });
+
+  it("skips generated columns when a cleared row falls back to a default", async () => {
+    const adapter = createSQLiteAdapter({ executor });
+    const [error, result] = await adapter.introspect({});
+
+    expect(error).toBeNull();
+
+    const generatedDefaults = result!.schemas.main!.tables.generated_defaults!;
+
+    expect(generatedDefaults.columns.g!.isComputed).toBe(true);
+
+    const query = getInsertQuery({
+      rows: [{ v: undefined }],
+      table: generatedDefaults,
+    });
+
+    // The first column in schema order is generated and cannot appear in an
+    // INSERT column list, so the fallback must pick a writable column.
+    expect(insertStatement(query)).toBe(
+      'insert into "generated_defaults" ("v") values (\'fallback\')',
+    );
+
+    const [executeError, results] = await executor.execute(query);
+
+    expect(executeError).toBeNull();
+    expect(results![0]!.v).toBe("fallback");
+    expect(results![0]!.g).toBe("fallback!");
+  });
+
+  it("keeps generated columns out of multi-row inserts with a cleared row", async () => {
+    const adapter = createSQLiteAdapter({ executor });
+    const [error, result] = await adapter.introspect({});
+
+    expect(error).toBeNull();
+
+    const generatedDefaults = result!.schemas.main!.tables.generated_defaults!;
+    const query = getInsertQuery({
+      rows: [{ v: undefined }, { v: "set" }],
+      table: generatedDefaults,
+    });
+
+    expect(insertStatement(query)).toBe(
+      'insert into "generated_defaults" ("v") values (\'fallback\'), (?)',
+    );
+
+    const [executeError, results] = await executor.execute(query);
+
+    expect(executeError).toBeNull();
+    expect(results![0]!.v).toBe("fallback");
+    expect(results![0]!.g).toBe("fallback!");
+    expect(results![1]!.v).toBe("set");
+    expect(results![1]!.g).toBe("set!");
   });
 });

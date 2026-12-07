@@ -387,12 +387,15 @@ function transformValues(
 
   // Dropping keys can empty a row whose supplied cells were all cleared, and
   // an empty insert has no keys either. Kysely compiles such a row to an
-  // invalid values () list, so fall back to the first column's database
-  // default — or to an explicit NULL the database can judge, which rejects
-  // loudly when that column must be supplied. Update semantics are
-  // unaffected: an empty update stays {}.
+  // invalid values () list, so fall back to the first writable column's
+  // database default — or to an explicit NULL the database can judge, which
+  // rejects loudly when that column must be supplied. Generated columns
+  // cannot appear in an INSERT column list at all, so they are skipped.
+  // Update semantics are unaffected: an empty update stays {}.
   if (context === "insert" && Object.keys(transformed).length === 0) {
-    const firstColumn = columns[Object.keys(columns).at(0)!]!;
+    const firstColumn =
+      Object.values(columns).find((column) => !column.isComputed) ??
+      columns[Object.keys(columns).at(0)!]!;
 
     if (supportsDefaultKeyword) {
       return { [firstColumn.name]: sql`default` } as InsertObject<
