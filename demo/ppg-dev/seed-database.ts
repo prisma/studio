@@ -172,6 +172,17 @@ export async function seedDatabase(connectionString: string): Promise<void> {
         )
       `);
 
+      // A small table for insert-editor browser tests: required columns with
+      // no database defaults and no check constraints, so the insert grid's
+      // placeholder drafts ("0", "{}") can be staged and stored as typed.
+      await transaction.unsafe(`
+        create table if not exists insert_probe (
+          id text primary key,
+          weight integer not null,
+          payload jsonb not null
+        )
+      `);
+
       await transaction.unsafe(`
         create table if not exists test_app.customers (
           id integer primary key,
