@@ -45,6 +45,17 @@ export function NumericInput(props: NumericInputProps) {
         ? 0
         : null;
 
+  // The required placeholder ("0") cannot distinguish an untouched editor
+  // from one where the user typed the placeholder back, so a touched flag
+  // decides whether confirming stages a value at all.
+  const isPlaceholderRequired =
+    context === "insert" &&
+    value == null &&
+    isRequired &&
+    !fkColumn &&
+    defaultValue == null;
+  const touchedRef = useRef(initialDraft !== undefined);
+
   const { setValue: setCurrentValue, value: currentValue } = useInput({
     initialValue: initialDraft ?? valueAsString,
   });
@@ -68,12 +79,11 @@ export function NumericInput(props: NumericInputProps) {
   const { handleSave, handleCancel, handleKeyDown } = usePopoverActions({
     onNavigate,
     onSave: () => {
-      const currentValueForComparison =
-        !currentValue && isRequired && !fkColumn
-          ? String(DEFAULT_NUMERIC)
-          : currentValue;
-
-      if (currentValueForComparison !== valueAsString) {
+      if (
+        isPlaceholderRequired
+          ? touchedRef.current
+          : currentValue !== valueAsString
+      ) {
         if (currentValue === "") {
           onSubmit(emptyValue);
 
@@ -122,6 +132,7 @@ export function NumericInput(props: NumericInputProps) {
           inputMode="numeric"
           lang="en_EN"
           onChange={(event) => {
+            touchedRef.current = true;
             setCurrentValue(event.target.value);
             setValidationError(null);
           }}

@@ -1,4 +1,5 @@
 import type { CheckedState } from "@radix-ui/react-checkbox";
+import { useRef } from "react";
 
 import { Checkbox } from "@/ui/components/ui/checkbox";
 import { useStableUiStateKey, useUiState } from "@/ui/hooks/use-ui-state";
@@ -49,10 +50,25 @@ export function BooleanInput(props: BooleanInputProps) {
     { cleanupOnUnmount: true },
   );
 
+  // The required placeholder (false) cannot distinguish an untouched editor
+  // from one toggled back to false, so a touched flag decides whether
+  // confirming stages a value at all.
+  const isPlaceholderRequired =
+    context === "insert" &&
+    value == null &&
+    isRequired &&
+    !fkColumn &&
+    defaultValue == null;
+  const touchedRef = useRef(false);
+
   const { handleCancel, handleKeyDown, handleSave } = usePopoverActions({
     onNavigate,
     onSave: () => {
-      if (inputValue === valueWithDefaults) {
+      if (
+        isPlaceholderRequired
+          ? !touchedRef.current
+          : inputValue === valueWithDefaults
+      ) {
         return false;
       }
 
@@ -73,11 +89,12 @@ export function BooleanInput(props: BooleanInputProps) {
           checked={inputValue}
           disabled={readonly}
           id="boolean-input"
-          onCheckedChange={() =>
+          onCheckedChange={() => {
+            touchedRef.current = true;
             setInputValue((prev) =>
               !isRequired && prev === true ? "indeterminate" : !prev,
-            )
-          }
+            );
+          }}
         />
         <Label htmlFor="boolean-input">
           {inputValue === "indeterminate"

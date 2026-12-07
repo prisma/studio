@@ -191,3 +191,119 @@ describe("NumericInput", () => {
     harness.cleanup();
   });
 });
+
+describe("NumericInput insert placeholder drafts", () => {
+  function createRequiredColumnWithoutDefault(): Column {
+    return {
+      datatype: {
+        affinity: "INTEGER",
+        group: "numeric",
+        isArray: false,
+        isNative: true,
+        name: "integer",
+        options: [],
+        schema: "main",
+      },
+      defaultValue: null,
+      fkColumn: null,
+      fkSchema: null,
+      fkTable: null,
+      isAutoincrement: false,
+      isComputed: false,
+      isRequired: true,
+      name: "count",
+      nullable: false,
+      pkPosition: null,
+      schema: "main",
+      table: "things",
+    } as Column;
+  }
+
+  function renderInsertInput(args: { onSubmit: (value: unknown) => void }) {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    act(() => {
+      root.render(
+        <NumericInput
+          column={createRequiredColumnWithoutDefault()}
+          context="insert"
+          onSubmit={args.onSubmit}
+          readonly={false}
+          value={null}
+        />,
+      );
+    });
+
+    const input = container.querySelector("input");
+
+    if (!input) {
+      throw new Error("Expected numeric input element");
+    }
+
+    return {
+      cleanup() {
+        act(() => {
+          root.unmount();
+        });
+        container.remove();
+      },
+      input,
+    };
+  }
+
+  it("stages nothing when the placeholder draft is untouched", () => {
+    const onSubmit = vi.fn();
+    const harness = renderInsertInput({ onSubmit });
+
+    act(() => {
+      pressEnter(harness.input);
+    });
+
+    expect(onSubmit).not.toHaveBeenCalled();
+
+    harness.cleanup();
+  });
+
+  it("stages an explicitly typed placeholder value", () => {
+    // The placeholder draft is "0", and React fires no change event when an
+    // input is set to the value it already holds, so the realistic gesture
+    // for entering 0 is clearing the draft first and typing it.
+    const onSubmit = vi.fn();
+    const harness = renderInsertInput({ onSubmit });
+
+    act(() => {
+      inputText(harness.input, "");
+    });
+    act(() => {
+      inputText(harness.input, "0");
+    });
+    act(() => {
+      pressEnter(harness.input);
+    });
+
+    expect(onSubmit).toHaveBeenCalledWith(0);
+
+    harness.cleanup();
+  });
+
+  it("stages the placeholder empty value after typing and clearing", () => {
+    const onSubmit = vi.fn();
+    const harness = renderInsertInput({ onSubmit });
+
+    act(() => {
+      inputText(harness.input, "5");
+    });
+    act(() => {
+      inputText(harness.input, "");
+    });
+    act(() => {
+      pressEnter(harness.input);
+    });
+
+    expect(onSubmit).toHaveBeenCalledWith(0);
+
+    harness.cleanup();
+  });
+});
