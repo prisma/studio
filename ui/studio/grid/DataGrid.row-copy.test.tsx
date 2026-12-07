@@ -215,6 +215,61 @@ describe("DataGrid row copy behavior", () => {
     cleanup();
   });
 
+  it("copies hex for a bytea column named __proto__", () => {
+    createSelection({ isCollapsed: true });
+    const writeText = mockClipboardWriteText();
+    const protoKey = "__proto__";
+    const columnDefs = (
+      createReadOnlyColumns({
+        columnIds: ["id", protoKey],
+        includeRowSelector: true,
+      }) as AccessorKeyColumnDefBase<Record<string, unknown>>[]
+    ).map((columnDef) =>
+      columnDef.accessorKey === protoKey
+        ? {
+            ...columnDef,
+            meta: {
+              datatype: {
+                group: "string",
+                isArray: false,
+                isNative: true,
+                name: "bytea",
+              },
+            },
+          }
+        : columnDef,
+    );
+    const { cleanup, getCell } = renderGrid({
+      columnDefs,
+      rows: [
+        {
+          __ps_rowid: "row_1",
+          id: "file_1",
+          [protoKey]: { type: "Buffer", data: [65] },
+        },
+      ],
+    });
+
+    dispatchMouse(getCell(0, "__ps_select"), "mousedown", { button: 2 });
+    dispatchMouse(getCell(0, "__ps_select"), "contextmenu", { button: 2 });
+
+    const copyButton = [...document.querySelectorAll("button")].find(
+      (button) => button.textContent?.trim() === "Copy",
+    );
+
+    if (!(copyButton instanceof HTMLButtonElement)) {
+      throw new Error("Could not find row-selector copy button");
+    }
+
+    act(() => {
+      copyButton.click();
+    });
+
+    expect(writeText).toHaveBeenCalledWith("file_1\t\\x41");
+
+    cleanup();
+  });
+
   it("copies the full row when using Copy from first-column spacer cell", () => {
     createSelection({ isCollapsed: true });
     const writeText = mockClipboardWriteText();

@@ -1367,7 +1367,11 @@ export function DataGrid(props: DataGridProps) {
   ]);
   // Column datatypes from `meta`, so copy can format values (e.g. bytes as hex) like the cells do.
   const columnDatatypesById = useMemo(() => {
-    const datatypes: Record<string, { datatype: BytesDataTypeLike }> = {};
+    // A null prototype keeps a column named "__proto__" as an own entry.
+    const datatypes = Object.create(null) as Record<
+      string,
+      { datatype: BytesDataTypeLike }
+    >;
 
     for (const column of [
       ...leftVisibleLeafColumns,
