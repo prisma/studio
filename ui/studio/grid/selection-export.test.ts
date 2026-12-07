@@ -71,6 +71,47 @@ describe("selection-export", () => {
     });
   });
 
+  it("exports bytes columns as hex in csv and markdown", () => {
+    const columns = {
+      payload: {
+        datatype: { isArray: false, isNative: true, name: "bytea" },
+      },
+    };
+    const rows = [
+      {
+        __ps_rowid: "row-1",
+        id: 1,
+        payload: { type: "Buffer", data: [72, 105] },
+      },
+      { __ps_rowid: "row-2", id: 2, payload: { type: "Buffer", data: [] } },
+    ];
+
+    expect(
+      serializeSelectionExport({
+        table: buildCellSelectionExportTable({
+          columnIds: ["id", "payload"],
+          columns,
+          range: { rowStart: 0, rowEnd: 1, columnStart: 0, columnEnd: 1 },
+          rows,
+        }),
+        format: "csv",
+        includeColumnHeader: true,
+      }),
+    ).toBe("id,payload\n1,\\x4869\n2,\\x");
+    expect(
+      serializeSelectionExport({
+        table: buildRowSelectionExportTable({
+          columnIds: ["id", "payload"],
+          columns,
+          rowSelectionState: { "row-1": true },
+          rows,
+        }),
+        format: "markdown",
+        includeColumnHeader: true,
+      }),
+    ).toBe("| id | payload |\n| --- | --- |\n| 1 | \\\\x4869 |");
+  });
+
   it("serializes csv exports with optional headers and escaping", () => {
     const table = {
       columnIds: ["id", "notes"],
@@ -234,11 +275,7 @@ describe("selection-export", () => {
         includeColumnHeader: true,
       }),
     ).toBe(
-      JSON.stringify(
-        { id: "org_acme", count: "42", optional: null },
-        null,
-        2,
-      ),
+      JSON.stringify({ id: "org_acme", count: "42", optional: null }, null, 2),
     );
   });
 

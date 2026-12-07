@@ -225,6 +225,11 @@ When Studio reads PostgreSQL data through the `postgres.js` executor, `date` and
 This keeps table cells, copies, and other row-backed UI surfaces from drifting with the host machine timezone, so a stored PostgreSQL timestamp is shown as the value that was actually written.
 Values outside the JavaScript `Date` range, such as `infinity`, `-infinity` and BC dates, keep their exact Postgres text, so one of them can never blank a table or break a SQL query. You can type them into the cell editor, and date filters accept `infinity` and `-infinity` with any comparison operator.
 
+## Binary Values Shown as Hex
+
+Binary columns (PostgreSQL `bytea`, the MySQL/MariaDB `blob` and `binary` family, and SQLite `BLOB`) show their bytes as `\x`-prefixed hex, like `\x48656c6c6f`, in the table view; SQL query results keep the value as the driver delivers it. That is the same form psql and pgAdmin use, so values can be compared directly, and it is lossless.
+Long values are cut short in the cell with the total byte count. Cell, range and row copies carry the full hex, as do CSV and Markdown selection exports; JSON export keeps the raw Buffer JSON, so scripts get the machine-readable form. Studio decides by the column type, so a JSON column that merely contains a Buffer-shaped object is shown as JSON. The hex formatting is display-only: editing other columns of the row leaves the bytes untouched.
+
 ## Command Palette
 
 `Cmd/Ctrl+K` opens a compact Studio command palette that immediately focuses search and filters available actions as you type.
