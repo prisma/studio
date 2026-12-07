@@ -164,6 +164,36 @@ describe("DateInput", () => {
     harness.cleanup();
   });
 
+  it("saves microseconds typed over a stored millisecond value", () => {
+    // The stored value has 3 fractional digits; typing 6 must reach the
+    // database, even though dayjs's formatter can only ever output 3.
+    const onSubmit = vi.fn();
+    const harness = renderDateInput(
+      createColumn({ format: "YYYY-MM-DD HH:mm:ss.SSSZZ", group: "datetime" }),
+      { onSubmit, value: "2026-03-29T00:59:59.999Z" },
+    );
+
+    typeAndPressEnter(harness.container, "2026-03-29T00:59:59.999999Z");
+
+    expect(onSubmit).toHaveBeenCalledWith("2026-03-29T00:59:59.999999Z");
+
+    harness.cleanup();
+  });
+
+  it("does not save typed digits that repeat the stored ones", () => {
+    const onSubmit = vi.fn();
+    const harness = renderDateInput(
+      createColumn({ format: "YYYY-MM-DD HH:mm:ss.SSSZZ", group: "datetime" }),
+      { onSubmit, value: "2026-03-29T00:59:59.999Z" },
+    );
+
+    typeAndPressEnter(harness.container, "2026-03-29T00:59:59.999Z");
+
+    expect(onSubmit).not.toHaveBeenCalled();
+
+    harness.cleanup();
+  });
+
   it("marks the stored day as selected when opened normally", () => {
     const view = renderDateInput(
       createColumn({ format: "YYYY-MM-DD HH:mm:ss", group: "datetime" }),

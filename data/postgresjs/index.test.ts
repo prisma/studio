@@ -82,8 +82,48 @@ describe("postgresjs executor", () => {
       "2000-01-01 00:00:00 BC",
     );
     expect(parsers[1082]?.("2026-11-28")).toEqual(new Date("2026-11-28"));
-    expect(parsers[1184]?.("2026-11-28 09:30:00+00")).toEqual(
-      new Date("2026-11-28T09:30:00.000Z"),
+  });
+
+  it("canonicalizes timestamp text without losing fractional digits", () => {
+    const { postgresjs } = createPostgresJsMock();
+
+    createPostgresJSExecutor(postgresjs);
+
+    const { parsers } = postgresjs.options;
+
+    expect(parsers[1114]?.("2026-12-07 09:15:30.123456")).toBe(
+      "2026-12-07T09:15:30.123456Z",
+    );
+    expect(parsers[1114]?.("2026-12-07 09:15:30.1")).toBe(
+      "2026-12-07T09:15:30.1Z",
+    );
+    expect(parsers[1114]?.("2026-11-28 09:30:00")).toBe("2026-11-28T09:30:00Z");
+    // Postgres prints years below 1000 zero-padded; the canonical form must
+    // not round-trip them through `Date`, which turns 0-99 into 1900-1999.
+    expect(parsers[1114]?.("0027-05-05 10:00:00")).toBe("0027-05-05T10:00:00Z");
+  });
+
+  it("canonicalizes timestamptz text into its exact UTC instant", () => {
+    const { postgresjs } = createPostgresJsMock();
+
+    createPostgresJSExecutor(postgresjs);
+
+    const { parsers } = postgresjs.options;
+
+    expect(parsers[1184]?.("2026-11-28 09:30:00+00")).toBe(
+      "2026-11-28T09:30:00Z",
+    );
+    expect(parsers[1184]?.("2026-03-29 01:59:59.999999+01")).toBe(
+      "2026-03-29T00:59:59.999999Z",
+    );
+    expect(parsers[1184]?.("2026-03-29 01:59:59.999999+05:45")).toBe(
+      "2026-03-28T20:14:59.999999Z",
+    );
+    expect(parsers[1184]?.("2026-03-29 01:59:59.999999-05")).toBe(
+      "2026-03-29T06:59:59.999999Z",
+    );
+    expect(parsers[1184]?.("0027-05-05 10:00:00+01")).toBe(
+      "0027-05-05T09:00:00Z",
     );
   });
 
@@ -100,12 +140,30 @@ describe("postgresjs executor", () => {
     }
 
     expect(serializers[1082]?.("2000-01-01 BC")).toBe("2000-01-01 BC");
-    expect(serializers[1184]?.("2026-11-28 09:30:00+00")).toBe(
-      "2026-11-28T09:30:00.000Z",
-    );
     expect(serializers[1114]?.(new Date("2026-11-28T09:30:00.000Z"))).toBe(
       "2026-11-28T09:30:00.000Z",
     );
+  });
+
+  it("sends strings bound as timestamp values to Postgres unchanged", () => {
+    const { postgresjs } = createPostgresJsMock();
+
+    createPostgresJSExecutor(postgresjs);
+
+    const { serializers } = postgresjs.options;
+
+    // postgres.js learns a bound parameter's type from the server and
+    // serializes strings of temporal types with `new Date(value).toISOString()`,
+    // which silently truncates microseconds. They must travel as text instead
+    // so a displayed value round-trips byte-for-byte.
+    for (const oid of [1114, 1184]) {
+      expect(serializers[oid]?.("2026-12-07T09:15:30.123456Z")).toBe(
+        "2026-12-07T09:15:30.123456Z",
+      );
+      expect(serializers[oid]?.("2026-03-29 01:59:59.999999+01")).toBe(
+        "2026-03-29 01:59:59.999999+01",
+      );
+    }
   });
 
   it("wraps the temporal parsers and serializers only once when several executors share a client", () => {
@@ -153,12 +211,15 @@ describe("postgresjs executor", () => {
     expect(rows?.[0]).toEqual({
       date_col: "-infinity",
       timestamp_col: "infinity",
-      timestamp_list_col: ["infinity", "2026-11-28T09:30:00.000Z"],
+      timestamp_list_col: ["infinity", new Date("2026-11-28T09:30:00")],
       timestamptz_col: "-infinity",
     });
   });
 
-  it("preserves stored timestamp and date values when postgres.js returns local-time Date objects", async () => {
+  it("normalizes date columns from wall-clock Date values and leaves timestamp strings alone", async () => {
+    // Simulates a host ahead of UTC, where the local calendar date of the
+    // instant differs from the UTC date. Stored date values must keep their
+    // wall-clock fields.
     class SimulatedLocalDateValue extends Date {
       override getDate() {
         return 1;
@@ -168,53 +229,7 @@ describe("postgresjs executor", () => {
         return 2025;
       }
 
-      override getHours() {
-        return 0;
-      }
-
-      override getMilliseconds() {
-        return 0;
-      }
-
-      override getMinutes() {
-        return 0;
-      }
-
       override getMonth() {
-        return 0;
-      }
-
-      override getSeconds() {
-        return 0;
-      }
-    }
-
-    class SimulatedLocalTimestampValue extends Date {
-      override getDate() {
-        return 1;
-      }
-
-      override getFullYear() {
-        return 2025;
-      }
-
-      override getHours() {
-        return 0;
-      }
-
-      override getMilliseconds() {
-        return 0;
-      }
-
-      override getMinutes() {
-        return 0;
-      }
-
-      override getMonth() {
-        return 0;
-      }
-
-      override getSeconds() {
         return 0;
       }
     }
@@ -225,10 +240,9 @@ describe("postgresjs executor", () => {
         {
           date_col: new SimulatedLocalDateValue("2024-12-31T18:00:00.000Z"),
           id: 1,
-          timestamp_col: new SimulatedLocalTimestampValue(
-            "2024-12-31T18:00:00.000Z",
-          ),
-          timestamptz_col: new Date("2025-01-01T01:00:00.000Z"),
+          timestamp_col: "2025-01-01T00:00:00.000Z",
+          timestamp_list_col: ["2025-01-01T00:00:00.000Z"],
+          timestamptz_col: "2025-01-01T01:00:00.000Z",
         },
       ],
       {
@@ -236,6 +250,7 @@ describe("postgresjs executor", () => {
           { name: "id", type: 23 },
           { name: "date_col", type: 1082 },
           { name: "timestamp_col", type: 1114 },
+          { name: "timestamp_list_col", type: 1115 },
           { name: "timestamptz_col", type: 1184 },
         ],
       },
@@ -254,7 +269,8 @@ describe("postgresjs executor", () => {
       date_col: "2025-01-01",
       id: 1,
       timestamp_col: "2025-01-01T00:00:00.000Z",
-      timestamptz_col: new Date("2025-01-01T01:00:00.000Z"),
+      timestamp_list_col: ["2025-01-01T00:00:00.000Z"],
+      timestamptz_col: "2025-01-01T01:00:00.000Z",
     });
   });
 

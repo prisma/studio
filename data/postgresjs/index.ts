@@ -23,7 +23,6 @@ const SQL_LINT_IDLE_IN_TRANSACTION_TIMEOUT = "1000ms";
 const POSTGRES_DATE_OID = 1082;
 const POSTGRES_DATE_ARRAY_OID = 1182;
 const POSTGRES_TIMESTAMP_OID = 1114;
-const POSTGRES_TIMESTAMP_ARRAY_OID = 1115;
 const POSTGRES_TIMESTAMPTZ_OID = 1184;
 const TEMPORAL_TYPE_OIDS = [
   POSTGRES_DATE_OID,
@@ -34,7 +33,7 @@ const TEXT_PRESERVING_TEMPORAL_HANDLER = Symbol(
   "studio.textPreservingTemporalHandler",
 );
 
-type TemporalColumnKind = "date" | "timestamp";
+type TemporalColumnKind = "date";
 
 export function createPostgresJSExecutor(postgresjs: Sql): Executor {
   preserveTemporalTextOutsideDateRange(postgresjs);
@@ -323,11 +322,22 @@ async function setPostgresSearchPath(
 /**
  * postgres.js parses `date`, `timestamp` and `timestamptz` text with
  * `new Date(text)` and serializes parameters of those types with
- * `new Date(value).toISOString()`. Postgres values a JS `Date` cannot represent
- * (`infinity`, `-infinity`, BC dates) become an Invalid Date when read and
- * throw when written. Wrap the client's parsers and serializers so those
- * values travel as their exact Postgres text, while every representable value
- * is handled as before.
+ * `new Date(value).toISOString()`. A JS `Date` only keeps millisecond
+ * precision, so reading a Postgres value that carries microseconds silently
+ * truncates them, and writing the truncated value back changes what is stored.
+ *
+ * Wrap the client's parsers and serializers:
+ *
+ * - `date` values still become `Date` instances, except for values a JS `Date`
+ *   cannot represent (`infinity`, `-infinity`, BC dates), which travel as
+ *   their exact Postgres text.
+ * - `timestamp` and `timestamptz` values never become `Date` instances. Their
+ *   Postgres text is rewritten into an equivalent UTC string that keeps every
+ *   fractional digit (`2026-03-29 01:59:59.999999+01` becomes
+ *   `2026-03-29T00:59:59.999999Z`). Text that does not match Postgres's ISO
+ *   output (infinity, BC dates, exotic date styles) is passed through as is,
+ *   and strings bound as parameters are never routed through `new Date`, so a
+ *   displayed value round-trips byte-for-byte.
  *
  * postgres.js derives its array parsers and serializers from these element
  * handlers when it first connects, so this must run before the client
@@ -338,12 +348,31 @@ function preserveTemporalTextOutsideDateRange(postgresjs: Sql): void {
 
   for (const oid of TEMPORAL_TYPE_OIDS) {
     wrapTemporalHandler(parsers, oid, (parse) => (text: string) => {
+      if (oid === POSTGRES_TIMESTAMP_OID) {
+        return formatStoredTimestampText(text) ?? text;
+      }
+
+      if (oid === POSTGRES_TIMESTAMPTZ_OID) {
+        return formatStoredTimestamptzText(text) ?? text;
+      }
+
       const value = parse(text);
 
       return isInvalidDate(value) ? text : value;
     });
 
+    // postgres.js asks the server for the parameter types of every query
+    // before binding, so a string change for a `timestamp`/`timestamptz`
+    // column is bound with that column's OID and would be serialized with
+    // `new Date(value).toISOString()`, silently dropping everything beyond
+    // milliseconds. Bound strings are sent as is instead: Postgres accepts
+    // the canonical strings the parsers produce, so a displayed value
+    // round-trips byte-for-byte.
     wrapTemporalHandler(serializers, oid, (serialize) => (value: unknown) => {
+      if (oid !== POSTGRES_DATE_OID && typeof value === "string") {
+        return value;
+      }
+
       return typeof value === "string" && isInvalidDate(new Date(value))
         ? value
         : serialize(value);
@@ -388,24 +417,19 @@ function normalizeTemporalResult<T>(
     return result;
   }
 
-  const temporalColumns = columns.flatMap((column) => {
+  const temporalColumnNames = columns.flatMap((column) => {
     const name = column?.name;
-    const kind = getTemporalColumnKind(column?.type);
 
-    if (!name || !kind) {
-      return [];
-    }
-
-    return [{ kind, name }];
+    return name && getTemporalColumnKind(column?.type) ? [name] : [];
   });
 
-  if (temporalColumns.length === 0) {
+  if (temporalColumnNames.length === 0) {
     return result;
   }
 
   for (const row of result as Array<Record<string, unknown>>) {
-    for (const { kind, name } of temporalColumns) {
-      row[name] = normalizeTemporalValue(row[name], kind);
+    for (const name of temporalColumnNames) {
+      row[name] = normalizeTemporalValue(row[name]);
     }
   }
 
@@ -415,35 +439,17 @@ function normalizeTemporalResult<T>(
 function getTemporalColumnKind(
   type: number | undefined,
 ): TemporalColumnKind | null {
-  if (type === POSTGRES_DATE_OID || type === POSTGRES_DATE_ARRAY_OID) {
-    return "date";
-  }
-
-  if (
-    type === POSTGRES_TIMESTAMP_OID ||
-    type === POSTGRES_TIMESTAMP_ARRAY_OID
-  ) {
-    return "timestamp";
-  }
-
-  return null;
+  return type === POSTGRES_DATE_OID || type === POSTGRES_DATE_ARRAY_OID
+    ? "date"
+    : null;
 }
 
-function normalizeTemporalValue(
-  value: unknown,
-  kind: TemporalColumnKind,
-): unknown {
+function normalizeTemporalValue(value: unknown): unknown {
   if (Array.isArray(value)) {
-    return value.map((entry) => normalizeTemporalValue(entry, kind));
+    return value.map(normalizeTemporalValue);
   }
 
-  if (!(value instanceof Date)) {
-    return value;
-  }
-
-  return kind === "date"
-    ? formatStoredDateValue(value)
-    : formatStoredTimestampValue(value);
+  return value instanceof Date ? formatStoredDateValue(value) : value;
 }
 
 function formatStoredDateValue(value: Date): string {
@@ -454,18 +460,76 @@ function formatStoredDateValue(value: Date): string {
   ].join("-");
 }
 
-function formatStoredTimestampValue(value: Date): string {
-  return new Date(
-    Date.UTC(
-      value.getFullYear(),
-      value.getMonth(),
-      value.getDate(),
-      value.getHours(),
-      value.getMinutes(),
-      value.getSeconds(),
-      value.getMilliseconds(),
-    ),
-  ).toISOString();
+const POSTGRES_TIMESTAMP_TEXT =
+  /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})(\.\d+)?$/;
+const POSTGRES_TIMESTAMPTZ_TEXT =
+  /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})(\.\d+)?(Z|[+-]\d{2}(?::\d{2})?)$/;
+
+/**
+ * Rewrites a `timestamp` value's Postgres text (`2026-12-07 09:15:30.123456`)
+ * into the UTC-shaped string Studio displays (`2026-12-07T09:15:30.123456Z`),
+ * keeping every fractional digit. The wall-clock fields are not converted: the
+ * trailing `Z` matches how these values were displayed before and Postgres
+ * ignores a time zone in `timestamp` input, so the string round-trips
+ * unchanged. Returns null for text outside this shape.
+ */
+function formatStoredTimestampText(text: string): string | null {
+  const match = POSTGRES_TIMESTAMP_TEXT.exec(text);
+
+  if (!match) {
+    return null;
+  }
+
+  return `${match[1]}T${match[2]}${match[3] ?? ""}Z`;
+}
+
+/**
+ * Rewrites a `timestamptz` value's Postgres text
+ * (`2026-03-29 01:59:59.999999+01`) into the exact UTC instant it represents
+ * (`2026-03-29T00:59:59.999999Z`), keeping every fractional digit. Returns
+ * null for values a JS `Date` cannot represent, such as infinity or BC dates,
+ * and for text outside Postgres's ISO output shape.
+ */
+function formatStoredTimestamptzText(text: string): string | null {
+  const match = POSTGRES_TIMESTAMPTZ_TEXT.exec(text);
+
+  if (!match) {
+    return null;
+  }
+
+  const [, date = "", time = "", fraction = "", zone = "Z"] = match;
+  const instant = new Date(0);
+
+  instant.setUTCFullYear(
+    Number(date.slice(0, 4)),
+    Number(date.slice(5, 7)) - 1,
+    Number(date.slice(8, 10)),
+  );
+  instant.setUTCHours(
+    Number(time.slice(0, 2)),
+    Number(time.slice(3, 5)),
+    Number(time.slice(6, 8)),
+    0,
+  );
+
+  const utcMs = instant.getTime() - getZoneOffsetMinutes(zone) * 60_000;
+
+  if (!Number.isSafeInteger(utcMs)) {
+    return null;
+  }
+
+  return `${new Date(utcMs).toISOString().slice(0, 19)}${fraction}Z`;
+}
+
+function getZoneOffsetMinutes(zone: string): number {
+  if (zone === "Z") {
+    return 0;
+  }
+
+  const sign = zone[0] === "-" ? -1 : 1;
+  const [hours, minutes = "0"] = zone.slice(1).split(":");
+
+  return sign * (Number(hours) * 60 + Number(minutes));
 }
 
 // eslint-disable-next-line @typescript-eslint/no-empty-object-type

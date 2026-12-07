@@ -57,11 +57,25 @@ function getLocalUtcOffsetLabel(date: Date = new Date()): string {
  * Formats a value for change detection. Text dayjs cannot parse, such as
  * Postgres's `infinity` and `-infinity`, is compared as typed so switching
  * between two such values still counts as a change.
+ *
+ * dayjs's formatter only reaches millisecond precision, so the fractional
+ * digits are taken from the source text instead. Without this, typing
+ * `.123456` over a stored `.123` would format both sides identically and the
+ * extra digits would be silently dropped instead of saved.
  */
 function formatComparableDateValue(value: string, format: string): string {
   const date = dayjs(value);
 
-  return date.isValid() ? date.format(format) : value.trim();
+  if (!date.isValid()) {
+    return value.trim();
+  }
+
+  const comparableFormat = format.replace(/\.S+/, "");
+  const fraction = /\.(\d+)/.exec(value)?.[1];
+
+  return fraction
+    ? `${date.format(comparableFormat)}.${fraction}`
+    : date.format(comparableFormat);
 }
 
 export function DateInput(props: DateInputProps) {
