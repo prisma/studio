@@ -262,7 +262,7 @@ When users switch to a different table and later come back, the inline pills res
 ## Filtering and Searching by UUID
 
 If you can see a UUID in the grid, you can filter and search by it. Studio accepts any UUID in the standard 8-4-4-4-12 hex form, in any letter case and with surrounding spaces ignored, including the nil UUID `00000000-0000-0000-0000-000000000000`, the max UUID, UUIDv7 and IDs from tools that do not set the RFC version bits.
-On Postgres, an `=` or `!=` filter on a uuid column compares it as a uuid rather than as text, so an uppercase value still finds its row and the primary-key index can serve the lookup. Values that are not UUIDs, such as `not-a-uuid` or one a character short, still get a clear warning on the filter pill.
+On Postgres, an `=` or `!=` filter on a uuid column compares it as a uuid rather than as text, so an uppercase value still finds its row and the primary-key index can serve the lookup. SQLite has no native uuid type, so matching there is an exact text comparison: enter the value in the letter case it is stored with. Values that are not UUIDs, such as `not-a-uuid` or one a character short, still get a clear warning on the filter pill.
 
 ## AI-Assisted Table Filters
 
