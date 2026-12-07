@@ -369,7 +369,9 @@ function transformValues(
       } as InsertObject<unknown, never>;
     }
 
-    return { [firstColumn.name!]: null } as InsertObject<unknown, never>;
+    return {
+      [firstColumn.name!]: expressionBuilder().lit(null),
+    } as InsertObject<unknown, never>;
   }
 
   return valueEntries.reduce(

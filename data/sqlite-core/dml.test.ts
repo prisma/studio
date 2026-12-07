@@ -11,12 +11,12 @@ import {
 } from "vitest";
 
 import { formatBytesAsHex } from "../../ui/lib/format-bytes";
-import type { Table } from "../adapter";
+import type { Column, Table } from "../adapter";
 import type { Executor } from "../executor";
 import { createNodeSQLiteExecutor } from "../node-sqlite";
 import { asQuery, type Query } from "../query";
 import type { BigIntString } from "../type-utils";
-import { mockIntrospect } from "./adapter";
+import { createSQLiteAdapter, mockIntrospect } from "./adapter";
 import {
   getDeleteQuery,
   getInsertQuery,
@@ -906,10 +906,9 @@ describe("sqlite-core/dml", () => {
       expect(query).toMatchInlineSnapshot(`
         {
           "parameters": [
-            null,
             "John Doe",
           ],
-          "sql": "insert into "users" ("id", "name") values (?, null), (null, ?) returning "id", "created_at", "deleted_at", "role", "name", "name_role", cast(cast((julianday('now') - 2440587.5) * 86400000.0 as integer) as text) as "__ps_inserted_at__"",
+          "sql": "insert into "users" ("id", "name") values (null, null), (null, ?) returning "id", "created_at", "deleted_at", "role", "name", "name_role", cast(cast((julianday('now') - 2440587.5) * 86400000.0 as integer) as text) as "__ps_inserted_at__"",
           "transformations": undefined,
         }
       `);
@@ -1306,5 +1305,279 @@ describe("sqlite-core/dml", () => {
       expect(readPayloadHex()).toEqual(before);
       expect(before).toEqual(["48656c6c6f", "", null]);
     });
+  });
+});
+
+describe("insert row defaults", () => {
+  let database: DatabaseSync;
+  let executor: Executor;
+  let weights: Table;
+  let notes: Table;
+
+  beforeAll(() => {
+    database = new DatabaseSync(":memory:");
+    executor = createNodeSQLiteExecutor(database);
+
+    database.exec(`
+      create table "weights" (
+        "id" text primary key not null,
+        "weight" integer not null default 0,
+        "bio" text default 'unknown',
+        "name" text not null
+      );
+
+      create table "notes" (
+        "created_at" text default CURRENT_TIMESTAMP,
+        "id" integer primary key
+      );
+
+      create table "null_default" (
+        "note" text default null
+      );
+    `);
+
+    weights = createWeightsTable();
+    notes = createNotesTable();
+  });
+
+  afterAll(() => {
+    database.close();
+  });
+
+  // the inserted-columns/VALUES prefix is what the default handling under test
+  // shapes; the returning tail (all columns + the inserted-at timestamp cast)
+  // is covered by the getInsertQuery suite above.
+  function insertStatement(query: ReturnType<typeof getInsertQuery>): string {
+    return query.sql.split(" returning ")[0]!;
+  }
+
+  function textType(): Column["datatype"] {
+    return {
+      affinity: "TEXT",
+      group: "string",
+      isArray: false,
+      isNative: true,
+      name: "text",
+      options: [],
+      schema: "main",
+    };
+  }
+
+  function integerType(): Column["datatype"] {
+    return {
+      affinity: "INTEGER",
+      group: "numeric",
+      isArray: false,
+      isNative: true,
+      name: "integer",
+      options: [],
+      schema: "main",
+    };
+  }
+
+  function column(
+    table: string,
+    name: string,
+    datatype: Column["datatype"],
+    overrides: Partial<Column> = {},
+  ): Column {
+    return {
+      datatype,
+      defaultValue: null,
+      fkColumn: null,
+      fkSchema: null,
+      fkTable: null,
+      isAutoincrement: false,
+      isComputed: false,
+      isRequired: false,
+      name,
+      nullable: true,
+      pkPosition: null,
+      schema: "main",
+      table,
+      ...overrides,
+    };
+  }
+
+  // mirrors the PRS-1370 reporter's schema: a required primary key with no
+  // database default alongside columns with real database defaults.
+  function createWeightsTable(): Table {
+    return {
+      columns: {
+        id: column("weights", "id", textType(), {
+          isRequired: true,
+          nullable: false,
+          pkPosition: 1,
+        }),
+        weight: column("weights", "weight", integerType(), {
+          defaultValue: "0",
+          nullable: false,
+        }),
+        bio: column("weights", "bio", textType(), {
+          defaultValue: "'unknown'",
+        }),
+        name: column("weights", "name", textType(), {
+          isRequired: true,
+          nullable: false,
+        }),
+      },
+      name: "weights",
+      schema: "main",
+    };
+  }
+
+  function createNotesTable(): Table {
+    return {
+      columns: {
+        created_at: column("notes", "created_at", textType(), {
+          defaultValue: "CURRENT_TIMESTAMP",
+        }),
+        id: column("notes", "id", integerType(), {
+          isAutoincrement: true,
+          nullable: false,
+          pkPosition: 1,
+        }),
+      },
+      name: "notes",
+      schema: "main",
+    };
+  }
+
+  it("omits untouched columns so the database applies its defaults", async () => {
+    const query = getInsertQuery({
+      rows: [{ id: "w-1", name: "Ada" }],
+      table: weights,
+    });
+
+    expect(insertStatement(query)).toBe(
+      'insert into "weights" ("id", "name") values (?, ?)',
+    );
+
+    const [error, results] = await executor.execute(query);
+
+    expect(error).toBeNull();
+    expect(results![0]!.weight).toBe(0);
+    expect(results![0]!.bio).toBe("unknown");
+  });
+
+  it("stores the database default when a cleared cell is saved", async () => {
+    const query = getInsertQuery({
+      rows: [{ id: "w-2", name: "Ada", weight: undefined }],
+      table: weights,
+    });
+
+    expect(insertStatement(query)).toBe(
+      'insert into "weights" ("id", "name") values (?, ?)',
+    );
+
+    const [error, results] = await executor.execute(query);
+
+    expect(error).toBeNull();
+    expect(results![0]!.weight).toBe(0);
+  });
+
+  it("does not store NULL when a nullable column with a default is cleared", async () => {
+    const query = getInsertQuery({
+      rows: [{ id: "w-3", name: "Ada", bio: undefined }],
+      table: weights,
+    });
+
+    expect(insertStatement(query)).toBe(
+      'insert into "weights" ("id", "name") values (?, ?)',
+    );
+
+    const [error, results] = await executor.execute(query);
+
+    expect(error).toBeNull();
+    expect(results![0]!.bio).toBe("unknown");
+  });
+
+  it("stores an explicitly typed empty string", async () => {
+    const query = getInsertQuery({
+      rows: [{ id: "w-4", name: "" }],
+      table: weights,
+    });
+
+    expect(insertStatement(query)).toBe(
+      'insert into "weights" ("id", "name") values (?, ?)',
+    );
+    expect(query.parameters).toEqual(["w-4", ""]);
+
+    const [error, results] = await executor.execute(query);
+
+    expect(error).toBeNull();
+    expect(results![0]!.name).toBe("");
+    expect(results![0]!.weight).toBe(0);
+    expect(results![0]!.bio).toBe("unknown");
+  });
+
+  it("inlines introspected defaults where a multi-row insert leaves a default-having column untouched", async () => {
+    const query = getInsertQuery({
+      rows: [
+        { id: "w-5a", name: "A", weight: 5 },
+        { id: "w-5b", name: "B" },
+      ],
+      table: weights,
+    });
+
+    // SQLite cannot express the DEFAULT keyword inside multi-row VALUES, and
+    // Kysely would null-fill the missing key; the introspected default is
+    // inlined instead.
+    expect(insertStatement(query)).toBe(
+      'insert into "weights" ("id", "name", "weight") values (?, ?, ?), (?, ?, 0)',
+    );
+    expect(query.parameters).toEqual(["w-5a", "A", 5, "w-5b", "B"]);
+
+    const [error, results] = await executor.execute(query);
+
+    expect(error).toBeNull();
+    expect(results![0]!.weight).toBe(5);
+    expect(results![1]!.weight).toBe(0);
+    expect(results![1]!.bio).toBe("unknown");
+  });
+
+  it("fails loudly for an entirely empty insert instead of storing placeholders", async () => {
+    const query = getInsertQuery({ rows: [{}], table: weights });
+
+    expect(insertStatement(query)).toBe(
+      'insert into "weights" ("id") values (null)',
+    );
+
+    const [error] = await executor.execute(query);
+
+    expect(error?.message).toMatch(/NOT NULL constraint failed/i);
+  });
+
+  it("uses the first column's default expression for an entirely empty insert", async () => {
+    const query = getInsertQuery({ rows: [{}], table: notes });
+
+    expect(insertStatement(query)).toBe(
+      'insert into "notes" ("created_at") values (CURRENT_TIMESTAMP)',
+    );
+
+    const [error, results] = await executor.execute(query);
+
+    expect(error).toBeNull();
+    expect(results![0]!.created_at).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+    expect(typeof results![0]!.id).toBe("number");
+  });
+
+  it("introspection reports a DEFAULT NULL column as having no default", async () => {
+    const adapter = createSQLiteAdapter({ executor });
+    const [error, result] = await adapter.introspect({});
+
+    expect(error).toBeNull();
+
+    const tables = result!.schemas.main!.tables;
+
+    expect(tables.null_default!.columns.note!.defaultValue).toBeNull();
+    expect(tables.null_default!.columns.note!.nullable).toBe(true);
+    expect(tables.null_default!.columns.note!.isRequired).toBe(false);
+
+    expect(tables.weights!.columns.weight!.defaultValue).toBe("0");
+    expect(tables.weights!.columns.weight!.isRequired).toBe(false);
+    expect(tables.weights!.columns.bio!.defaultValue).toBe("'unknown'");
+    expect(tables.weights!.columns.name!.defaultValue).toBeNull();
+    expect(tables.weights!.columns.name!.isRequired).toBe(true);
   });
 });
