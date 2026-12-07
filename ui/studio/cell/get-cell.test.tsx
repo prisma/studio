@@ -10,12 +10,15 @@ import { getCell } from "./get-cell";
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true;
 
-function createColumn(args: {
-  affinity?: string;
-  group: Column["datatype"]["group"];
-  isArray?: boolean;
-  typeName: string;
-}): Column {
+function createColumn(
+  args: {
+    affinity?: string;
+    group: Column["datatype"]["group"];
+    isArray?: boolean;
+    typeName: string;
+  },
+  overrides: Partial<Column> = {},
+): Column {
   const { affinity, group, isArray = false, typeName } = args;
 
   return {
@@ -40,6 +43,7 @@ function createColumn(args: {
     pkPosition: null,
     schema: "public",
     table: "users",
+    ...overrides,
   };
 }
 
@@ -175,6 +179,69 @@ describe("getCell", () => {
         JSON.stringify(bufferJson, null, 2),
       );
       expect(renderText("hello", text)).toBe("hello");
+    });
+  });
+
+  describe("insert-row draft placeholders", () => {
+    function renderText(value: unknown, column: Column): string {
+      const container = document.createElement("div");
+      document.body.appendChild(container);
+      const root = createRoot(container);
+
+      act(() => {
+        root.render(<>{getCell({ cell: createCell(value), column })}</>);
+      });
+
+      const text = container.textContent ?? "";
+
+      act(() => {
+        root.unmount();
+      });
+      container.remove();
+
+      return text;
+    }
+
+    it.each([
+      ["string", "text"],
+      ["numeric", "int4"],
+      ["datetime", "timestamp"],
+      ["boolean", "bool"],
+      ["json", "jsonb"],
+    ])(
+      "shows (required) instead of a made-up value for a required %s column without a default",
+      (group, typeName) => {
+        const column = createColumn(
+          { group: group as Column["datatype"]["group"], typeName },
+          { isRequired: true, nullable: false },
+        );
+
+        expect(renderText(undefined, column)).toBe("(required)");
+      },
+    );
+
+    it("shows (default value) for a column with a database default", () => {
+      const column = createColumn(
+        { group: "numeric", typeName: "int4" },
+        { defaultValue: "42", nullable: false },
+      );
+
+      expect(renderText(undefined, column)).toBe("(default value)");
+    });
+
+    it("shows NULL for a nullable column without a default", () => {
+      const column = createColumn({ group: "string", typeName: "text" });
+
+      expect(renderText(undefined, column)).toBe("NULL");
+    });
+
+    it("shows typed values even for required columns", () => {
+      const column = createColumn(
+        { group: "string", typeName: "text" },
+        { isRequired: true, nullable: false },
+      );
+
+      expect(renderText("hello", column)).toBe("hello");
     });
   });
 });

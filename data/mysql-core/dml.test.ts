@@ -39,6 +39,107 @@ function getMysqlTestUrl(): string {
   return MYSQL_TEST_URL;
 }
 
+function createDefaultsProbeTable(): Table {
+  // A table exercising database-level defaults in MySQL: literal defaults, a current_timestamp function default,
+  // an enum default, a nullable column without a default and a required column without a default.
+  const probeColumn = (
+    name: string,
+    datatype: Table["columns"][string]["datatype"],
+    overrides: Partial<Table["columns"][string]> = {},
+  ): Table["columns"][string] => ({
+    datatype,
+    defaultValue: null,
+    fkColumn: null,
+    fkSchema: null,
+    fkTable: null,
+    isAutoincrement: false,
+    isComputed: false,
+    isRequired: false,
+    name,
+    nullable: true,
+    pkPosition: null,
+    schema: "studio",
+    table: "defaults_probe",
+    ...overrides,
+  });
+
+  return {
+    columns: {
+      id: probeColumn(
+        "id",
+        {
+          group: "string",
+          isArray: false,
+          isNative: true,
+          name: "varchar",
+          options: [],
+          schema: "studio",
+        },
+        { isRequired: true, nullable: false, pkPosition: 1 },
+      ),
+      answer: probeColumn(
+        "answer",
+        {
+          group: "numeric",
+          isArray: false,
+          isNative: true,
+          name: "int",
+          options: [],
+          schema: "studio",
+        },
+        { defaultValue: "42", nullable: false },
+      ),
+      greeting: probeColumn(
+        "greeting",
+        {
+          group: "string",
+          isArray: false,
+          isNative: true,
+          name: "varchar",
+          options: [],
+          schema: "studio",
+        },
+        { defaultValue: "hello", nullable: false },
+      ),
+      created_at: probeColumn(
+        "created_at",
+        {
+          format: "YYYY-MM-DD HH:mm:ss.SSS",
+          group: "datetime",
+          isArray: false,
+          isNative: true,
+          name: "timestamp",
+          options: [],
+          schema: "studio",
+        },
+        { defaultValue: "CURRENT_TIMESTAMP", nullable: false },
+      ),
+      state: probeColumn(
+        "state",
+        {
+          group: "enum",
+          isArray: false,
+          isNative: true,
+          name: "enum",
+          options: ["new", "triaged", "closed"],
+          schema: "studio",
+        },
+        { defaultValue: "new", nullable: false },
+      ),
+      note: probeColumn("note", {
+        group: "string",
+        isArray: false,
+        isNative: true,
+        name: "text",
+        options: [],
+        schema: "studio",
+      }),
+    },
+    name: "defaults_probe",
+    schema: "studio",
+  };
+}
+
 describeMysql("mysql-core/dml", () => {
   let executor: Executor;
   let introspection: ReturnType<typeof mockIntrospect>;
@@ -992,6 +1093,103 @@ describeMysql("mysql-core/dml", () => {
     });
   });
 
+  describe("getInsertQuery with column defaults", () => {
+    beforeAll(async () => {
+      await pool.query(`
+        create table if not exists \`defaults_probe\` (
+          \`id\` varchar(64) not null primary key,
+          \`answer\` int not null default 42,
+          \`greeting\` varchar(64) not null default 'hello',
+          \`created_at\` timestamp not null default current_timestamp,
+          \`state\` enum('new', 'triaged', 'closed') not null default 'new',
+          \`note\` text
+        )
+      `);
+    });
+
+    afterAll(async () => {
+      await pool.query("drop table if exists `defaults_probe`");
+    });
+
+    it("should omit untouched columns so the database applies its own defaults", async () => {
+      const query = getInsertQuery({
+        table: createDefaultsProbeTable(),
+        rows: [{ id: "probe_defaults_row" }],
+      });
+
+      const [error, results] = await executor.execute(query);
+
+      expect(error).toBeNull();
+      expect(results).toMatchObject([{ affectedRows: 1 }]);
+
+      const [rows] = await pool.query(
+        "select `answer`, `greeting`, `created_at`, `state`, `note` from `defaults_probe` where `id` = 'probe_defaults_row'",
+      );
+
+      expect(rows).toMatchObject([
+        {
+          answer: 42,
+          greeting: "hello",
+          created_at: expect.any(Date),
+          state: "new",
+          note: null,
+        },
+      ]);
+    });
+
+    it("should not store a made-up value for a required column without a default", async () => {
+      const query = getInsertQuery({
+        table: createDefaultsProbeTable(),
+        rows: [{ answer: 7 }],
+      });
+
+      const [error] = await executor.execute(query);
+
+      // the database rejects the insert instead of silently storing an empty string for the untouched "id" column
+      expect(error).not.toBeNull();
+      expect(error!.message).toContain("doesn't have a default value");
+    });
+
+    it("should store an explicit empty string", async () => {
+      const query = getInsertQuery({
+        table: createDefaultsProbeTable(),
+        rows: [{ id: "", answer: 7 }],
+      });
+
+      const [error, results] = await executor.execute(query);
+
+      expect(error).toBeNull();
+      expect(results).toMatchObject([{ affectedRows: 1 }]);
+
+      const [rows] = await pool.query(
+        "select `id`, `answer`, `greeting` from `defaults_probe` where `answer` = 7 and `id` = ''",
+      );
+
+      expect(rows).toMatchObject([{ id: "", answer: 7, greeting: "hello" }]);
+    });
+
+    it("should apply defaults per row for multi-row inserts with mixed keys", async () => {
+      const query = getInsertQuery({
+        table: createDefaultsProbeTable(),
+        rows: [{ id: "probe_multi_a" }, { id: "probe_multi_b", answer: 7 }],
+      });
+
+      const [error, results] = await executor.execute(query);
+
+      expect(error).toBeNull();
+      expect(results).toMatchObject([{ affectedRows: 2 }]);
+
+      const [rows] = await pool.query(
+        "select `id`, `answer`, `greeting` from `defaults_probe` where `id` in ('probe_multi_a', 'probe_multi_b') order by `id`",
+      );
+
+      expect(rows).toMatchObject([
+        { id: "probe_multi_a", answer: 42, greeting: "hello" },
+        { id: "probe_multi_b", answer: 7, greeting: "hello" },
+      ]);
+    });
+  });
+
   describe("getInsertRefetchQuery", () => {
     let query: ReturnType<typeof getInsertRefetchQuery>;
 
@@ -1462,5 +1660,80 @@ describeMysql("mysql-core/dml", () => {
       expect(await readPayloadHex()).toEqual(before);
       expect(before).toEqual(["48656c6c6f", "", null]);
     });
+  });
+});
+
+// Compilation-only coverage that runs without STUDIO_MYSQL_TEST_URL. The SQL shape is identical to the
+// "getInsertQuery with column defaults" tests inside the integration suite above, which also execute it.
+describe("getInsertQuery with column defaults (compilation only, no database)", () => {
+  it("should omit untouched columns so the database applies its own defaults", () => {
+    const query = getInsertQuery({
+      table: createDefaultsProbeTable(),
+      rows: [{ id: "probe_defaults_row" }],
+    });
+
+    expect(query).toMatchInlineSnapshot(`
+      {
+        "parameters": [
+          "probe_defaults_row",
+        ],
+        "sql": "insert into \`defaults_probe\` (\`id\`) values (?)",
+        "transformations": undefined,
+      }
+    `);
+  });
+
+  it("should not send a made-up value for a required column without a default", () => {
+    const query = getInsertQuery({
+      table: createDefaultsProbeTable(),
+      rows: [{ answer: 7 }],
+    });
+
+    expect(query).toMatchInlineSnapshot(`
+      {
+        "parameters": [
+          7,
+        ],
+        "sql": "insert into \`defaults_probe\` (\`answer\`) values (?)",
+        "transformations": undefined,
+      }
+    `);
+  });
+
+  it("should store an explicit empty string", () => {
+    const query = getInsertQuery({
+      table: createDefaultsProbeTable(),
+      rows: [{ id: "", answer: 7 }],
+    });
+
+    expect(query).toMatchInlineSnapshot(`
+      {
+        "parameters": [
+          "",
+          7,
+        ],
+        "sql": "insert into \`defaults_probe\` (\`id\`, \`answer\`) values (?, ?)",
+        "transformations": undefined,
+      }
+    `);
+  });
+
+  it("should apply defaults per row for multi-row inserts with mixed keys", () => {
+    const query = getInsertQuery({
+      table: createDefaultsProbeTable(),
+      rows: [{ id: "probe_multi_a" }, { id: "probe_multi_b", answer: 7 }],
+    });
+
+    expect(query).toMatchInlineSnapshot(`
+      {
+        "parameters": [
+          "probe_multi_a",
+          "probe_multi_b",
+          7,
+        ],
+        "sql": "insert into \`defaults_probe\` (\`id\`, \`answer\`) values (?, default), (?, ?)",
+        "transformations": undefined,
+      }
+    `);
   });
 });

@@ -34,13 +34,6 @@ import type {
   SqlFilter,
   Table,
 } from "./adapter";
-import {
-  DEFAULT_BOOLEAN,
-  DEFAULT_JSON,
-  DEFAULT_NUMERIC,
-  DEFAULT_STRING,
-  getDate0,
-} from "./defaults";
 import { isUuidColumn, isUuidLiteral } from "./uuid";
 
 export interface BuilderRequirements {
@@ -312,16 +305,14 @@ function transformValues(
 
   const valueEntries = Object.entries(values);
 
-  const requiredColumns =
-    context === "update"
-      ? []
-      : Object.values(columns).filter((col) => col.isRequired);
-
-  if (
-    context === "insert" &&
-    valueEntries.length === 0 &&
-    requiredColumns.length === 0
-  ) {
+  // Columns that were not touched stay out of the query entirely, so the
+  // database applies its own defaults (or rejects the insert) instead of
+  // silently storing a made-up value like an empty string.
+  //
+  // A completely empty row cannot be compiled into valid SQL by Kysely
+  // (`insert into "t" () values ()`), so it's anchored to the first column,
+  // which the database then fills with its default.
+  if (context === "insert" && valueEntries.length === 0) {
     return {
       [Object.keys(columns).at(0)!]: supportsDefaultKeyword
         ? sql`default`
@@ -334,38 +325,7 @@ function transformValues(
       ...obj,
       [key]: transformValue(value, columns[key]!, supportsDefaultKeyword),
     }),
-    requiredColumns.reduce((defaults, column) => {
-      const { datatype, fkColumn, name } = column;
-      const { format, group, isArray } = datatype;
-
-      // do not attempt to set a default value for foreign keys, as it'll probably
-      // fail due to referential integrity checks!
-      if (fkColumn) {
-        return defaults;
-      }
-
-      if (isArray || group === "json") {
-        return { ...defaults, [name]: DEFAULT_JSON };
-      }
-
-      if (group === "boolean") {
-        return { ...defaults, [name]: DEFAULT_BOOLEAN };
-      }
-
-      if (group === "string") {
-        return { ...defaults, [name]: DEFAULT_STRING };
-      }
-
-      if (group === "numeric") {
-        return { ...defaults, [name]: DEFAULT_NUMERIC };
-      }
-
-      if ((group === "datetime" || group === "time") && format) {
-        return { ...defaults, [name]: getDate0(format) };
-      }
-
-      return defaults;
-    }, {}) as InsertObject<unknown, never> | UpdateObject<unknown, never>,
+    {} as InsertObject<unknown, never> | UpdateObject<unknown, never>,
   );
 }
 

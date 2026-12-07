@@ -1169,6 +1169,264 @@ describe("postgres-core/dml", () => {
     });
   });
 
+  describe("getInsertQuery with column defaults", () => {
+    let executor: Executor;
+    let pglite: PGlite;
+    let table: Table;
+
+    // A table exercising every flavor of database-level default: literal, function, serial and enum defaults,
+    // plus a nullable column without a default and a required column without a default.
+    const probeColumn = (
+      name: string,
+      datatype: Table["columns"][string]["datatype"],
+      overrides: Partial<Table["columns"][string]> = {},
+    ) => ({
+      datatype,
+      defaultValue: null,
+      fkColumn: null,
+      fkSchema: null,
+      fkTable: null,
+      isAutoincrement: false,
+      isComputed: false,
+      isRequired: false,
+      name,
+      nullable: true,
+      pkPosition: null,
+      schema: "public",
+      table: "defaults_probe",
+      ...overrides,
+    });
+
+    beforeAll(async () => {
+      vi.useFakeTimers({
+        now: new Date("2025-01-27T00:56:12.345+02:00"),
+      });
+      pglite = new PGlite();
+      executor = createPGLiteExecutor(pglite);
+
+      table = {
+        columns: {
+          id: probeColumn(
+            "id",
+            {
+              group: "string",
+              isArray: false,
+              isNative: true,
+              name: "text",
+              options: [],
+              schema: "pg_catalog",
+            },
+            { isRequired: true, nullable: false, pkPosition: 1 },
+          ),
+          answer: probeColumn(
+            "answer",
+            {
+              group: "numeric",
+              isArray: false,
+              isNative: true,
+              name: "int4",
+              options: [],
+              schema: "pg_catalog",
+            },
+            { defaultValue: "42", nullable: false },
+          ),
+          greeting: probeColumn(
+            "greeting",
+            {
+              group: "string",
+              isArray: false,
+              isNative: true,
+              name: "text",
+              options: [],
+              schema: "pg_catalog",
+            },
+            { defaultValue: "hello", nullable: false },
+          ),
+          created_at: probeColumn(
+            "created_at",
+            {
+              format: "yyyy-MM-dd HH:mm:ss.SSS",
+              group: "datetime",
+              isArray: false,
+              isNative: true,
+              name: "timestamp",
+              options: [],
+              schema: "pg_catalog",
+            },
+            { defaultValue: "now()", nullable: false },
+          ),
+          code: probeColumn(
+            "code",
+            {
+              group: "numeric",
+              isArray: false,
+              isNative: true,
+              name: "int4",
+              options: [],
+              schema: "pg_catalog",
+            },
+            {
+              defaultValue: "nextval('defaults_probe_code_seq'::regclass)",
+              isAutoincrement: true,
+              nullable: false,
+            },
+          ),
+          token: probeColumn(
+            "token",
+            {
+              group: "string",
+              isArray: false,
+              isNative: true,
+              name: "uuid",
+              options: [],
+              schema: "pg_catalog",
+            },
+            { defaultValue: "gen_random_uuid()", nullable: false },
+          ),
+          state: probeColumn(
+            "state",
+            {
+              group: "enum",
+              isArray: false,
+              isNative: false,
+              name: "probe_state",
+              options: ["new", "triaged", "closed"],
+              schema: "public",
+            },
+            { defaultValue: "new", nullable: false },
+          ),
+          note: probeColumn("note", {
+            group: "string",
+            isArray: false,
+            isNative: true,
+            name: "text",
+            options: [],
+            schema: "pg_catalog",
+          }),
+        },
+        name: "defaults_probe",
+        schema: "public",
+      };
+
+      await pglite.exec(`
+        create type "public"."probe_state" as enum ('new', 'triaged', 'closed');
+        create table "public"."defaults_probe" (
+          "id" text primary key,
+          "answer" integer not null default 42,
+          "greeting" text not null default 'hello',
+          "created_at" timestamp not null default now(),
+          "code" serial not null,
+          "token" uuid not null default gen_random_uuid(),
+          "state" "public"."probe_state" not null default 'new',
+          "note" text
+        );
+      `);
+    });
+
+    afterAll(async () => {
+      await pglite.close();
+    });
+
+    it("should omit untouched columns so the database applies its own defaults", async () => {
+      const query = getInsertQuery({
+        table,
+        rows: [{ id: "probe_defaults_row" }],
+      });
+
+      expect(query).toMatchInlineSnapshot(`
+        {
+          "parameters": [
+            "probe_defaults_row",
+            1000,
+          ],
+          "sql": "insert into "public"."defaults_probe" ("id") values ($1) returning "id", "answer", "greeting", "created_at", "code", "token", "state", "note", cast(floor(extract(epoch from now()) * $2) as text) as "__ps_inserted_at__"",
+          "transformations": undefined,
+        }
+      `);
+
+      const [error, results] = await executor.execute(query);
+
+      expect(error).toBeNull();
+      expect(results).toEqual([
+        {
+          __ps_inserted_at__: "1737932172345",
+          answer: 42,
+          code: expect.any(Number),
+          created_at: expect.any(Date),
+          greeting: "hello",
+          id: "probe_defaults_row",
+          note: null,
+          state: "new",
+          token: expect.any(String),
+        },
+      ]);
+    });
+
+    it("should not store a made-up value for a required column without a default", async () => {
+      const query = getInsertQuery({
+        table,
+        rows: [{ answer: 7 }],
+      });
+
+      expect(query).toMatchInlineSnapshot(`
+        {
+          "parameters": [
+            7,
+            1000,
+          ],
+          "sql": "insert into "public"."defaults_probe" ("answer") values ($1) returning "id", "answer", "greeting", "created_at", "code", "token", "state", "note", cast(floor(extract(epoch from now()) * $2) as text) as "__ps_inserted_at__"",
+          "transformations": undefined,
+        }
+      `);
+
+      const [error] = await executor.execute(query);
+
+      // the database rejects the insert instead of silently storing an empty string for the untouched "id" column
+      expect(error).not.toBeNull();
+      expect(error!.message).toContain(`null value in column "id"`);
+    });
+
+    it("should store an explicit empty string", async () => {
+      const query = getInsertQuery({
+        table,
+        rows: [{ id: "", answer: 7 }],
+      });
+
+      const [error, results] = await executor.execute(query);
+
+      expect(error).toBeNull();
+      expect(results).toMatchObject([{ id: "", answer: 7, greeting: "hello" }]);
+    });
+
+    it("should apply defaults per row for multi-row inserts with mixed keys", async () => {
+      const query = getInsertQuery({
+        table,
+        rows: [{ id: "probe_multi_a" }, { id: "probe_multi_b", answer: 7 }],
+      });
+
+      expect(query).toMatchInlineSnapshot(`
+        {
+          "parameters": [
+            "probe_multi_a",
+            "probe_multi_b",
+            7,
+            1000,
+          ],
+          "sql": "insert into "public"."defaults_probe" ("id", "answer") values ($1, default), ($2, $3) returning "id", "answer", "greeting", "created_at", "code", "token", "state", "note", cast(floor(extract(epoch from now()) * $4) as text) as "__ps_inserted_at__"",
+          "transformations": undefined,
+        }
+      `);
+
+      const [error, results] = await executor.execute(query);
+
+      expect(error).toBeNull();
+      expect(results).toMatchObject([
+        { id: "probe_multi_a", answer: 42, greeting: "hello" },
+        { id: "probe_multi_b", answer: 7, greeting: "hello" },
+      ]);
+    });
+  });
+
   describe("getUpdateQuery", () => {
     let query: ReturnType<typeof getUpdateQuery>;
 
@@ -1283,7 +1541,7 @@ describe("postgres-core/dml", () => {
       expect(query).toMatchInlineSnapshot(`
         {
           "parameters": [],
-          "sql": "insert into "public"."search_types" ("id", "arr_col") values ('row_insert_inline_arr', cast(array['tag1', 'tag2', 'tag3'] as text[])) returning "id", "str_col", "dt_col", "bool_col", "enum_col", "time_col", "raw_col", "num_col", "json_col", "arr_col", cast(floor(extract(epoch from now()) * 1000) as text) as "__ps_inserted_at__"",
+          "sql": "insert into "public"."search_types" ("arr_col", "id") values (cast(array['tag1', 'tag2', 'tag3'] as text[]), 'row_insert_inline_arr') returning "id", "str_col", "dt_col", "bool_col", "enum_col", "time_col", "raw_col", "num_col", "json_col", "arr_col", cast(floor(extract(epoch from now()) * 1000) as text) as "__ps_inserted_at__"",
           "transformations": undefined,
         }
       `);

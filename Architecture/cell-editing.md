@@ -128,6 +128,7 @@ Existing-row cell edits MUST stage into table-scoped UI state before persistence
 - The rendered grid MUST merge staged updates over persisted rows so unsaved values stay visible.
 - Staged existing-row saves MUST flow through `useActiveTableUpdateMany`, which writes one collection transaction and lets the collection choose `adapter.updateMany(...)` for multi-row batches or fall back to per-row `adapter.update(...)`.
 - Insert-row drafts MUST use the same staged editor inputs and the same toolbar save/discard controls, with draft rows stored in `tableUiState.stagedRows`.
+- Insert-row drafts MUST NOT invent values for untouched columns. Cells the user never touched stay out of the INSERT statement so the database applies its own default (or rejects the insert), and columns the database cannot default MUST show a "(required)" placeholder instead of a type-specific fake value. Only values the user explicitly typed or set are sent.
 - Confirming a staged save MUST be a table-level modal flow that counts affected rows before invoking the shared batch persistence path.
 - Discarding staged edits MUST be a table-level confirmation flow that counts affected staged cells before the staged rows and staged updates are cleared.
 

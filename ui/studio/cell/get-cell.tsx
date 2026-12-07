@@ -22,7 +22,7 @@ export interface GetCellProps {
 
 export function getCell(props: GetCellProps) {
   const { cell, column, searchTerm } = props;
-  const { datatype, defaultValue, fkColumn, nullable } = column;
+  const { datatype, defaultValue, fkColumn, isRequired, nullable } = column;
   const { format, group, isArray } = datatype;
 
   const value = cell.getValue();
@@ -40,6 +40,13 @@ export function getCell(props: GetCellProps) {
     // due to referential integrity checks!
     if (fkColumn) {
       return null;
+    }
+
+    // the database has no default for this column, so it must be filled in
+    // before the row can be saved - nothing is sent for it otherwise and the
+    // database rejects the insert.
+    if (isRequired) {
+      return <RequiredCell />;
     }
 
     if (isArray) {
@@ -148,5 +155,11 @@ function EmptyStringCell() {
     <span className="italic text-muted-foreground select-none">
       (empty string)
     </span>
+  );
+}
+
+function RequiredCell() {
+  return (
+    <span className="italic text-muted-foreground select-none">(required)</span>
   );
 }

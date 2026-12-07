@@ -948,6 +948,219 @@ describe("sqlite-core/dml", () => {
     });
   });
 
+  describe("getInsertQuery with column defaults", () => {
+    // A table exercising database-level defaults in SQLite: literal defaults, a datetime('now') function default,
+    // a nullable column without a default and a required column without a default.
+    const probeColumn = (
+      name: string,
+      datatype: Table["columns"][string]["datatype"],
+      overrides: Partial<Table["columns"][string]> = {},
+    ) => ({
+      datatype,
+      defaultValue: null,
+      fkColumn: null,
+      fkSchema: null,
+      fkTable: null,
+      isAutoincrement: false,
+      isComputed: false,
+      isRequired: false,
+      name,
+      nullable: true,
+      pkPosition: null,
+      schema: "main",
+      table: "defaults_probe",
+      ...overrides,
+    });
+
+    const defaultsProbeTable: Table = {
+      columns: {
+        id: probeColumn(
+          "id",
+          {
+            affinity: "TEXT",
+            group: "string",
+            isArray: false,
+            isNative: true,
+            name: "text",
+            options: [],
+            schema: "main",
+          },
+          { isRequired: true, nullable: false, pkPosition: 1 },
+        ),
+        answer: probeColumn(
+          "answer",
+          {
+            affinity: "INTEGER",
+            group: "numeric",
+            isArray: false,
+            isNative: true,
+            name: "integer",
+            options: [],
+            schema: "main",
+          },
+          { defaultValue: "42", nullable: false },
+        ),
+        greeting: probeColumn(
+          "greeting",
+          {
+            affinity: "TEXT",
+            group: "string",
+            isArray: false,
+            isNative: true,
+            name: "text",
+            options: [],
+            schema: "main",
+          },
+          { defaultValue: "hello", nullable: false },
+        ),
+        created_at: probeColumn(
+          "created_at",
+          {
+            affinity: "TEXT",
+            format: "yyyy-MM-dd HH:mm:ss.SSS",
+            group: "datetime",
+            isArray: false,
+            isNative: true,
+            name: "text",
+            options: [],
+            schema: "main",
+          },
+          { defaultValue: "datetime('now')", nullable: false },
+        ),
+        note: probeColumn("note", {
+          affinity: "TEXT",
+          group: "string",
+          isArray: false,
+          isNative: true,
+          name: "text",
+          options: [],
+          schema: "main",
+        }),
+      },
+      name: "defaults_probe",
+      schema: "main",
+    };
+
+    beforeAll(() => {
+      database.exec(`
+        create table "defaults_probe" (
+          "id" text not null primary key,
+          "answer" integer not null default 42,
+          "greeting" text not null default 'hello',
+          "created_at" text not null default (datetime('now')),
+          "note" text
+        );
+      `);
+    });
+
+    it("should omit untouched columns so the database applies its own defaults", async () => {
+      const query = getInsertQuery({
+        table: defaultsProbeTable,
+        rows: [{ id: "probe_defaults_row" }],
+      });
+
+      expect(query).toMatchInlineSnapshot(`
+        {
+          "parameters": [
+            "probe_defaults_row",
+          ],
+          "sql": "insert into "defaults_probe" ("id") values (?) returning "id", "answer", "greeting", "created_at", "note", cast(cast((julianday('now') - 2440587.5) * 86400000.0 as integer) as text) as "__ps_inserted_at__"",
+          "transformations": undefined,
+        }
+      `);
+
+      const [error, results] = await executor.execute(query);
+
+      expect(error).toBeNull();
+      expect(
+        results?.map((result) => {
+          const { __ps_inserted_at__, created_at, ...rest } = result;
+
+          expect(__ps_inserted_at__).toMatch(/^\d{13}$/);
+          // datetime('now') is evaluated by SQLite with its own clock
+          expect(created_at).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+
+          return rest;
+        }),
+      ).toMatchInlineSnapshot(`
+        [
+          {
+            "answer": 42,
+            "greeting": "hello",
+            "id": "probe_defaults_row",
+            "note": null,
+          },
+        ]
+      `);
+    });
+
+    it("should not store a made-up value for a required column without a default", async () => {
+      const query = getInsertQuery({
+        table: defaultsProbeTable,
+        rows: [{ answer: 7 }],
+      });
+
+      expect(query).toMatchInlineSnapshot(`
+        {
+          "parameters": [
+            7,
+          ],
+          "sql": "insert into "defaults_probe" ("answer") values (?) returning "id", "answer", "greeting", "created_at", "note", cast(cast((julianday('now') - 2440587.5) * 86400000.0 as integer) as text) as "__ps_inserted_at__"",
+          "transformations": undefined,
+        }
+      `);
+
+      const [error] = await executor.execute(query);
+
+      // the database rejects the insert instead of silently storing an empty string for the untouched "id" column
+      expect(error).not.toBeNull();
+      expect(error!.message).toContain(
+        "NOT NULL constraint failed: defaults_probe.id",
+      );
+    });
+
+    it("should store an explicit empty string", async () => {
+      const query = getInsertQuery({
+        table: defaultsProbeTable,
+        rows: [{ id: "", answer: 7 }],
+      });
+
+      const [error, results] = await executor.execute(query);
+
+      expect(error).toBeNull();
+      expect(results).toMatchObject([{ id: "", answer: 7, greeting: "hello" }]);
+    });
+
+    it("should apply defaults per row for multi-row inserts with mixed keys", async () => {
+      const query = getInsertQuery({
+        table: defaultsProbeTable,
+        rows: [{ id: "probe_multi_a" }, { id: "probe_multi_b", answer: 7 }],
+      });
+
+      expect(query).toMatchInlineSnapshot(`
+        {
+          "parameters": [
+            "probe_multi_a",
+            "probe_multi_b",
+            7,
+          ],
+          "sql": "insert into "defaults_probe" ("id", "answer") values (?, null), (?, ?) returning "id", "answer", "greeting", "created_at", "note", cast(cast((julianday('now') - 2440587.5) * 86400000.0 as integer) as text) as "__ps_inserted_at__"",
+          "transformations": undefined,
+        }
+      `);
+
+      const [error, results] = await executor.execute(query);
+
+      // SQLite cannot express per-row defaults for omitted keys (it fills them with null), so the
+      // not-null constraint on "answer" rejects the row instead of silently storing a wrong value
+      expect(error).not.toBeNull();
+      expect(error!.message).toContain(
+        "NOT NULL constraint failed: defaults_probe.answer",
+      );
+      expect(results).toBeUndefined();
+    });
+  });
+
   describe("getUpdateQuery", () => {
     let query: ReturnType<typeof getUpdateQuery>;
 
