@@ -136,6 +136,70 @@ describe("NumericInput", () => {
     harness.cleanup();
   });
 
+  it("normalizes integer drafts to plain digits without going through Number", () => {
+    // PostgreSQL's integer input rejects exponent and decimal-point forms
+    // like "1e3" or "1000.0". Normalizing moves the decimal point exactly,
+    // so "9007199254740993.0" still submits …993 instead of the
+    // Number()-rounded …992 (PRS-1211, PRS-1210). Fractions stay as typed.
+    for (const [draft, expected] of [
+      ["1e3", "1000"],
+      ["1000.0", "1000"],
+      ["5.", "5"],
+      ["+2.50e1", "+25"],
+      ["9007199254740993.0", "9007199254740993"],
+      ["1.5", "1.5"],
+      ["1e-3", "1e-3"],
+      ["0.100", "0.100"],
+    ] as const) {
+      const onSubmit = vi.fn();
+      const harness = renderNumericInput({ onSubmit, value: 1 });
+
+      act(() => {
+        inputText(harness.input, draft);
+      });
+      act(() => {
+        pressEnter(harness.input);
+      });
+
+      expect(onSubmit).toHaveBeenCalledWith(expected);
+
+      harness.cleanup();
+    }
+  });
+
+  it("rejects hex-style literals instead of staging them as text", () => {
+    // `Number("0x1F")` is 31, but the staged text "0x1F" would sit as TEXT
+    // under SQLite's NUMERIC affinity (PRS-1221) and make PostgreSQL's
+    // numeric input fail. Only decimal literals validate.
+    const onSubmit = vi.fn();
+    const harness = renderNumericInput({ onSubmit, value: 1 });
+
+    act(() => {
+      inputText(harness.input, "0x1F");
+    });
+    act(() => {
+      pressEnter(harness.input);
+    });
+
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(harness.container.querySelector('[role="alert"]')?.textContent).toBe(
+      "Enter a valid number",
+    );
+    expect(harness.input.getAttribute("aria-invalid")).toBe("true");
+
+    act(() => {
+      inputText(harness.input, "31");
+    });
+    act(() => {
+      pressEnter(harness.input);
+    });
+
+    expect(onSubmit).toHaveBeenCalledWith("31");
+    expect(harness.container.querySelector('[role="alert"]')).toBeNull();
+
+    harness.cleanup();
+  });
+
   it("rejects non-numeric text with a validation message and stages nothing", () => {
     // Reproduces prisma/studio#1361 and PRS-1221: non-numeric text must
     // neither be written as NaN (which reached the database as NULL for
