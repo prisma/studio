@@ -1524,20 +1524,22 @@ describe("postgres-core/dml", () => {
 
     it("persists decimal digits exactly when update changes are staged as text", async () => {
       // PRS-1211: numeric values are staged as text so the database applies
-      // the column's own scale without a 64-bit float rounding the digits away.
+      // the column's own scale without a 64-bit float rounding the digits
+      // away. The changes differ from the seeded row so the readback can
+      // only pass when the update actually persisted.
       const table = createDecimalScaleTable();
       const query = getUpdateQuery({
         changes: {
-          exact: "12345678901234.123456",
-          unbounded: "12345678901234567890.123456789",
+          exact: "98765432109876.543210",
+          unbounded: "11112222333344445555.666677778889",
         },
         row: { id: 1 },
         table,
       });
 
       expect(query.parameters).toEqual([
-        "12345678901234.123456",
-        "12345678901234567890.123456789",
+        "98765432109876.543210",
+        "11112222333344445555.666677778889",
         1,
         1000,
       ]);
@@ -1559,8 +1561,8 @@ describe("postgres-core/dml", () => {
 
       expect(persisted.rows).toEqual([
         {
-          exact: "12345678901234.123456",
-          unbounded: "12345678901234567890.123456789",
+          exact: "98765432109876.543210",
+          unbounded: "11112222333344445555.666677778889",
         },
       ]);
     });
