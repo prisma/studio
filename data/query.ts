@@ -34,13 +34,6 @@ import type {
   SqlFilter,
   Table,
 } from "./adapter";
-import {
-  DEFAULT_BOOLEAN,
-  DEFAULT_JSON,
-  DEFAULT_NUMERIC,
-  DEFAULT_STRING,
-  getDate0,
-} from "./defaults";
 import { isUuidColumn, isUuidLiteral } from "./uuid";
 
 export interface BuilderRequirements {
@@ -294,8 +287,52 @@ export function applyTransformations<C extends "insert" | "update">(
 
   return () =>
     Array.isArray(values)
-      ? values.map((row) => transformValues({ ...props, values: row }))
+      ? transformInsertRows({
+          columns: props.columns,
+          supportsDefaultKeyword: props.supportsDefaultKeyword,
+          values,
+        })
       : transformValues({ ...props, values });
+}
+
+interface TransformInsertRowsProps {
+  columns: Table["columns"];
+  supportsDefaultKeyword: boolean;
+  values: Record<string, unknown>[];
+}
+
+function transformInsertRows({
+  columns,
+  supportsDefaultKeyword,
+  values,
+}: TransformInsertRowsProps): InsertObject<any, any>[] {
+  const rows = values.map((row) =>
+    transformValues({ columns, context: "insert", supportsDefaultKeyword, values: row }),
+  ) as InsertObject<any, any>[];
+
+  // Kysely unions the keys of a multi-row insert and fills the rows that are
+  // missing a key with NULL where the dialect cannot express the DEFAULT
+  // keyword in VALUES (SQLite). That would silently store NULL instead of the
+  // column's database default, so inline the introspected default literal
+  // instead. The text comes from the database catalog (PRAGMA dflt_value),
+  // which is the same trust level as the identifiers interpolated elsewhere.
+  if (!supportsDefaultKeyword && rows.length > 1) {
+    const keys = [...new Set(rows.flatMap((row) => Object.keys(row)))];
+
+    for (const row of rows) {
+      for (const key of keys) {
+        if (!(key in row)) {
+          const column = columns[key]!;
+
+          if (hasDatabaseDefault(column)) {
+            row[key] = sql.raw(String(column.defaultValue)) as any;
+          }
+        }
+      }
+    }
+  }
+
+  return rows;
 }
 
 interface TransformValuesProps {
@@ -305,6 +342,10 @@ interface TransformValuesProps {
   values: Record<string, unknown>;
 }
 
+function hasDatabaseDefault(column: Column): boolean {
+  return column.defaultValue != null;
+}
+
 function transformValues(
   props: TransformValuesProps,
 ): InsertObject<unknown, never> | UpdateObject<unknown, never> {
@@ -312,60 +353,50 @@ function transformValues(
 
   const valueEntries = Object.entries(values);
 
-  const requiredColumns =
-    context === "update"
-      ? []
-      : Object.values(columns).filter((col) => col.isRequired);
+  if (context === "insert" && valueEntries.length === 0) {
+    const firstColumn = columns[Object.keys(columns).at(0)!]!;
 
-  if (
-    context === "insert" &&
-    valueEntries.length === 0 &&
-    requiredColumns.length === 0
-  ) {
-    return {
-      [Object.keys(columns).at(0)!]: supportsDefaultKeyword
-        ? sql`default`
-        : null,
-    };
+    if (supportsDefaultKeyword) {
+      return { [firstColumn.name!]: sql`default` } as InsertObject<
+        unknown,
+        never
+      >;
+    }
+
+    if (hasDatabaseDefault(firstColumn)) {
+      return {
+        [firstColumn.name!]: sql.raw(String(firstColumn.defaultValue)),
+      } as InsertObject<unknown, never>;
+    }
+
+    return { [firstColumn.name!]: null } as InsertObject<unknown, never>;
   }
 
   return valueEntries.reduce(
-    (obj, [key, value]) => ({
-      ...obj,
-      [key]: transformValue(value, columns[key]!, supportsDefaultKeyword),
-    }),
-    requiredColumns.reduce((defaults, column) => {
-      const { datatype, fkColumn, name } = column;
-      const { format, group, isArray } = datatype;
+    (obj, [key, value]) => {
+      const column = columns[key]!;
 
-      // do not attempt to set a default value for foreign keys, as it'll probably
-      // fail due to referential integrity checks!
-      if (fkColumn) {
-        return defaults;
+      // Insert inputs map a cleared cell on a column with a database default
+      // to undefined, never to "" (the input submits "restore default"
+      // instead). Dropping such keys lets the database apply its default,
+      // which is the only way to express it on dialects without the DEFAULT
+      // keyword in VALUES (SQLite). Keys without a default keep their value
+      // (NULL for undefined) so update semantics stay unchanged.
+      if (
+        context === "insert" &&
+        !supportsDefaultKeyword &&
+        (value === "" || value === undefined) &&
+        hasDatabaseDefault(column)
+      ) {
+        return obj;
       }
 
-      if (isArray || group === "json") {
-        return { ...defaults, [name]: DEFAULT_JSON };
-      }
-
-      if (group === "boolean") {
-        return { ...defaults, [name]: DEFAULT_BOOLEAN };
-      }
-
-      if (group === "string") {
-        return { ...defaults, [name]: DEFAULT_STRING };
-      }
-
-      if (group === "numeric") {
-        return { ...defaults, [name]: DEFAULT_NUMERIC };
-      }
-
-      if ((group === "datetime" || group === "time") && format) {
-        return { ...defaults, [name]: getDate0(format) };
-      }
-
-      return defaults;
-    }, {}) as InsertObject<unknown, never> | UpdateObject<unknown, never>,
+      return {
+        ...obj,
+        [key]: transformValue(value, column, supportsDefaultKeyword),
+      };
+    },
+    {} as InsertObject<unknown, never> | UpdateObject<unknown, never>,
   );
 }
 

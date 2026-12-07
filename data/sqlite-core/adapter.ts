@@ -383,11 +383,21 @@ function createIntrospection(args: {
           (columnsRecord, column, index) => {
             const {
               datatype,
-              default: defaultValue,
+              default: defaultRawValue,
               fk_column,
               name: columnName,
               pk,
             } = column;
+
+            // `PRAGMA table_xinfo` reports `DEFAULT NULL` as the literal string
+            // "null" in `dflt_value`. That is no usable default — storing the
+            // string would put the text "null" into the column — so normalize it
+            // to an actual null. Quoted string defaults like `'null'` keep their
+            // quotes and are unaffected.
+            const defaultValue =
+              defaultRawValue != null && /^null$/i.test(defaultRawValue.trim())
+                ? null
+                : defaultRawValue;
 
             maxPKSeen = Math.max(maxPKSeen, pk);
 
