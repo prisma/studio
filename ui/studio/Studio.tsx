@@ -9,7 +9,11 @@ import { useNavigation } from "../hooks/use-navigation";
 import { CustomTheme } from "../hooks/use-theme";
 import { cn } from "../lib/utils";
 import { StudioCommandPaletteProvider } from "./CommandPalette";
-import { StudioContextProvider, useStudio } from "./context";
+import {
+  StudioContextProvider,
+  type StudioThemeMode,
+  useStudio,
+} from "./context";
 import { IntrospectionStatusNotice } from "./IntrospectionStatusNotice";
 import { Navigation } from "./Navigation";
 import { StudioHeader } from "./StudioHeader";
@@ -69,6 +73,11 @@ export interface StudioProps {
   hasDatabase?: boolean;
   llm?: StudioLlm;
   onEvent?: (error: StudioEvent) => void;
+  /**
+   * Called when the user picks a theme mode inside Studio while `themeMode` is
+   * set. Without it, Studio hides its appearance controls.
+   */
+  onThemeModeChange?: (themeMode: StudioThemeMode) => void;
   streamsUrl?: string;
   temporalUrl?: string;
   /**
@@ -76,6 +85,11 @@ export interface StudioProps {
    * Supports both parsed theme object and raw CSS string
    */
   theme?: CustomTheme | string;
+  /**
+   * Theme mode selected in the host. It takes precedence over the preference
+   * stored in Studio; `system` follows the operating system.
+   */
+  themeMode?: StudioThemeMode;
 }
 
 /**
@@ -87,9 +101,11 @@ export function Studio(props: StudioProps) {
     hasDatabase = true,
     llm,
     onEvent,
+    onThemeModeChange,
     streamsUrl,
     temporalUrl,
     theme,
+    themeMode,
   } = props;
 
   if (!adapter) {
@@ -103,9 +119,11 @@ export function Studio(props: StudioProps) {
       hasDatabase={hasDatabase}
       llm={llm}
       onEvent={onEvent}
+      onThemeModeChange={onThemeModeChange}
       streamsUrl={streamsUrl}
       temporalUrl={temporalUrl}
       theme={theme}
+      themeMode={themeMode}
     >
       <StudioContent />
     </StudioContextProvider>
@@ -157,7 +175,7 @@ function StudioContent() {
       <StudioCommandPaletteProvider>
         <div className={containerClasses}>
           <div
-            className="relative flex h-full min-h-0 w-full min-w-0 gap-0 overflow-hidden rounded-lg bg-canvas"
+            className="relative flex h-full min-h-0 w-full min-w-0 gap-0 overflow-hidden rounded-lg bg-sidebar"
             data-testid="studio-shell"
           >
             <AnimatePresence mode="wait">
@@ -176,7 +194,7 @@ function StudioContent() {
             </AnimatePresence>
 
             <motion.div
-              // Desk and sheet: the page is a white card on the canvas, inset so it
+              // Desk and sheet: the page is a white card on the frame, inset so it
               // never butts against the sidebar.
               className="m-1.5 flex min-h-0 min-w-0 flex-1 flex-col self-stretch overflow-hidden rounded-lg border border-border bg-background shadow-xs"
               data-testid="studio-main-pane"

@@ -30,7 +30,7 @@ import {
 import { toast } from "sonner";
 
 import PrismaWordmark from "../../assets/prisma-wordmark.svg";
-import PrismaWordmarkWhite from "../../assets/prisma-wordmark-white.svg";
+import PrismaWordmarkWhite from "../../assets/prisma-wordmark-full-color-white.svg";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import {
@@ -633,6 +633,7 @@ export function Navigation({ className }: NavigationProps) {
   // The whole sidebar scrolls only when the window is too short for the fixed
   // parts plus a minimum list height. Normally just the object list scrolls.
   const sideBarClasses = cn(
+    // Scrolls as a whole only when too short to fit the views and a usable list.
     "relative flex shrink-0 flex-col overflow-y-auto min-h-full h-0 text-card-foreground",
     hoverScrollbarClasses,
     className,
@@ -650,7 +651,7 @@ export function Navigation({ className }: NavigationProps) {
       style={{ width: `${resolvedNavigationWidth}px` }}
     >
       {/*
-        Product lockup: the official wordmark (prisma.io/brand; white variant on dark)
+        Product lockup: the official wordmark (prisma.io/brand; white text beside the colour mark on dark)
         followed by the product name, sized off the wordmark's own geometry so the
         two read as one line. At a 20px wordmark (67-unit viewBox, k = 20/67):
         - cap height 38.8k = 11.6px -> DM Sans (cap 0.7em) at 16.5px matches "P"
@@ -861,6 +862,7 @@ export function Navigation({ className }: NavigationProps) {
                             viewParam: "table",
                           })}
                           className="w-full"
+                          title={table.table}
                           onClick={(event) => {
                             if (
                               event.button !== 0 ||
@@ -879,7 +881,9 @@ export function Navigation({ className }: NavigationProps) {
                             });
                           }}
                         >
-                          {table.table}
+                          <span className="min-w-0 truncate">
+                            {table.table}
+                          </span>
                         </a>
                       </Navigation.Item>
                     );
@@ -956,7 +960,8 @@ export function Navigation({ className }: NavigationProps) {
                     streamParam: stream.name,
                     viewParam: "stream",
                   })}
-                  className="w-full truncate"
+                  className="w-full"
+                  title={stream.name}
                   onClick={(event) => {
                     if (
                       event.button !== 0 ||
@@ -972,7 +977,7 @@ export function Navigation({ className }: NavigationProps) {
                     selectStream(stream.name);
                   }}
                 >
-                  {stream.name}
+                  <span className="min-w-0 truncate">{stream.name}</span>
                 </a>
               </Navigation.Item>
             ))
@@ -1018,7 +1023,7 @@ function CommandMenuHint() {
   const commandPalette = useCommandPalette();
 
   return (
-    <div className="sticky bottom-0 mt-auto shrink-0 bg-canvas px-2 pt-2 pb-3">
+    <div className="sticky bottom-0 mt-auto shrink-0 bg-sidebar px-2 pt-2 pb-3">
       <Button
         aria-label="Open command menu"
         className="h-auto w-full justify-between px-2.5 py-1.5 font-normal text-muted-foreground hover:bg-sidebar-active/50 hover:text-foreground focus-visible:bg-sidebar-active/50 focus-visible:text-foreground"

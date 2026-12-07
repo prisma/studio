@@ -1,40 +1,11 @@
 import type { ExecuteOptions, Executor } from "./executor";
+import {
+  choosePrismaTablesSchema,
+  PRISMA_LEDGER_COLUMNS,
+  PRISMA_TABLES_SCHEMAS,
+  type PrismaTablesSchema,
+} from "./prisma-tables-schema";
 import type { Either } from "./type-utils";
-
-export const LEDGER_QUERY = `
-  select
-    l."id", l."space", l."migration_name", l."migration_hash",
-    l."origin_core_hash", l."destination_core_hash",
-    l."operations", l."created_at",
-    cb."contract_json" as "contract_json_before",
-    ca."contract_json" as "contract_json_after"
-  from "prisma_contract"."ledger" l
-  left join "prisma_contract"."contract" cb on cb."core_hash" = l."origin_core_hash"
-  left join "prisma_contract"."contract" ca on ca."core_hash" = l."destination_core_hash"
-  order by l."id" asc
-`;
-
-/**
- * Fallback for databases bootstrapped before the content-addressed
- * `prisma_contract.contract` store existed — the ledger alone still
- * renders the list; diffs are empty without snapshots.
- */
-export const LEDGER_QUERY_WITHOUT_CONTRACT = `
-  select
-    "id", "space", "migration_name", "migration_hash",
-    "origin_core_hash", "destination_core_hash",
-    "operations", "created_at"
-  from "prisma_contract"."ledger"
-  order by "id" asc
-`;
-
-/**
- * Cheap navigation-visibility probe: one EXISTS instead of fetching the
- * full ledger (whose contract snapshots can be megabytes of jsonb).
- */
-export const LEDGER_PROBE_QUERY = `
-  select exists (select 1 from "prisma_contract"."ledger") as "has_rows"
-`;
 
 export interface StudioMigrationOperationStep {
   sql: string;
@@ -205,16 +176,51 @@ export interface RecordedSchema {
   appliedAt: Date | null;
 }
 
-const CONTRACT_TABLES_QUERY = `select
-  to_regclass('prisma_contract.ledger') is not null as has_ledger,
-  to_regclass('prisma_contract.contract') is not null as has_contract`;
+const PRISMA_TABLES_QUERY = `select n.nspname as schema_name, c.relname as table_name, a.attname as column_name
+  from pg_catalog.pg_class c
+  join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+  left join pg_catalog.pg_attribute a on a.attrelid = c.oid
+    and c.relname = 'ledger'
+    and a.attnum > 0
+    and not a.attisdropped
+    and a.attname in (${PRISMA_LEDGER_COLUMNS.map((column) => `'${column}'`).join(", ")})
+  where n.nspname in (${PRISMA_TABLES_SCHEMAS.map((schema) => `'${schema}'`).join(", ")})
+    and c.relname in ('ledger', 'contract')
+    and c.relkind in ('r', 'v')`;
 
-const CURRENT_APP_CONTRACT_QUERY = `select l."id", l."space", l."destination_core_hash",
+interface ProbedPrismaTables {
+  ledgerColumns: Set<string> | null;
+  hasContract: boolean;
+}
+
+function probedPrismaTables(
+  rows: Record<string, unknown>[],
+): Map<unknown, ProbedPrismaTables> {
+  const bySchema = new Map<unknown, ProbedPrismaTables>();
+  for (const row of rows) {
+    const probed = bySchema.get(row.schema_name) ?? {
+      ledgerColumns: null,
+      hasContract: false,
+    };
+    if (row.table_name === "contract") probed.hasContract = true;
+    if (row.table_name === "ledger") {
+      probed.ledgerColumns ??= new Set();
+      if (typeof row.column_name === "string")
+        probed.ledgerColumns.add(row.column_name);
+    }
+    bySchema.set(row.schema_name, probed);
+  }
+  return bySchema;
+}
+
+function currentAppContractQuery(schema: PrismaTablesSchema): string {
+  return `select l."id", l."space", l."destination_core_hash",
   l."created_at", c."contract_json" as "contract_json_after"
-  from "prisma_contract"."ledger" l
-  left join "prisma_contract"."contract" c on c."core_hash" = l."destination_core_hash"
+  from "${schema}"."ledger" l
+  left join "${schema}"."contract" c on c."core_hash" = l."destination_core_hash"
   where l."space" = 'app'
   order by l."id" desc limit 1`;
+}
 
 /** Reads the latest applied PostgreSQL app snapshot; never uses an older contract. */
 export async function readRecordedSchema(
@@ -222,7 +228,7 @@ export async function readRecordedSchema(
   options?: ExecuteOptions,
 ): Promise<Either<Error, RecordedSchema>> {
   const [probeError, tables] = await executor.execute<Record<string, unknown>>(
-    { sql: CONTRACT_TABLES_QUERY, parameters: [] },
+    { sql: PRISMA_TABLES_QUERY, parameters: [] },
     options,
   );
   if (probeError) return [probeError];
@@ -232,11 +238,15 @@ export async function readRecordedSchema(
     coreHash: null,
     appliedAt: null,
   };
-  if (tables[0]?.has_ledger !== true) return [null, empty];
-  if (tables[0]?.has_contract !== true)
+  const probed = probedPrismaTables(tables);
+  const schema = choosePrismaTablesSchema(
+    (candidate) => probed.get(candidate)?.ledgerColumns ?? null,
+  );
+  if (schema === null) return [null, empty];
+  if (probed.get(schema)?.hasContract !== true)
     return [null, { ...empty, status: "no-contract-store" }];
   const [ledgerError, rows] = await executor.execute<Record<string, unknown>>(
-    { sql: CURRENT_APP_CONTRACT_QUERY, parameters: [] },
+    { sql: currentAppContractQuery(schema), parameters: [] },
     options,
   );
   if (ledgerError) return [ledgerError];

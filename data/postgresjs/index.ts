@@ -4,6 +4,7 @@ import { AbortError, type Executor, getAbortResult } from "../executor";
 import { createPostgresSearchPath } from "../postgres-core/search-path";
 import {
   createLintDiagnosticsFromPostgresError,
+  SQL_LINT_EXPLAIN_PREFIX,
   validateSqlForLint,
 } from "../postgres-core/sql-lint";
 import { getCancelQuery, getPIDQuery } from "../postgres-core/utility";
@@ -23,10 +24,21 @@ const POSTGRES_DATE_OID = 1082;
 const POSTGRES_DATE_ARRAY_OID = 1182;
 const POSTGRES_TIMESTAMP_OID = 1114;
 const POSTGRES_TIMESTAMP_ARRAY_OID = 1115;
+const POSTGRES_TIMESTAMPTZ_OID = 1184;
+const TEMPORAL_TYPE_OIDS = [
+  POSTGRES_DATE_OID,
+  POSTGRES_TIMESTAMP_OID,
+  POSTGRES_TIMESTAMPTZ_OID,
+] as const;
+const TEXT_PRESERVING_TEMPORAL_HANDLER = Symbol(
+  "studio.textPreservingTemporalHandler",
+);
 
 type TemporalColumnKind = "date" | "timestamp";
 
 export function createPostgresJSExecutor(postgresjs: Sql): Executor {
+  preserveTemporalTextOutsideDateRange(postgresjs);
+
   return {
     execute: async (query, options) => {
       const { abortSignal, schema } = options || {};
@@ -214,7 +226,7 @@ export function createPostgresJSExecutor(postgresjs: Sql): Executor {
           if (searchPath) {
             await setPostgresSearchPath(tx, searchPath);
           }
-          await tx.unsafe(`EXPLAIN (FORMAT JSON) ${statementSql}`);
+          await tx.unsafe(`${SQL_LINT_EXPLAIN_PREFIX}${statementSql}`);
         });
       };
 
@@ -232,6 +244,7 @@ export function createPostgresJSExecutor(postgresjs: Sql): Executor {
               ...createLintDiagnosticsFromPostgresError({
                 error,
                 positionOffset: statement.from,
+                queryPrefixLength: SQL_LINT_EXPLAIN_PREFIX.length,
                 sql: statement.statement,
               }),
             );
@@ -268,6 +281,7 @@ export function createPostgresJSExecutor(postgresjs: Sql): Executor {
               ...createLintDiagnosticsFromPostgresError({
                 error,
                 positionOffset: statement.from,
+                queryPrefixLength: SQL_LINT_EXPLAIN_PREFIX.length,
                 sql: statement.statement,
               }),
             );
@@ -304,6 +318,61 @@ async function setPostgresSearchPath(
   await client.unsafe("select set_config('search_path', $1, true)", [
     searchPath,
   ] as never);
+}
+
+/**
+ * postgres.js parses `date`, `timestamp` and `timestamptz` text with
+ * `new Date(text)` and serializes parameters of those types with
+ * `new Date(value).toISOString()`. Postgres values a JS `Date` cannot represent
+ * (`infinity`, `-infinity`, BC dates) become an Invalid Date when read and
+ * throw when written. Wrap the client's parsers and serializers so those
+ * values travel as their exact Postgres text, while every representable value
+ * is handled as before.
+ *
+ * postgres.js derives its array parsers and serializers from these element
+ * handlers when it first connects, so this must run before the client
+ * executes any query.
+ */
+function preserveTemporalTextOutsideDateRange(postgresjs: Sql): void {
+  const { parsers, serializers } = postgresjs.options;
+
+  for (const oid of TEMPORAL_TYPE_OIDS) {
+    wrapTemporalHandler(parsers, oid, (parse) => (text: string) => {
+      const value = parse(text);
+
+      return isInvalidDate(value) ? text : value;
+    });
+
+    wrapTemporalHandler(serializers, oid, (serialize) => (value: unknown) => {
+      return typeof value === "string" && isInvalidDate(new Date(value))
+        ? value
+        : serialize(value);
+    });
+  }
+}
+
+type TemporalHandler = ((value: never) => unknown) & {
+  [TEXT_PRESERVING_TEMPORAL_HANDLER]?: true;
+};
+
+function wrapTemporalHandler<Handler extends (value: never) => unknown>(
+  handlers: Record<number, Handler>,
+  oid: number,
+  wrap: (handler: Handler) => Handler,
+): void {
+  const handler = handlers[oid] as (Handler & TemporalHandler) | undefined;
+
+  if (!handler || handler[TEXT_PRESERVING_TEMPORAL_HANDLER]) {
+    return;
+  }
+
+  handlers[oid] = Object.assign(wrap(handler), {
+    [TEXT_PRESERVING_TEMPORAL_HANDLER]: true as const,
+  });
+}
+
+function isInvalidDate(value: unknown): boolean {
+  return value instanceof Date && Number.isNaN(value.getTime());
 }
 
 function normalizeTemporalResult<T>(

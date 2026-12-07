@@ -25,6 +25,12 @@ The local `ppg-dev` demo can be packaged into a Compute-ready artifact instead o
 The deploy builder precompiles the browser JS/CSS, injects those assets into the bundled server, copies Prisma Dev's PGlite runtime assets into the bundle with stable filenames, and bundles the Prisma Streams worker into `touch/` so the Compute artifact can boot and keep WAL-to-stream syncing alive outside the repo checkout.
 The same demo entrypoint can also run against external development infrastructure through `pnpm demo:ppg -- --database-url <postgres-url> --streams-server-url <streams-url>`, or in streams-only mode through `pnpm demo:ppg -- --streams-server-url <streams-url>`. In those modes, Studio keeps serving the local shell and `/api/streams` proxy, but skips local Prisma Dev startup, local Streams startup, WAL wiring, and local seeding so you can point the demo at an already-running backend stack.
 
+## OrcaRouter Demo AI Provider
+
+The `ppg-dev` demo can route all Studio AI flows (table filtering, SQL generation, SQL result visualization, and Query Insights recommendations) through OrcaRouter's OpenAI-compatible endpoint by setting `ORCAROUTER_API_KEY`.
+OrcaRouter exposes a provider/model namespace across many models behind one endpoint, and when both `ANTHROPIC_API_KEY` and `ORCAROUTER_API_KEY` are present the demo prefers OrcaRouter.
+The shared `llm` hook contract is unchanged, so the rest of the demo and the embeddable Studio surface are unaffected.
+
 ## Streams-Only Studio Shell
 
 Studio can run without a database connection when a Streams server is configured, which makes it usable as a focused event-log and stream-search tool.
@@ -242,10 +248,11 @@ Studio remembers the last location of each service for the session. Switching to
 
 The sidebar provides schema switching and active-table navigation so users can move through large databases quickly.
 Table-name metadata is normalized into local TanStack DB state and queried live for responsive list rendering.
+Only the table and stream lists scroll: the schema switcher and Studio views stay in place above them. Names too long for the sidebar end in an ellipsis and show in full on hover.
 
 ## Resizable Sidebar
 
-The sidebar width is user-resizable from a drag handle on its right edge, so long table and stream names stay fully readable instead of being cut off at a fixed width.
+The sidebar width is user-resizable from a drag handle on its right edge, so long table and stream names can be shown in full instead of being cut off at a fixed width.
 The handle also supports keyboard resizing (`ArrowLeft` / `ArrowRight`, plus `Home` / `End` for the extremes), and the width is clamped to a 192px minimum and a 520px maximum, additionally capped at 60% of the viewport width on narrow screens, so both the sidebar and the main content stay usable.
 The chosen width is persisted in local Studio UI state, so it survives navigation and reopening Studio; the default width is unchanged until the user resizes.
 
@@ -356,7 +363,7 @@ If an embedder does not provide query insights, Studio hides the `Queries` menu 
 
 ## Prisma Next Migrations View
 
-When the connected database carries a Prisma Next migration ledger (`prisma_contract.ledger`) with at least one applied migration, Studio shows a `Migrations` item in the main navigation; databases without the `prisma_contract` schema, without the ledger table, or with an empty ledger never see the entry.
+When the connected database carries a Prisma Next migration ledger with at least one applied migration, Studio shows a `Migrations` item in the main navigation; databases without a ledger table, or with an empty ledger, never see the entry. Studio reads the ledger from `prisma`, the schema Prisma ORM 8.0 keeps for its own tables, and falls back to `prisma_contract`, its name in the ORM 8 release candidates, so databases last changed by a release candidate keep their history; `prisma` wins when both hold a ledger. An application's own schema named `prisma` is ignored unless its `ledger` table has Prisma's `migration_hash` and `destination_core_hash` columns.
 The view lists every applied migration newest-first — name, apply time, operation count, a destructive-change marker, and compact `+`/`−`/`~` chips summarizing what each migration did to models, fields, enums, and indexes.
 Selecting a migration renders a visual, UML-style diff on a pan/zoom canvas built from the contract snapshots Prisma Next records alongside the ledger (a content-addressed store joined onto each migration's origin/destination hashes): added models appear as green cards, removed models red with strikethrough, changed models amber with per-field detail rows (type, nullability, and default transitions rendered as before → after), plus enum cards and relation edges; untouched neighbor models render dimmed for context, and an `All models` toggle expands the canvas to the migration's full schema, including unchanged enums.
 A model only turns amber when its own table changed (fields or indexes); gaining a back-relation whose foreign key lives in the other table keeps the model dimmed while the new relation edge is emphasized instead.
@@ -382,6 +389,12 @@ The label uses the same filtered count that drives pagination, so it reflects ac
 
 When Studio reads PostgreSQL data through the `postgres.js` executor, `date` and `timestamp without time zone` values are normalized back to their stored wall-clock values before they reach the grid.
 This keeps table cells, copies, and other row-backed UI surfaces from drifting with the host machine timezone, so a stored PostgreSQL timestamp is shown as the value that was actually written.
+Values outside the JavaScript `Date` range, such as `infinity`, `-infinity` and BC dates, keep their exact Postgres text, so one of them can never blank a table or break a SQL query. You can type them into the cell editor, and date filters accept `infinity` and `-infinity` with any comparison operator.
+
+## Binary Values Shown as Hex
+
+Binary columns (PostgreSQL `bytea`, the MySQL/MariaDB `blob` and `binary` family, and SQLite `BLOB`) show their bytes as `\x`-prefixed hex, like `\x48656c6c6f`, in the table view; SQL query results keep the value as the driver delivers it. That is the same form psql and pgAdmin use, so values can be compared directly, and it is lossless.
+Long values are cut short in the cell with the total byte count. Cell, range and row copies carry the full hex, as do CSV and Markdown selection exports; JSON export keeps the raw Buffer JSON, so scripts get the machine-readable form. Studio decides by the column type, so a JSON column that merely contains a Buffer-shaped object is shown as JSON. The hex formatting is display-only: editing other columns of the row leaves the bytes untouched.
 
 ## Command Palette
 
@@ -417,6 +430,11 @@ The picker keeps readable database type names like `timestamptz`, and the pill r
 Filter pill controls also declare their own sizing, font, and control resets so embedded host products cannot distort the pill layout with global button/input CSS.
 When users switch to a different table and later come back, the inline pills resync from the current URL state instead of reviving stale per-table drafts that are no longer applied.
 
+## Filtering and Searching by UUID
+
+If you can see a UUID in the grid, you can filter and search by it. Studio accepts any UUID in the standard 8-4-4-4-12 hex form, in any letter case and with surrounding spaces ignored, including the nil UUID `00000000-0000-0000-0000-000000000000`, the max UUID, UUIDv7 and IDs from tools that do not set the RFC version bits.
+On Postgres, an `=` or `!=` filter on a uuid column compares it as a uuid rather than as text, so letter case does not affect the comparison: `=` includes the row with the supplied UUID and `!=` excludes it, and the primary-key index can serve the lookup. SQLite has no native uuid type, so matching there is an exact text comparison: enter the value in the letter case it is stored with. Values that are not UUIDs, such as `not-a-uuid` or one a character short, still get a clear warning on the filter pill.
+
 ## AI-Assisted Table Filters
 
 Embedders can optionally provide a single async `llm` hook on `Studio`, and the table filter flow uses that shared transport with a `table-filter` task. This is the only supported AI integration surface.
@@ -440,14 +458,21 @@ Matching substrings are highlighted in the grid, and timeout errors explain that
 ## SQL Editor Intelligence
 
 The SQL view uses a full CodeMirror editor with dialect-aware syntax highlighting and schema-aware autocomplete for schemas, tables, and columns.
+Highlighting uses Prisma brand colours (cyan keywords, yellow strings, red literals, indigo types and built-ins) through per-theme `--code-*` tokens, so code stays legible in both light and dark mode.
 Autocomplete is built from live introspection metadata, so suggestions track the current database structure without manual refresh workflows.
 The active schema selector is also used as the default SQL namespace, so unqualified queries like `select * from order_items` run and lint against the selected schema instead of always resolving through `public`.
 PostgreSQL, MySQL, and SQLite linting runs asynchronously through guarded parse/plan `EXPLAIN` paths and shows inline diagnostics while preserving the normal run/cancel query flow.
+Diagnostics underline the offending name (for example the missing table, also when its schema qualifier is quoted), comment markers inside quoted names and strings are not read as comments, and comments are never flagged, so a query that starts with a `--` note lints the same as one without it.
 The same lint transport also validates saved table-level SQL filter pills in the background, so Studio reuses one dialect-aware SQL validation path for both the SQL editor and advanced inline table filters.
-Keyboard execution supports `Cmd/Ctrl+Enter`, and in multi-statement scripts it runs only the top-level statement at the current cursor.
+Keyboard execution supports `Cmd/Ctrl+Enter`, and in multi-statement scripts it runs only the top-level statement at the current cursor. Statement boundaries follow the active dialect's quoting and comment rules, so MySQL backslash escapes, backtick identifiers, and `#` comments do not split or merge statements.
 Large SQL result sets stay responsive while you keep editing the query because result-grid rendering is isolated from editor keystrokes unless the executed result itself changes.
 Long SQL lines wrap inside the editor instead of stretching the overall page wider, so writing large queries stays readable on narrow viewports.
-The SQL editor panel is height-capped and scrolls internally, so a long query cannot push the `Run SQL` button off screen or squeeze the result grid out of view.
+
+## Resizable SQL Editor
+
+The SQL editor keeps a set height and scrolls internally, so running a query never collapses it and a long query never squeezes the results out of view.
+Drag the handle on its bottom edge to change the height, or focus the handle and use `ArrowUp` / `ArrowDown` (`Home` / `End` for the extremes); double-click returns to the default.
+The height is remembered across reloads and limited to 70% of the view; in short windows the editor gives way so some results stay visible. Row counts, errors, and AI notes appear between the editor and the results.
 
 ## AI SQL Generation
 
@@ -472,7 +497,10 @@ If another query starts running, the visualization resets immediately so stale c
 ## Cell and Row Selection Modes
 
 Selection uses a typed state machine with mutually exclusive modes for cell-range selection and row selection.
-Users can extend ranges with pointer gestures or Shift+arrow keys and clear active selections with Escape.
+Users can extend ranges with pointer gestures or Shift+arrow keys and clear active selections with Escape. Selected cells and selected rows are both shown with a tint only, without borders.
+Cell ranges follow the columns as they appear on screen, so with a pinned column a range, a copy or a paste covers exactly the columns the user sees between its corners.
+Selected rows show a quiet tick in the first column, so selection doesn't rely on colour alone. Row selection follows spreadsheet habits: a click selects just that row, a click on a ticked row unticks it, Shift-click selects every row between the last-clicked row and this one, Cmd/Ctrl-click adds or removes one row, and dragging selects the rows it passes (Cmd/Ctrl-drag adds another block, or unticks one when started on a ticked row). From a focused cell, Shift+Space selects its row, Shift+Up/Down extends the rows, and Cmd/Ctrl+Shift+Up/Down extends to the first or last loaded row. The header box shows a dash when some rows are selected and clears them all in one click (or selects all when none are).
+Screen readers hear the same state: each row's first cell reads "Selected" or "Not selected", and a polite status announces changes such as "3 rows selected" or "No rows selected".
 
 ## Clipboard and Context Menu Workflows
 
@@ -481,8 +509,10 @@ Paste operations map matrix values into selected writable cells, enabling spread
 
 ## Selection Export Formats
 
-When rows or cell ranges are selected, the table toolbar adds a compact `copy as` menu for exporting the current selection as Markdown or CSV.
-Exports can copy directly to the clipboard or save to disk, include column headers by default, and reuse the current grid column order and pinned-column layout so the exported shape matches what users are working with.
+When rows or cell ranges are selected, a compact `copy as` menu appears in the view toolbar for exporting the current selection as Markdown, CSV, or JSON.
+The same menu serves the table toolbar and the SQL toolbar next to the run control, so a query result leaves Studio exactly like table data instead of one cell at a time.
+Markdown and CSV exports can copy directly to the clipboard or save to disk with optional column headers, while JSON exports keep the selected visible columns as keyed objects.
+All export formats reuse the current grid column order and pinned-column layout so the exported shape matches what users are working with.
 
 ## Typed Cell Editing
 
@@ -498,10 +528,12 @@ Numeric editing never writes `NaN`: input is only coerced to a number when it ac
 Existing rows can stage edits across multiple cells and rows before anything is written to the database.
 Staged cells stay visible with a warm staged tint and preserved amber border, `Tab` and `Cmd/Ctrl` + arrow keys move editing directly into neighboring cells, and the toolbar promotes a shared `Save x rows` action once edits are pending.
 Clicking away from an edited cell still stages that change, so you can move around the grid with the mouse without having to press `Enter` first.
-A muted blue focused-cell border keeps keyboard navigation anchored even outside edit mode: arrow keys move that focus like a spreadsheet, `Enter` reopens the focused cell, `Shift` + arrow starts cell-range selection from it, and insert-row drafts focus their first cell immediately.
+A muted blue focused-cell border keeps keyboard navigation anchored even outside edit mode: arrow keys move that focus like a spreadsheet, `Shift` + arrow starts cell-range selection from it, and insert-row drafts focus their first cell immediately.
+Editing works like a spreadsheet: the first click only focuses a cell, so clicking around to read, copy or select never opens an editor by accident. Click the focused cell again, double-click, press `Enter` or `F2`, or just start typing to edit, and `Backspace` or `Delete` opens the editor empty (boolean and enum cells open their usual pick list), so you can clear a cell or retype it; the change is staged when you save the edit as usual (`Enter`, `Tab` or clicking away) and `Escape` cancels it. Typing only counts when the focused cell is on screen and focus didn't just arrive from elsewhere, so stray keystrokes stay out of cells. `Escape` cancels an edit without staging it.
+Shift-click on a cell selects the block from the focused cell, `Cmd/Ctrl+A` selects every cell on the page for copying, and `Cmd/Ctrl+Shift` + arrow extends a range to the edge of the loaded data. Because one copied value fills the whole selection, a paste that would change more than 20 cells asks first.
 That same focused-cell model also powers keyboard copy fallback, so `Cmd/Ctrl+C` still copies the current cell value even when focus has moved with arrow keys but no explicit cell range is selected.
 Committing those staged edits is guarded by a compact confirmation dialog, so batch writes stay explicit before Studio sends the transaction to the database.
-While staged edits exist, row-changing controls like filter, search, sort, and pagination lock in place so the visible result set cannot drift away from the staged cells. Those blocked interactions kick the yellow `Discard edits` button into a short CSS wiggle instead of silently doing nothing.
+While staged edits exist, row-changing controls like filter, search, sort, and pagination lock in place so the visible result set cannot drift away from the staged cells. An applied global search stays applied (read-only) until the edits are saved or discarded. Those blocked interactions kick the yellow `Discard edits` button into a short CSS wiggle instead of silently doing nothing.
 When a cell is staged from page 2+ and the active row-search term has not changed, Studio now keeps that same page index instead of jumping back to page 1, so the edited row stays visible and the shared save action can commit immediately.
 The same staged-edit actions also appear in `Cmd/Ctrl+K`, so you can save or discard without leaving the keyboard and without learning a second set of labels.
 Insert-row drafts use that same staged editing model, so new rows and existing rows share one save/discard workflow instead of separate persistence behavior, and the focused cell stays on the same screen position when sorting, filtering, or paging swaps in new visible rows.
@@ -544,6 +576,8 @@ Strict mode can escalate warnings to thrown errors for debugging performance-sen
 ## Theming and Embedding Customization
 
 Embedded hosts can provide custom theme variables (object or CSS) while Studio supports explicit `light`, `dark`, and `match system` theme modes.
+Hosts with their own theme setting can pass it as `themeMode`, so Studio always matches the surrounding product and follows the operating system when the host selects `system`. Passing `onThemeModeChange` as well lets the command palette change the host's setting; without it, Studio hides its appearance controls.
+The dark theme uses Prisma Console's greys for surfaces, borders, and text, with the colour Prisma mark beside white text, so embedded Studio reads as part of Console.
 Theme values are applied across Studio roots and portal surfaces at runtime, and the command palette can switch Studio between actual system color-scheme following and persistent local overrides without introducing a separate theme system. If media queries are unavailable, Studio falls back to the host document `dark` class.
 Theme root classes and variables are synchronized before paint, and supported browsers wrap explicit theme changes in a view transition, so switching appearance modes does not flash a partially updated mix of old and new tokens.
 Palette theme toggles stay interactive in browsers that expose the View Transition API, so `Match system theme` can be turned both on and off in place without closing the palette or getting stuck on the system setting.

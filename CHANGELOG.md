@@ -1,5 +1,71 @@
 # @prisma/studio-core
 
+## 0.38.0
+
+### Minor Changes
+
+- a3b122a: Offer the `copy as` selection export in SQL view. Selected result rows and cell ranges copy or save as CSV or Markdown from the SQL toolbar, using the same menu, column order and header option as the table toolbar, so query output no longer has to leave Studio one cell at a time.
+
+### Patch Changes
+
+- 459624b: Make row selection clear, accessible and spreadsheet-like. Selected rows show a quiet tick in the first column instead of relying on a faint tint. A click selects a row and a click on a ticked row unticks it; Shift-click selects the range of rows in between; Cmd/Ctrl-click adds or removes a single row; dragging selects a range, and Cmd/Ctrl-drag adds another block. From a focused cell, Shift+Space selects its row, Shift+Up/Down extends the selection, and Cmd/Ctrl+Shift+Up/Down extends it to the first or last loaded row. The header box shows when some rows are selected and clears them in one click. Screen readers hear each row's selection state and a status such as "3 rows selected". Selecting rows no longer remounts every cell in the grid. Selected cell ranges now use the same plain tint as rows, without a box around every cell.
+- f02fc1e: Make the bundled `.d.ts` files match the runtime bundles. `AbortError`, `AdapterError`, `createAdapterError`, `getAbortResult`, `STUDIO_LLM_ERROR_CODES` and `STUDIO_LLM_TASKS` are now real runtime exports of `@prisma/studio-core/data`, and the `data` and `ui` entrypoints use explicit `export type { ... }` lists, so importing a value that does not exist at runtime is now a TypeScript error instead of a `SyntaxError` at load time.
+- 9d7c08b: Backspace and Delete on a focused cell now open its editor, so you can clear or retype a value without clicking. Text, number, JSON, date and time editors open empty; boolean and enum editors open their usual pick list. The change is staged when you save the edit as usual (Enter, Tab or clicking away), and Escape cancels it. Closing a cell editor with the keyboard no longer logs a React `flushSync` error in the console.
+- c1ed187: Keep keyboard focus in the grid after Enter stages a cell edit, so you can keep typing into the next cell and Tab stays inside the grid.
+- baba9ac: Fix running the SQL statement at the cursor on MySQL when the script contains backslash-escaped quotes (`'O\'Brien'`), backtick-quoted identifiers, or `#` comments. Studio now splits MySQL scripts with MySQL quoting and comment rules instead of sending several statements, or the wrong statement, to the database.
+- b2afdc1: Add JSON copy/save export for Studio selections
+- 99d7a8f: Make cell ranges follow the columns as they appear on screen when a column is pinned. Previously a pinned column kept its original position for selection, so Shift+arrow, dragging, Shift-click and Cmd/Ctrl+Shift+arrow could select the wrong columns, and copy and paste could use a different column order than the one shown.
+- 3a92185: PostgreSQL `date`, `timestamp` and `timestamptz` values that a JavaScript `Date` cannot hold, such as `infinity`, `-infinity` and BC dates, now show as their Postgres text. Before, one such value made the whole table look empty, and the SQL view reported "Invalid Date". These values can be edited, and table filters accept `infinity` and `-infinity`. `createPostgresJSExecutor` now wraps the date parsers and serializers of the postgres.js client it receives, so create the executor before the client runs any query.
+- bbe08ad: Make cell editing and cell selection work like a spreadsheet. The first click on a cell now only focuses it; click it again, double-click, press Enter or F2, or start typing to edit (typing is ignored when the focused cell is off screen or focus just arrived from elsewhere). Escape now cancels an edit instead of staging the typed value. Shift-click selects a block of cells from the focused cell, Cmd/Ctrl+A selects every cell on the page, and Cmd/Ctrl+Shift+arrow extends a range to the edge of the loaded data. A paste that would change more than 20 cells asks for confirmation first.
+- 9ee7123: Keep an applied global search while edits are staged, so saving persists edits to rows that are only visible through the search.
+- 6b32019: The SQL editor keeps a set height when a query runs, and you can drag its bottom edge to resize it; the height is remembered. Text selected on the current line is now highlighted. In the sidebar, Studio's views stay visible while the table list scrolls, and long table and stream names end in an ellipsis instead of making the sidebar scroll sideways.
+
+## 0.37.0
+
+### Minor Changes
+
+- c988a36: Match Prisma Console's dark greys for surfaces, borders, text, and charts, and show the colour Prisma mark with white text in dark mode. Visualizer relation labels are readable in dark mode.
+- c988a36: Add `themeMode` and `onThemeModeChange` props to `<Studio />` so embedding hosts can make Studio follow their own theme setting. `themeMode` accepts `"light"`, `"dark"`, or `"system"` and takes precedence over the preference stored in Studio; `"system"` follows the operating system live.
+
+### Patch Changes
+
+- 7ddc80c: The Migrations view, its navigation item and `readRecordedSchema` now read Prisma's tables from the `prisma` schema, the name Prisma ORM 8.0 gives them, and no longer from `_prisma`, which no ORM release created. They still fall back to `prisma_contract` for databases last changed by an ORM 8 release candidate, and read `prisma` when both hold a ledger. A `prisma` schema is treated as Prisma's only when it has a `ledger` table with Prisma's `migration_hash` and `destination_core_hash` columns, and `readRecordedSchema` no longer fails when the role may not use an application's own `prisma` schema.
+- 5d47ece: Fix SQL editor lint markers that fell back to the start of the statement or landed on the wrong text. Comment markers inside quoted identifiers and Postgres dollar-quoted strings are no longer read as comments, and MySQL strings with backslash-escaped quotes or double quotes are read correctly. A name that only appears inside a quoted alias or a string is no longer marked in place of the table, and a missing table is marked even when its schema qualifier is quoted (for example `"main".orders`).
+- 8db0a74: Draw model and enum cards straight and without tape on the migrations and schema comparison canvas, in both themes.
+
+## 0.36.0
+
+### Minor Changes
+
+- d2e66d4: The Migrations view, its navigation item and `readRecordedSchema` now read Prisma's tables from the `_prisma` schema, the name Prisma ORM 8.0 gives them, and fall back to `prisma_contract` for databases last changed by an ORM 8 release candidate. When both schemas hold a ledger, Studio reads `_prisma`. `@prisma/studio-core/data/migrations` no longer exports the `LEDGER_QUERY`, `LEDGER_QUERY_WITHOUT_CONTRACT` and `LEDGER_PROBE_QUERY` constants; they had the old schema name built in and have no replacement in the public API.
+
+### Patch Changes
+
+- 7bf796f: Make the SQL editor easier to read: syntax highlighting now uses Prisma brand colours (cyan keywords, yellow strings, red literals, indigo types) and secondary text such as punctuation, comments and line numbers has stronger contrast in both light and dark mode.
+- 7bf796f: Fix SQL editor lint markers: a statement that starts with a comment is no longer flagged as unsupported, Postgres errors now underline the right token instead of a spot 22 characters to the right, and missing names are matched as whole words outside comments and strings.
+
+## 0.35.2
+
+### Patch Changes
+
+- 9f80cc0: Prisma Studio is now licensed under the plain, unmodified Apache License 2.0. The previous extra requirement to keep Prisma branding visible is gone: you can embed Studio and remove or replace its Prisma branding without a commercial license. This also applies to every previously published release of `@prisma/studio-core`, regardless of the license it originally stated. The Apache 2.0 license grants no rights to the Prisma name or logos beyond reasonable and customary use to describe the work's origin and reproduce the NOTICE content (section 6), so rebranded builds must not be presented as official Prisma products.
+
+## 0.35.1
+
+### Patch Changes
+
+- ae23370: Declare `kysely` as a runtime dependency (`^0.28.20`) instead of bundling a private copy into `dist/`. This replaces the bundled kysely 0.28.10, which is affected by CVE-2026-32763, CVE-2026-33468 and CVE-2026-44635. Studio's `noParameters` mode on MySQL was exposed to CVE-2026-33468: a string value containing a backslash could break out of its inlined literal. Kysely now appears in your dependency tree, so `npm audit` and other dependency scanners can see it, your package manager can install future kysely patch releases without a new Studio release, and the `kysely` type imports in Studio's `.d.ts` files now resolve.
+
+## 0.35.0
+
+### Minor Changes
+
+- d608b89: Refresh Studio's visual design with Prisma brand colours and Eclipse styling: DM Sans/DM Mono type, the official Prisma wordmark, an inset page card on a Console-matching canvas, quieter toolbars and controls, shared column badges, a Console-style canvas zoom bar, a subtle Prism-ray loading line, an in-cell "Copied" confirmation and a calmer date/time editor. Hosts should load DM Sans and DM Mono; Studio falls back to the system font otherwise.
+
+### Patch Changes
+
+- 3e8ef3b: Cap the SQL editor panel height so a long query scrolls inside the editor instead of pushing the `Run SQL` button off screen or collapsing the result grid to zero height.
+
 ## 0.34.1
 
 ### Patch Changes

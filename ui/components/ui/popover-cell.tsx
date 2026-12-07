@@ -188,7 +188,13 @@ function shouldSuppressCellOpen(event: MouseEvent<HTMLElement>): boolean {
 }
 
 export function usePopoverActions(actions: {
-  onSave?: () => boolean | void;
+  /**
+   * Stage the current value. Return `true` when a changed value was staged,
+   * `false` when nothing changed, or `"block"` to reject the save: the editor
+   * stays open with focus intact, nothing is staged, and keyboard navigation
+   * does not move off the cell.
+   */
+  onSave?: () => boolean | "block" | void;
   onCancel?: () => void;
   onNavigate?: (direction: "down" | "left" | "right" | "tab" | "up") => void;
 }) {
@@ -197,7 +203,18 @@ export function usePopoverActions(actions: {
   const context = useContext(PopoverCellContext);
   const onSaveRef = useRef(onSave);
   onSaveRef.current = onSave;
+  // Set once Escape cancels: closing blurs the input, which the popover reads
+  // as an interaction outside, and that must not commit the cancelled edit.
+  const isCancellingRef = useRef(false);
+  // Set while a keyboard save runs: saving can move focus out of the editor
+  // (the table view hands it back to the grid), which the popover also reads
+  // as an interaction outside, and that must not save a second time.
+  const isSavingRef = useRef(false);
   const commitIfChanged = useCallback(() => {
+    if (isCancellingRef.current || isSavingRef.current) {
+      return;
+    }
+
     onSaveRef.current?.();
   }, []);
 
@@ -214,14 +231,36 @@ export function usePopoverActions(actions: {
   }, [commitIfChanged, context]);
 
   const handleSave = useCallback(() => {
-    onSave?.();
-    blurActiveElement();
+    const editorElement = document.activeElement;
+
+    isSavingRef.current = true;
+
+    let result: boolean | "block" | void;
+
+    try {
+      result = onSave?.();
+    } finally {
+      isSavingRef.current = false;
+    }
+
+    // A rejected save keeps the editor open: nothing was staged, so
+    // dismissing here would silently throw the user's draft away.
+    if (result === "block") {
+      return result;
+    }
+
+    blurIfStillActive(editorElement);
     context?.setOpen(false);
+
+    return result;
   }, [context, onSave]);
 
   const handleCancel = useCallback(() => {
+    const editorElement = document.activeElement;
+
+    isCancellingRef.current = true;
     onCancel?.();
-    blurActiveElement();
+    blurIfStillActive(editorElement);
     context?.setOpen(false);
   }, [context, onCancel]);
 
@@ -245,13 +284,22 @@ export function usePopoverActions(actions: {
       }
 
       if (event.key === "Tab") {
+        // The save result decides before navigation: a blocked save keeps
+        // the editor open, with or without a navigation callback, so
+        // native focus movement cannot dismiss the draft.
+        if (handleSave() === "block") {
+          event.preventDefault();
+          event.stopPropagation();
+
+          return;
+        }
+
         if (!onNavigate) {
           return;
         }
 
         event.preventDefault();
         event.stopPropagation();
-        handleSave();
         onNavigate("tab");
         return;
       }
@@ -277,7 +325,11 @@ export function usePopoverActions(actions: {
 
       event.preventDefault();
       event.stopPropagation();
-      handleSave();
+
+      if (handleSave() === "block") {
+        return;
+      }
+
       onNavigate(direction);
     },
     [handleCancel, handleSave, onNavigate],
@@ -286,12 +338,20 @@ export function usePopoverActions(actions: {
   return { handleCancel, handleKeyDown, handleSave };
 }
 
-function blurActiveElement() {
+/**
+ * Blurs the editor element that had focus before a save or cancel, unless
+ * that action already moved focus somewhere else. Saving a changed value
+ * closes the table view's editor synchronously and focuses the grid; blurring
+ * whatever is active afterwards would drop that focus onto `<body>`, and the
+ * grid would then ignore typing.
+ */
+function blurIfStillActive(element: Element | null) {
   if (
-    document.activeElement instanceof HTMLElement &&
-    document.activeElement !== document.body
+    element instanceof HTMLElement &&
+    element !== document.body &&
+    document.activeElement === element
   ) {
-    document.activeElement.blur();
+    element.blur();
   }
 }
 

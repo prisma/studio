@@ -79,6 +79,8 @@ Rules:
 - AI-generated filters MUST retain the originating user request as local pill metadata so the inline pill can show a green hover explanation of what the model was asked to do.
 - Applied filter trees MAY contain `ColumnFilter`, `FilterGroup`, and `SqlFilter` nodes. `SqlFilter.sql` is a single adapter-native `WHERE` clause fragment and MUST be normalized consistently before execution.
 - Applying a draft pill via `Enter` or the inline check action MUST serialize only complete filters into `filterParam`.
+- UUID filter values MUST be validated with the shared `isUuidLiteral` rule in `data/uuid.ts`: any 8-4-4-4-12 hex string in any letter case, after trimming, with version and variant bits unchecked (the nil and max UUIDs, UUIDv6-v8 and non-RFC IDs are valid database values). Braced and unhyphenated forms are rejected because Studio never displays them.
+- `ColumnFilter`s on scalar uuid columns whose value is a UUID literal MUST compare the column natively against the trimmed value, not `CAST(column AS text)`. On PostgreSQL the comparison is a uuid comparison, so letter case does not affect the match and the column's index stays usable; on SQLite a uuid column is text, so the comparison remains an exact text match. Any other value keeps the generic comparison so a malformed URL filter cannot error the query.
 - SQL filter pills MUST use the same draft/apply/dismiss semantics as column pills. Empty SQL drafts or SQL fragments with embedded semicolons are syntactically invalid and MUST stay out of the URL-backed applied filter until corrected.
 - Saved SQL filter pills MUST also run the adapter SQL-lint transport asynchronously against a full `SELECT ... WHERE ...` statement that wraps the clause fragment, using the same schema-versioned lint surface as the SQL editor.
 - Async SQL lint MUST NOT block the initial filter apply. Studio MAY briefly apply the SQL filter while lint is in flight.
@@ -108,7 +110,7 @@ Rules:
   - hidden by default behind a search icon button
   - expands to an inline input on open and collapses on `Escape`
   - collapses on blur only when input is empty
-- When staged rows or staged updates exist, the row-search control MUST stay closed and MUST block new search edits until the user saves or discards those staged edits.
+- When staged rows or staged updates exist, the row-search control MUST block new search edits until the user saves or discards those staged edits. Without an applied search term the control MUST stay closed. With an applied search term the term MUST stay applied (shown read-only) and any unapplied draft MUST be discarded, so the visible rows, and the rows collection the staged edits are saved through, do not change.
 - Command-palette row-search actions MUST reuse that same inline control:
   - selecting plain `Search rows` focuses the existing toolbar search input
   - selecting `Search rows: <query>` injects the payload into that input and applies the URL-backed search term

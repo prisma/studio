@@ -38,6 +38,7 @@ const setThemeModeMock = vi.fn();
 let hasDatabase = true;
 let isNavigationOpen = true;
 let isDarkMode = false;
+let isThemeModeLocked = false;
 let themeMode: "dark" | "light" | "system" = "system";
 let temporalUrl: string | undefined;
 const temporalMocks = {
@@ -177,6 +178,7 @@ vi.mock("./context", () => ({
     isDarkMode,
     temporalUrl,
     isNavigationOpen,
+    isThemeModeLocked,
     setThemeMode: setThemeModeMock,
     themeMode,
     toggleNavigation: toggleNavigationMock,
@@ -316,6 +318,7 @@ describe("Studio command palette", () => {
     hasDatabase = true;
     isNavigationOpen = true;
     isDarkMode = false;
+    isThemeModeLocked = false;
     themeMode = "system";
     temporalUrl = undefined;
     temporalMocks.capabilities.mockImplementation(() => ({}));
@@ -806,6 +809,36 @@ describe("Studio command palette", () => {
     });
 
     expect(filterWithAiSpy).toHaveBeenCalledWith("top 5 users called Karl");
+
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
+  });
+
+  it("hides appearance controls when the host locks the theme", () => {
+    isThemeModeLocked = true;
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    act(() => {
+      root.render(
+        <StudioCommandPaletteProvider>
+          <div />
+        </StudioCommandPaletteProvider>,
+      );
+    });
+
+    act(() => {
+      keyDown("k", { ctrlKey: true });
+    });
+
+    expect(
+      document.querySelector('input[aria-label="Search commands"]'),
+    ).not.toBeNull();
+    expect(document.body.textContent).not.toContain("Match system theme");
+    expect(document.body.textContent).not.toContain("Studio theme");
 
     act(() => {
       root.unmount();

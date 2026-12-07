@@ -2,9 +2,7 @@ import { useIsMutating } from "@tanstack/react-query";
 import { type ColumnDef, type ColumnPinningState } from "@tanstack/react-table";
 import {
   Check,
-  ChevronDown,
   Columns3Cog,
-  Copy,
   History,
   Plus,
   RefreshCw,
@@ -41,14 +39,6 @@ import {
   AlertDialogTitle,
 } from "../../../components/ui/alert-dialog";
 import { Button, type ButtonProps } from "../../../components/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuCheckboxItem,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "../../../components/ui/dropdown-menu";
 import { TableHead } from "../../../components/ui/table";
 import {
   Tooltip,
@@ -99,6 +89,7 @@ import {
   type GridFocusedCell,
   moveFocusedCell,
 } from "../../grid/focused-cell";
+import { getSelectionExportColumnIds } from "../../grid/selection-export";
 import {
   getCellSelectionAnchor,
   getCellSelectionRange,
@@ -106,6 +97,7 @@ import {
   type GridSelectionMachineState,
   transitionGridSelectionMachine,
 } from "../../grid/selection-state-machine";
+import { SelectionExportMenu } from "../../grid/SelectionExportMenu";
 import { ExpandableSearchControl } from "../../input/ExpandableSearchControl";
 import {
   type CellEditNavigationDirection,
@@ -123,6 +115,7 @@ import {
   type BackRelationColumnMeta,
   getBackRelationColumns,
 } from "./back-relation-columns";
+import { bindPasteChanges, type BoundPasteChange } from "./bind-paste-changes";
 import {
   getNextInfinitePageRowTarget,
   INFINITE_SCROLL_BATCH_SIZE,
@@ -132,17 +125,10 @@ import {
   InlineTableFilterAddButton,
   InlineTableFiltersHeaderRow,
 } from "./InlineTableFilters";
-import {
-  buildCellSelectionExportTable,
-  buildRowSelectionExportTable,
-  buildSelectionExportFilename,
-  downloadSelectionExport,
-  type SelectionExportFormat,
-  serializeSelectionExport,
-} from "./selection-export";
 import { StagedRows } from "./StagedRows";
 import { applyAiTableFilterRequest } from "./table-ai-filter";
 import { useActiveTableRowSearch } from "./use-active-table-row-search";
+import { usePasteConfirmation } from "./use-paste-confirmation";
 
 const FOCUSED_CELL_REPEAT_DELAY_MS = 50;
 
@@ -398,14 +384,18 @@ export function ActiveTableView(_props: ViewProps) {
   const [activeEditorCellKey, setActiveEditorCellKey] = useState<string | null>(
     null,
   );
+  // The character typed to start editing a focused cell, for that cell only.
+  const [editorDraft, setEditorDraft] = useState<{
+    cellKey: string;
+    text: string;
+  } | null>(null);
   const [aiFocusRequestKey, setAiFocusRequestKey] = useState(0);
   const [gridFocusRequestId, setGridFocusRequestId] = useState(0);
-  const [isSelectionExportOpen, setSelectionExportOpen] = useState(false);
-  const [includeSelectionExportHeader, setIncludeSelectionExportHeader] =
-    useState(true);
   const [discardWiggleCount, setDiscardWiggleCount] = useState(0);
   const [isSaveDialogOpen, setSaveDialogOpen] = useState(false);
   const [isDiscardDialogOpen, setDiscardDialogOpen] = useState(false);
+  // Large pastes (e.g. after Cmd/Ctrl+A) ask before staging anything.
+  const pasteConfirmation = usePasteConfirmation(applyPasteSelection);
   const [isDeleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const selectedRowCount =
     Object.values(rowSelectionState).filter(Boolean).length;
@@ -528,11 +518,17 @@ export function ActiveTableView(_props: ViewProps) {
         ? "ps-discard-wiggle-b"
         : "ps-discard-wiggle-a";
 
+  const cancelPendingPaste = pasteConfirmation.cancel;
+
   useEffect(() => {
     setActiveEditorCellKey(null);
+    // A paste waiting for confirmation belongs to the rows it was made on;
+    // never apply it to another table or page.
+    cancelPendingPaste();
   }, [
     activeTable?.name,
     activeTable?.schema,
+    cancelPendingPaste,
     paginationState.pageIndex,
     paginationState.pageSize,
   ]);
@@ -586,12 +582,6 @@ export function ActiveTableView(_props: ViewProps) {
     isDiscardDialogOpen,
     isSaveDialogOpen,
   ]);
-
-  useEffect(() => {
-    if (!hasSelectionExport && isSelectionExportOpen) {
-      setSelectionExportOpen(false);
-    }
-  }, [hasSelectionExport, isSelectionExportOpen]);
 
   const readonly = !Object.values(activeTable?.columns ?? {}).some(
     (column) => column.pkPosition != null,
@@ -663,33 +653,6 @@ export function ActiveTableView(_props: ViewProps) {
       }),
     [fallbackSelectionExportColumnIds, gridColumnOrder, gridColumnPinning],
   );
-  const selectionExportTable = useMemo(() => {
-    const exportRows = displayRows;
-
-    if (cellSelectionRange) {
-      return buildCellSelectionExportTable({
-        columnIds: selectionExportColumnIds,
-        range: cellSelectionRange,
-        rows: exportRows,
-      });
-    }
-
-    if (selectedRowCount > 0) {
-      return buildRowSelectionExportTable({
-        columnIds: selectionExportColumnIds,
-        rowSelectionState,
-        rows: exportRows,
-      });
-    }
-
-    return null;
-  }, [
-    cellSelectionRange,
-    displayRows,
-    rowSelectionState,
-    selectedRowCount,
-    selectionExportColumnIds,
-  ]);
   const editableColumnIds = useMemo(
     () => getEditableColumnIds(activeTable?.columns, readonly),
     [activeTable?.columns, readonly],
@@ -939,58 +902,6 @@ export function ActiveTableView(_props: ViewProps) {
     setDeleteDialogOpen(false);
   }
 
-  function buildSerializedSelectionExport(
-    format: SelectionExportFormat,
-  ): string {
-    if (!selectionExportTable) {
-      return "";
-    }
-
-    return serializeSelectionExport({
-      table: selectionExportTable,
-      format,
-      includeColumnHeader: includeSelectionExportHeader,
-    });
-  }
-
-  function handleCopySelectionExport(format: SelectionExportFormat) {
-    const content = buildSerializedSelectionExport(format);
-
-    setSelectionExportOpen(false);
-
-    if (!content || typeof navigator.clipboard?.writeText !== "function") {
-      return;
-    }
-
-    void navigator.clipboard.writeText(content).catch((error) => {
-      console.error("Failed to copy selection export:", error);
-    });
-  }
-
-  function handleSaveSelectionExport(format: SelectionExportFormat) {
-    if (!activeTable) {
-      return;
-    }
-
-    const content = buildSerializedSelectionExport(format);
-
-    setSelectionExportOpen(false);
-
-    if (!content) {
-      return;
-    }
-
-    downloadSelectionExport({
-      content,
-      filename: buildSelectionExportFilename({
-        format,
-        schema: activeTable.schema,
-        table: activeTable.name,
-      }),
-      format,
-    });
-  }
-
   const commandPaletteActions = useMemo(
     () =>
       createActiveTableCommandPaletteActions({
@@ -1106,8 +1017,20 @@ export function ActiveTableView(_props: ViewProps) {
     );
   }
 
+  // The editor that is open as of the last render. Closing an editor hands
+  // focus back to the grid in a layout effect, which the closing popover
+  // reads as a dismissal and reports as a second close request.
+  const activeEditorCellKeyRef = useRef(activeEditorCellKey);
+  activeEditorCellKeyRef.current = activeEditorCellKey;
+
   const closePersistedEditor = useCallback(
     (params: { columnId: string; editorCellKey: string; rowIndex: number }) => {
+      // Already closed: nothing to flush, and flushSync must not run from
+      // inside the layout effect that the repeated request arrives in.
+      if (activeEditorCellKeyRef.current !== params.editorCellKey) {
+        return;
+      }
+
       flushSync(() => {
         handleFocusedCellChange({
           columnId: params.columnId,
@@ -1122,7 +1045,7 @@ export function ActiveTableView(_props: ViewProps) {
   );
 
   const openFocusedCellEditor = useCallback(
-    (focusedCell: GridFocusedCell | null) => {
+    (focusedCell: GridFocusedCell | null, initialDraft?: string) => {
       if (!focusedCell || !editableColumnIds.includes(focusedCell.columnId)) {
         return;
       }
@@ -1133,19 +1056,59 @@ export function ActiveTableView(_props: ViewProps) {
         return;
       }
 
-      setActiveEditorCellKey(
-        createEditorCellKey({
-          columnId: focusedCell.columnId,
-          rowKey: targetRow.rowKey,
-          rowKind: targetRow.rowKind,
-        }),
+      const cellKey = createEditorCellKey({
+        columnId: focusedCell.columnId,
+        rowKey: targetRow.rowKey,
+        rowKind: targetRow.rowKind,
+      });
+
+      setEditorDraft(
+        initialDraft === undefined ? null : { cellKey, text: initialDraft },
       );
+      setActiveEditorCellKey(cellKey);
     },
     [editableColumnIds, editorRows],
   );
 
   const previousActiveEditorCellKeyRef = useRef<string | null>(null);
   const lastFocusedCellNavigationAtRef = useRef(0);
+  // When focus last arrived in the grid from somewhere else (another control,
+  // another tab). Typing right after that is probably meant for elsewhere.
+  const gridFocusGainedAtRef = useRef(0);
+  // Set when Studio itself moves focus into the grid on purpose (Insert row),
+  // so typing straight away isn't treated as a stray keystroke.
+  const skipNextGridFocusGraceRef = useRef(false);
+
+  useEffect(() => {
+    const isInGrid = (target: EventTarget | null) =>
+      target instanceof Element &&
+      target.closest('[data-grid-scroll-container="true"]') != null;
+    const handleFocusIn = (event: FocusEvent) => {
+      if (isInGrid(event.target) && !isInGrid(event.relatedTarget)) {
+        if (skipNextGridFocusGraceRef.current) {
+          // Studio moved focus here on purpose (Insert row): allow typing now,
+          // even if another focus arrival (e.g. the window) just started the
+          // grace period.
+          skipNextGridFocusGraceRef.current = false;
+          gridFocusGainedAtRef.current = 0;
+          return;
+        }
+
+        gridFocusGainedAtRef.current = Date.now();
+      }
+    };
+    const handleWindowFocus = () => {
+      gridFocusGainedAtRef.current = Date.now();
+    };
+
+    document.addEventListener("focusin", handleFocusIn);
+    window.addEventListener("focus", handleWindowFocus);
+
+    return () => {
+      document.removeEventListener("focusin", handleFocusIn);
+      window.removeEventListener("focus", handleWindowFocus);
+    };
+  }, []);
   const lastAppliedNavigationGridFocusRequestRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -1168,6 +1131,10 @@ export function ActiveTableView(_props: ViewProps) {
   ]);
 
   useLayoutEffect(() => {
+    if (!activeEditorCellKey) {
+      setEditorDraft(null);
+    }
+
     if (previousActiveEditorCellKeyRef.current && !activeEditorCellKey) {
       document
         .querySelector<HTMLElement>('[data-grid-scroll-container="true"]')
@@ -1182,7 +1149,9 @@ export function ActiveTableView(_props: ViewProps) {
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (activeEditorCellKey) {
+      // A key another control already handled (e.g. Enter confirming a dialog
+      // that has closed by now) must not also act on the grid.
+      if (event.defaultPrevented || activeEditorCellKey) {
         return;
       }
 
@@ -1192,7 +1161,7 @@ export function ActiveTableView(_props: ViewProps) {
 
       if (
         document.querySelector(
-          '[role="dialog"]:not([data-studio-cell-editor="true"])',
+          '[role="dialog"]:not([data-studio-cell-editor="true"]), [role="alertdialog"]',
         )
       ) {
         return;
@@ -1206,9 +1175,35 @@ export function ActiveTableView(_props: ViewProps) {
         return;
       }
 
-      if (event.key === "Enter") {
+      if (event.key === "Enter" || event.key === "F2") {
         event.preventDefault();
         openFocusedCellEditor(resolvedFocusedCell);
+        return;
+      }
+
+      // Like a spreadsheet: typing on a focused cell starts editing it with
+      // what was typed. Space stays free for row selection shortcuts. To keep
+      // stray keystrokes out of cells, only while keyboard focus is in the
+      // grid, the focused cell is on screen, and focus didn't just arrive.
+      // Backspace and Delete start the same edit with an empty draft, so
+      // the cell is only cleared once the user saves that edit.
+      const isClearKey = event.key === "Backspace" || event.key === "Delete";
+
+      if (
+        (isClearKey || (event.key.length === 1 && event.key !== " ")) &&
+        !event.isComposing
+      ) {
+        if (
+          !isKeyboardFocusInGrid() ||
+          Date.now() - gridFocusGainedAtRef.current <
+            TYPE_TO_EDIT_FOCUS_GRACE_MS ||
+          !isFocusedCellInView(resolvedFocusedCell)
+        ) {
+          return;
+        }
+
+        event.preventDefault();
+        openFocusedCellEditor(resolvedFocusedCell, isClearKey ? "" : event.key);
         return;
       }
 
@@ -1318,6 +1313,14 @@ export function ActiveTableView(_props: ViewProps) {
   }
 
   function handlePasteSelection(changes: GridPasteChange[]) {
+    // Bind to the row objects now: a large paste waits for confirmation, and
+    // the rows on screen may change before it is applied.
+    pasteConfirmation.request(bindPasteChanges(changes, rows));
+  }
+
+  function applyPasteSelection(
+    changes: BoundPasteChange<Record<string, unknown>>[],
+  ) {
     if (!activeTable || changes.length === 0) {
       return;
     }
@@ -1328,12 +1331,7 @@ export function ActiveTableView(_props: ViewProps) {
     >();
 
     for (const change of changes) {
-      const row = rows[change.rowIndex];
-
-      if (!row) {
-        continue;
-      }
-
+      const { row } = change;
       const column = activeTable.columns[change.columnId];
 
       if (!column || !canWriteToCell({ columnId: column.name, row })) {
@@ -1480,6 +1478,10 @@ export function ActiveTableView(_props: ViewProps) {
                         },
                         readonly,
                         showSaveAction: false,
+                        initialDraft:
+                          editorDraft?.cellKey === editorCellKey
+                            ? editorDraft.text
+                            : undefined,
                       })
                     : null
                 }
@@ -1576,7 +1578,7 @@ export function ActiveTableView(_props: ViewProps) {
       header({ table }) {
         void table;
         return (props: Omit<CellProps, "children" | "ref">) => {
-          return <TableHead {...props} aria-label="Row selection spacer" />;
+          return <TableHead {...props} aria-label="Row selection" />;
         };
       },
       cell({ row }) {
@@ -1703,9 +1705,12 @@ export function ActiveTableView(_props: ViewProps) {
           variant="ghost"
           className="h-8 gap-1.5 px-2.5 text-muted-foreground hover:text-foreground"
           onClick={(event) => {
-            // Hand focus to the new row so the button doesn't stay highlighted.
+            // Hand keyboard focus to the grid, where the new row's first cell
+            // is focused, so typing starts editing it straight away.
             event.currentTarget.blur();
             newStagedRow();
+            skipNextGridFocusGraceRef.current = true;
+            setGridFocusRequestId((previous) => previous + 1);
           }}
           disabled={isInserting > 0}
         >
@@ -1716,81 +1721,14 @@ export function ActiveTableView(_props: ViewProps) {
         {(hasSelectionExport || (isSelecting && selectedRowCount > 0)) && (
           <span aria-hidden className="mx-1 h-5 w-px shrink-0 bg-border" />
         )}
-        {hasSelectionExport && (
-          <DropdownMenu
-            open={isSelectionExportOpen}
-            onOpenChange={(open) => {
-              setSelectionExportOpen(open);
-
-              if (open) {
-                setIncludeSelectionExportHeader(true);
-              }
-            }}
-          >
-            <DropdownMenuTrigger asChild>
-              <Button
-                aria-expanded={isSelectionExportOpen}
-                aria-label="Copy selection as"
-                variant="ghost"
-                className={cn(
-                  "h-8 shrink-0 gap-1.5 px-2.5 font-sans text-muted-foreground hover:text-foreground",
-                  isSelectionExportOpen && "bg-secondary text-foreground",
-                )}
-              >
-                <Copy data-icon="inline-start" />
-                <span>Copy as</span>
-                <ChevronDown className="size-3.5" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent
-              align="start"
-              side="bottom"
-              className="w-[220px] max-w-[calc(100vw-2rem)] overflow-hidden p-1 font-sans"
-            >
-              <DropdownMenuCheckboxItem
-                checked={includeSelectionExportHeader}
-                className="rounded-lg font-sans text-sm font-medium"
-                onCheckedChange={(checked) =>
-                  setIncludeSelectionExportHeader(checked === true)
-                }
-                onSelect={(event) => {
-                  event.preventDefault();
-                }}
-              >
-                include column header
-              </DropdownMenuCheckboxItem>
-              <DropdownMenuSeparator />
-              <div className="p-0.5">
-                {[
-                  {
-                    action: () => handleCopySelectionExport("markdown"),
-                    label: "copy markdown",
-                  },
-                  {
-                    action: () => handleCopySelectionExport("csv"),
-                    label: "copy csv",
-                  },
-                  {
-                    action: () => handleSaveSelectionExport("markdown"),
-                    label: "save markdown",
-                  },
-                  {
-                    action: () => handleSaveSelectionExport("csv"),
-                    label: "save csv",
-                  },
-                ].map((item) => (
-                  <DropdownMenuItem
-                    key={item.label}
-                    className="rounded-lg font-sans text-sm font-medium"
-                    onSelect={item.action}
-                  >
-                    {item.label}
-                  </DropdownMenuItem>
-                ))}
-              </div>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        )}
+        <SelectionExportMenu
+          cellSelectionRange={cellSelectionRange}
+          columnIds={selectionExportColumnIds}
+          columns={activeTable?.columns}
+          filenameBase={`${activeTable.schema}-${activeTable.name}`}
+          rows={displayRows}
+          rowSelectionState={rowSelectionState}
+        />
         {isSelecting && selectedRowCount > 0 && (
           <Button
             variant="ghost"
@@ -1868,6 +1806,7 @@ export function ActiveTableView(_props: ViewProps) {
         getBeforeRows={(table) => (
           <StagedRows
             activeEditorCellKey={activeEditorCellKey}
+            editorDraft={editorDraft}
             focusedCell={resolvedFocusedCell}
             onEditorNavigate={handleEditorNavigate}
             onFocusedCellChange={handleFocusedCellChange}
@@ -1931,7 +1870,60 @@ export function ActiveTableView(_props: ViewProps) {
         secondaryLabel="no, keep editing"
         title="Confirm staged edit discard"
       />
+      <BinaryAlertDialog
+        onOpenChange={(open) => {
+          if (!open) {
+            pasteConfirmation.cancel();
+          }
+        }}
+        onPrimaryAction={pasteConfirmation.confirm}
+        open={pasteConfirmation.isOpen}
+        primaryLabel="yes, paste"
+        prompt={pasteConfirmation.prompt}
+        secondaryLabel="no, cancel"
+        title="Confirm large paste"
+      />
     </>
+  );
+}
+
+/** Typing only edits a cell while keyboard focus is inside the grid. */
+function isKeyboardFocusInGrid(): boolean {
+  return (
+    document.activeElement?.closest('[data-grid-scroll-container="true"]') !=
+    null
+  );
+}
+
+/** Typing within this long after focus enters the grid does not edit a cell. */
+const TYPE_TO_EDIT_FOCUS_GRACE_MS = 300;
+
+function isFocusedCellInView(focusedCell: GridFocusedCell): boolean {
+  const cell = document.querySelector<HTMLElement>(
+    `td[data-grid-visual-row-index="${focusedCell.rowIndex}"][data-grid-column-id="${CSS.escape(focusedCell.columnId)}"]`,
+  );
+  const scrollContainer = cell?.closest<HTMLElement>(
+    '[data-grid-scroll-container="true"]',
+  );
+
+  if (!cell) {
+    return false;
+  }
+
+  const cellRect = cell.getBoundingClientRect();
+  // The grid's own scroll area, or the window when there is none.
+  const viewRect = scrollContainer?.getBoundingClientRect() ?? {
+    bottom: window.innerHeight,
+    left: 0,
+    right: window.innerWidth,
+    top: 0,
+  };
+
+  return (
+    cellRect.bottom > viewRect.top &&
+    cellRect.top < viewRect.bottom &&
+    cellRect.right > viewRect.left &&
+    cellRect.left < viewRect.right
   );
 }
 
@@ -1941,32 +1933,6 @@ function getDeleteSelectionLabel(selectedRowCount: number) {
 
 function getDeleteConfirmationPrompt(selectedRowCount: number) {
   return `Do you want to delete ${selectedRowCount} ${selectedRowCount === 1 ? "row" : "rows"}?`;
-}
-
-function getSelectionExportColumnIds(args: {
-  defaultColumnIds: string[];
-  columnOrder: string[];
-  columnPinning: ColumnPinningState;
-}) {
-  const { columnOrder, columnPinning, defaultColumnIds } = args;
-  const validColumnIds = new Set(defaultColumnIds);
-  const orderedColumnIds = [
-    ...columnOrder.filter((columnId) => validColumnIds.has(columnId)),
-    ...defaultColumnIds.filter((columnId) => !columnOrder.includes(columnId)),
-  ];
-  const pinnedColumnIds = (columnPinning.left ?? []).filter(
-    (columnId) => columnId !== "__ps_select" && validColumnIds.has(columnId),
-  );
-  const seen = new Set<string>();
-
-  return [...pinnedColumnIds, ...orderedColumnIds].filter((columnId) => {
-    if (seen.has(columnId)) {
-      return false;
-    }
-
-    seen.add(columnId);
-    return true;
-  });
 }
 
 type EditableRowKind = "insert" | "persisted";

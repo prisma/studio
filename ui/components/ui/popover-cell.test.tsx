@@ -1,11 +1,12 @@
-import { act } from "react";
+import { act, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   PopoverCell,
   PopoverCellContent,
   PopoverCellTrigger,
+  usePopoverActions,
 } from "./popover-cell";
 
 (
@@ -102,5 +103,239 @@ describe("PopoverCell", () => {
     act(() => {
       root.unmount();
     });
+  });
+
+  async function renderOpenEditor(onSave: () => boolean) {
+    function Editor() {
+      const [value, setValue] = useState("changed");
+      const { handleKeyDown } = usePopoverActions({ onSave });
+
+      return (
+        <input
+          data-testid="editor"
+          onChange={(event) => setValue(event.target.value)}
+          onKeyDown={handleKeyDown}
+          value={value}
+        />
+      );
+    }
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const outside = document.createElement("button");
+    document.body.appendChild(outside);
+    const root = createRoot(container);
+
+    act(() => {
+      // Kept open even after cancel, so a later outside interaction can still
+      // reach the registered commit action.
+      root.render(
+        <PopoverCell open onOpenChange={() => {}}>
+          <PopoverCellTrigger>open</PopoverCellTrigger>
+          <PopoverCellContent>
+            <Editor />
+          </PopoverCellContent>
+        </PopoverCell>,
+      );
+    });
+    await flushMicrotasks();
+
+    const input = document.querySelector('[data-testid="editor"]');
+
+    if (!(input instanceof HTMLInputElement)) {
+      throw new Error("Could not find the editor input");
+    }
+
+    act(() => {
+      input.focus();
+    });
+
+    return {
+      input,
+      interactOutside: async () => {
+        act(() => {
+          outside.dispatchEvent(
+            new PointerEvent("pointerdown", { bubbles: true, button: 0 }),
+          );
+        });
+        await flushMicrotasks();
+      },
+      unmount: () => act(() => root.unmount()),
+    };
+  }
+
+  it("commits a changed edit when interacting outside the editor", async () => {
+    const onSave = vi.fn(() => true);
+    const editor = await renderOpenEditor(onSave);
+
+    await editor.interactOutside();
+
+    expect(onSave).toHaveBeenCalledTimes(1);
+    editor.unmount();
+  });
+
+  it("does not commit after Escape cancels, even if an outside interaction follows", async () => {
+    const onSave = vi.fn(() => true);
+    const editor = await renderOpenEditor(onSave);
+
+    act(() => {
+      editor.input.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          bubbles: true,
+          cancelable: true,
+          key: "Escape",
+        }),
+      );
+    });
+    await editor.interactOutside();
+
+    expect(onSave).not.toHaveBeenCalled();
+    editor.unmount();
+  });
+
+  it("leaves focus where saving moved it instead of blurring it", async () => {
+    // Saving closes the table view's editor synchronously, and that hands
+    // focus back to the grid. The follow-up blur must not undo that, or
+    // keyboard focus lands on <body> and typing no longer reaches the grid.
+    const grid = document.createElement("div");
+    grid.tabIndex = 0;
+    document.body.appendChild(grid);
+    const onSave = vi.fn(() => {
+      grid.focus();
+      return true;
+    });
+    const editor = await renderOpenEditor(onSave);
+
+    act(() => {
+      editor.input.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          bubbles: true,
+          cancelable: true,
+          key: "Enter",
+        }),
+      );
+    });
+
+    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(grid);
+    editor.unmount();
+  });
+
+  it("still blurs the editor input when saving leaves focus on it", async () => {
+    const onSave = vi.fn(() => true);
+    const editor = await renderOpenEditor(onSave);
+
+    act(() => {
+      editor.input.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          bubbles: true,
+          cancelable: true,
+          key: "Enter",
+        }),
+      );
+    });
+
+    expect(document.activeElement).not.toBe(editor.input);
+    editor.unmount();
+  });
+
+  async function renderKeyboardEditor(actions: {
+    onNavigate?: (direction: "down" | "left" | "right" | "tab" | "up") => void;
+    onSave: () => boolean | "block";
+  }) {
+    function Editor() {
+      const { handleKeyDown } = usePopoverActions(actions);
+
+      return <input data-testid="editor" onKeyDown={handleKeyDown} />;
+    }
+
+    const openChanges: boolean[] = [];
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    act(() => {
+      root.render(
+        <PopoverCell
+          open
+          onOpenChange={(open) => {
+            openChanges.push(open);
+          }}
+        >
+          <PopoverCellTrigger>open</PopoverCellTrigger>
+          <PopoverCellContent>
+            <Editor />
+          </PopoverCellContent>
+        </PopoverCell>,
+      );
+    });
+    await flushMicrotasks();
+
+    const input = document.querySelector('[data-testid="editor"]');
+
+    if (!(input instanceof HTMLInputElement)) {
+      throw new Error("Could not find the editor input");
+    }
+
+    act(() => {
+      input.focus();
+    });
+
+    return {
+      input,
+      openChanges,
+      pressKey(key: string) {
+        let defaultPrevented = false;
+
+        act(() => {
+          const event = new KeyboardEvent("keydown", {
+            bubbles: true,
+            cancelable: true,
+            key,
+          });
+
+          input.dispatchEvent(event);
+          defaultPrevented = event.defaultPrevented;
+        });
+
+        return defaultPrevented;
+      },
+      unmount: () => act(() => root.unmount()),
+    };
+  }
+
+  it("keeps the editor open when the save is rejected", async () => {
+    const editor = await renderKeyboardEditor({ onSave: () => "block" });
+
+    expect(editor.pressKey("Enter")).toBe(true);
+
+    expect(editor.openChanges).toEqual([]);
+    expect(document.activeElement).toBe(editor.input);
+    editor.unmount();
+  });
+
+  it("does not navigate with Tab when the save is rejected", async () => {
+    const onNavigate = vi.fn();
+    const editor = await renderKeyboardEditor({
+      onNavigate,
+      onSave: () => "block",
+    });
+
+    expect(editor.pressKey("Tab")).toBe(true);
+
+    expect(onNavigate).not.toHaveBeenCalled();
+    editor.unmount();
+  });
+
+  it("evaluates the save on Tab even without a navigation callback", async () => {
+    const onSave = vi.fn(() => "block" as const);
+    const editor = await renderKeyboardEditor({ onSave });
+
+    expect(editor.pressKey("Tab")).toBe(true);
+
+    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(editor.openChanges).toEqual([]);
+    expect(document.activeElement).toBe(editor.input);
+    editor.unmount();
   });
 });

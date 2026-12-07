@@ -33,7 +33,8 @@ Editable cells MUST use `PopoverCell` composition:
 
 Open behavior rules:
 
-- Primary click/double-click can open editor.
+- Like a spreadsheet, the first primary click on a cell only focuses it (the grid sets focus on mousedown). A primary click on a cell that already had focus when the press started, a double-click, `Enter`, `F2`, or typing a character opens the editor. `WriteableCell` records whether the cell was focused at mousedown, because by `click` time every clicked cell looks focused.
+- Shift, Cmd/Ctrl and Alt clicks MUST NOT open the editor; they belong to selection.
 - Open MUST be suppressed when grid interaction suppression is active.
 - Non-primary pointer buttons MUST NOT open editor.
 
@@ -42,7 +43,8 @@ Close behavior rules:
 - Save action closes popover.
 - Cancel action closes popover.
 - Clicking or focusing outside the editor MUST close the popover and stage the current value when the input has a real change.
-- Escape handling is controlled by `usePopoverActions`.
+- Escape handling is controlled by `usePopoverActions`. Cancelling MUST NOT stage: closing blurs the input, which the popover reads as focus moving outside, so `usePopoverActions` ignores that interact-outside commit once cancel has started.
+- Saving or cancelling from the keyboard MUST leave keyboard focus in the grid. Staging a changed value closes the table view's editor synchronously and focuses the grid scroll container, so `usePopoverActions` only blurs the editor element that had focus before the save, and only if it still has focus. Blurring whatever is active afterwards would drop focus onto `<body>`, where typing-to-edit is ignored and Tab leaves the grid.
 
 Do not bypass these rules by manually toggling arbitrary local booleans.
 
@@ -97,7 +99,8 @@ Required semantics:
 - The inline editor popover MUST keep the cancel action but MUST NOT expose a per-cell save button once table-level staging is enabled.
 - Staging should only submit when value changed according to component rules.
 - Empty value semantics (`NULL`, default, empty string) MUST be explicit and type-aware per input component.
-- `NumericInput` (and numeric value coercion in paste/filter paths) MUST never stage `NaN`: input is only coerced to a number when it parses as one, otherwise the raw text is staged (SQLite NUMERIC-affinity columns store it as TEXT per affinity rules; stricter engines reject it with a clear error). SQLite columns with date-like declared types (`date`, `datetime`, `timestamp`) are introspected with group `string` so they edit as text in the first place.
+- An input can reject a save (e.g. failed validation) by signalling `"block"` from its `onSave`: the editor stays open with focus intact, nothing is staged, and Tab/`Cmd`+arrow navigation does not move off the cell. Outside dismissal still closes the editor without staging.
+- `NumericInput` (and numeric value coercion in paste/filter paths) MUST never stage `NaN`: a changed draft is only staged when it is a finite number, and any other non-empty text (including whitespace-only) MUST be rejected with a short validation message instead of being passed through as text or cleared to an empty value (PRS-1221: staging NaN reached PostgreSQL as NULL; raw text made SQLite affinity rules silently store TEXT). SQLite columns with date-like declared types (`date`, `datetime`, `timestamp`) are introspected with group `string` so they edit as text in the first place.
 
 ## Focused-Cell Contract
 
@@ -109,7 +112,10 @@ Table views MUST keep a shared focused-cell coordinate outside edit mode:
 - Plain arrow keys MUST move the focused cell like a spreadsheet without changing the visible row set.
 - Keyboard focus movement MUST keep the focused cell scrolled into view in the grid container.
 - Arrow-key auto-repeat for focused-cell movement MUST be throttled enough to remain visually trackable (about 50ms minimum between moves).
-- `Enter` MUST reopen the currently focused editable cell.
+- `Enter` and `F2` MUST reopen the currently focused editable cell.
+- Typing a printable character (not Space, which belongs to row selection) on a focused editable cell MUST open its editor with that character as the draft (`initialDraft`, used by text and number inputs), with the caret after it so further typing adds to it. To keep stray keystrokes out of cells, typing only starts an edit when the focused cell is inside the visible grid area and at least `TYPE_TO_EDIT_FOCUS_GRACE_MS` (300ms) after focus arrived in the grid from elsewhere (another control, tab or window).
+- `Backspace` and `Delete` on a focused editable cell MUST open its editor with an empty draft under the same conditions as typing. They MUST NOT stage anything themselves: the cell is only emptied (to `NULL`, an empty string or the type's empty value, as the editor's hint says) once the user saves the edit the usual way (`Enter`, `Tab` or an interaction outside the editor), and `Escape` cancels it. `get-input.tsx` passes the empty draft to text and number inputs and `startEmpty` to the JSON, date and time inputs; pick-list editors (boolean, enum) open as usual.
+- A close request for an editor that is no longer the active one MUST be ignored (`closePersistedEditor`, `closeInsertEditor`). After an editor closes, the grid takes focus back in a layout effect; the closing popover reads that as a dismissal and asks to close again, and running `flushSync` from inside that layout effect makes React log an error.
 - `Shift` + arrow keys MUST start or extend grid cell selection from the focused cell when the target rows are persisted grid rows.
 - Insert-row drafts MUST focus their first content cell when created.
 - When filtering, sorting, or pagination changes the visible rows, focus MUST stay at the same screen coordinate and clamp to the nearest remaining row when needed.

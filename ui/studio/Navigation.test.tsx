@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -554,7 +557,7 @@ describe("Navigation", () => {
     vi.restoreAllMocks();
   });
 
-  it("uses the white Prisma wordmark when Studio is dark", () => {
+  it("keeps the colour mark and turns the Prisma wordmark white when Studio is dark", () => {
     const lightContainer = document.createElement("div");
     document.body.appendChild(lightContainer);
     const lightRoot = createRoot(lightContainer);
@@ -588,11 +591,15 @@ describe("Navigation", () => {
     );
 
     expect(logo).not.toBeNull();
-    // prisma.io/brand: the all-white lockup is the dark-background variant.
     expect(logo?.getAttribute("src")).not.toBe(lightLogo?.getAttribute("src"));
-    expect(decodeURIComponent(logo?.getAttribute("src") ?? "")).not.toMatch(
-      /#04D5E7/i,
+    const darkSvg = readFileSync(
+      join(process.cwd(), logo?.getAttribute("src") ?? ""),
+      "utf8",
     );
+    for (const markColor of ["#04D5E7", "#FE4352", "#FEBE29"]) {
+      expect(darkSvg).toContain(markColor);
+    }
+    expect(darkSvg).not.toContain('fill="black"');
 
     act(() => {
       darkRoot.unmount();
@@ -788,9 +795,9 @@ describe("Navigation", () => {
   });
 
   it("shows Migrations only when the ledger holds applied migrations", () => {
-    // useHasMigrationHistory resolves false for a missing prisma_contract
-    // schema, a missing ledger table, or an empty ledger — all three hide
-    // the item (mock default from beforeEach).
+    // useHasMigrationHistory resolves false when neither prisma nor
+    // prisma_contract holds a ledger table, or the ledger is empty — both
+    // hide the item (mock default from beforeEach).
     const withoutHistoryContainer = document.createElement("div");
     document.body.appendChild(withoutHistoryContainer);
     const withoutHistoryRoot = createRoot(withoutHistoryContainer);
@@ -1711,6 +1718,33 @@ describe("Navigation", () => {
       requestId: 1,
       tableId: "public.team_members",
     });
+
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
+  });
+
+  it("truncates long table names with an ellipsis and keeps the full name on hover", () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    act(() => {
+      root.render(<Navigation />);
+    });
+
+    const link = [...container.querySelectorAll("a")].find(
+      (anchor) => anchor.textContent === "team_members",
+    );
+    // `text-overflow` has no effect on the flex link itself, so the name needs
+    // its own truncating element.
+    const name = link?.querySelector("span");
+
+    expect(name?.className.split(/\s+/)).toEqual(
+      expect.arrayContaining(["min-w-0", "truncate"]),
+    );
+    expect(link?.title).toBe("team_members");
 
     act(() => {
       root.unmount();
