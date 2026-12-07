@@ -2695,6 +2695,24 @@ export function DataGrid(props: DataGridProps) {
       base: coordinate,
       cellSelectionMode: false,
     };
+
+    // Like Excel, a plain click replaces the range with the clicked cell.
+    // Doing it at mousedown keeps the selection honest even when the click
+    // event never fires (e.g. a drag or native DnD swallowing it), which is
+    // what let a paste land in a range the user had already clicked away
+    // from. Clicks inside the current range keep it, so pasting still
+    // targets the whole range.
+    const columnIndex = columnIndexById.get(columnId);
+
+    if (
+      selectionRange != null &&
+      columnIndex != null &&
+      isCellInRange({ columnIndex, range: selectionRange, rowIndex })
+    ) {
+      return;
+    }
+
+    setCellSelection(coordinate, coordinate);
   }
 
   const updateSelectionFromPointer = useCallback(

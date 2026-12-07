@@ -522,6 +522,56 @@ describe("cell ranges", () => {
       block([1, 2, 3, 4]),
     );
   });
+
+  it("a plain click after a drag replaces the range, so a paste lands in the clicked cell", async () => {
+    await newPage();
+    await openTable();
+
+    // Drag-select rows 0-2 of the name column.
+    const startBox = await cell(0, "name").boundingBox();
+    const endBox = await cell(2, "name").boundingBox();
+    await page.mouse.move(
+      startBox!.x + startBox!.width / 2,
+      startBox!.y + startBox!.height / 2,
+    );
+    await page.mouse.down();
+    await page.mouse.move(
+      endBox!.x + endBox!.width / 2,
+      endBox!.y + endBox!.height / 2,
+      { steps: 8 },
+    );
+    await page.mouse.up();
+    await expect(selectedCellCoordinates()).resolves.toEqual([
+      "0:name",
+      "1:name",
+      "2:name",
+    ]);
+
+    // Plain click on a cell in a different row, then paste at human speed —
+    // no settle wait, which is how the bug report arrived. The click
+    // replaces the range, so the paste lands in the clicked cell.
+    await cell(4, "name").click();
+    await page.evaluate(() => navigator.clipboard.writeText("PASTED"));
+    await page.keyboard.press("ControlOrMeta+v");
+    const stagedInClickedCell = await page
+      .locator(
+        'td[data-grid-row-index="4"][data-grid-column-id="name"].ps-staged-cell',
+      )
+      .count();
+    expect(stagedInClickedCell).toBe(1);
+
+    // The paste must never land in the cells the user stopped looking at.
+    const staleStaged = await page
+      .locator(
+        [
+          'td.ps-staged-cell[data-grid-row-index="0"]',
+          'td.ps-staged-cell[data-grid-row-index="1"]',
+          'td.ps-staged-cell[data-grid-row-index="2"]',
+        ].join(", "),
+      )
+      .count();
+    expect(staleStaged).toBe(0);
+  });
 });
 
 describe("row selection", () => {

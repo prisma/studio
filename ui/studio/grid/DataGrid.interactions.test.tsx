@@ -362,7 +362,10 @@ afterEach(() => {
 
 describe("DataGrid interactions", () => {
   it("keeps native text selection when selecting within a single cell", () => {
-    createSelection({ isCollapsed: false, text: "acm" });
+    const { removeAllRanges } = createSelection({
+      isCollapsed: false,
+      text: "acm",
+    });
 
     const { cleanup, getCell, container } = renderGrid();
     const cell = getCell(0, "id");
@@ -370,9 +373,12 @@ describe("DataGrid interactions", () => {
     dispatchMouse(cell, "mousedown", { button: 0 });
     dispatchMouse(window, "mouseup");
 
+    // The plain click selects just the clicked cell, and the grid does not
+    // turn the native text selection into a dragged cell range.
     expect(container.querySelectorAll('td[data-selected="true"]')).toHaveLength(
-      0,
+      1,
     );
+    expect(removeAllRanges).not.toHaveBeenCalled();
 
     cleanup();
   });
@@ -409,8 +415,9 @@ describe("DataGrid interactions", () => {
     dispatchMouse(getCell(0, "id"), "mousedown", { button: 0 });
     dispatchMouse(window, "mouseup");
     expect(getCell(0, "id").dataset.focused).toBe("true");
+    // The plain click selects the clicked cell; Shift+click then extends it.
     expect(container.querySelectorAll('td[data-selected="true"]')).toHaveLength(
-      0,
+      1,
     );
 
     dispatchMouse(getCell(2, "name"), "mousedown", {
@@ -671,13 +678,13 @@ describe("DataGrid interactions", () => {
     expect(selectedCells()).toHaveLength(0);
 
     // Shift-click from a staged focus acts like a plain click, not a range
-    // anchored at a negative row.
+    // anchored at a negative row — and a plain click selects the clicked cell.
     dispatchMouse(getCell(1, "name"), "mousedown", {
       button: 0,
       shiftKey: true,
     });
     dispatchMouse(window, "mouseup");
-    expect(selectedCells()).toHaveLength(0);
+    expect(selectedCells()).toHaveLength(1);
 
     cleanup();
   });
@@ -730,7 +737,7 @@ describe("DataGrid interactions", () => {
     cleanup();
   });
 
-  it("clears selected cells when clicking outside the selected range", async () => {
+  it("replaces the selection with the clicked cell when clicking outside the range", async () => {
     createSelection({ isCollapsed: true });
 
     const { cleanup, getCell, container } = renderGrid();
@@ -752,9 +759,13 @@ describe("DataGrid interactions", () => {
     dispatchMouse(outsideCell, "click", { button: 0 });
     await flushMicrotasks();
 
+    // Clicking outside the range collapses it to just the clicked cell
+    // (PRS-1263: it used to keep the stale range, so pastes landed in cells
+    // the user had clicked away from).
     expect(container.querySelectorAll('td[data-selected="true"]')).toHaveLength(
-      0,
+      1,
     );
+    expect(outsideCell.dataset.selected).toBe("true");
 
     cleanup();
   });
@@ -2579,6 +2590,61 @@ describe("DataGrid cell ranges with a pinned column", () => {
       { columnId: "plan", rowIndex: 0, value: "enterprise" },
       { columnId: "id", rowIndex: 0, value: "org_new" },
     ]);
+
+    cleanup();
+  });
+
+  it("a plain click outside the range replaces it, so a paste lands in the clicked cell", () => {
+    createSelection({ isCollapsed: true });
+    const onPasteSelection = vi.fn();
+    const { cleanup, container, getCell } = renderPinnedGrid({
+      onPasteSelection,
+    });
+
+    dispatchMouse(getCell(0, "plan"), "mousedown", { button: 0 });
+    dispatchMouse(getCell(0, "id"), "mouseover", { button: 0 });
+    dispatchMouse(window, "mouseup");
+    expect(getSelectedCells(container)).toEqual(["0:id", "0:plan"]);
+
+    // clickCell fires mousedown + mouseup but no click event — the same as a
+    // real browser when a drag or native DnD swallows the click. The range
+    // must still collapse to the clicked cell so the paste lands there
+    // instead of in the stale range (PRS-1263).
+    clickCell(getCell(1, "name"));
+
+    expect(getSelectedCells(container)).toEqual(["1:name"]);
+
+    const pasteEvent = new Event("paste", {
+      bubbles: true,
+      cancelable: true,
+    }) as ClipboardEvent;
+    Object.defineProperty(pasteEvent, "clipboardData", {
+      configurable: true,
+      value: { getData: () => "PASTED" },
+    });
+
+    act(() => {
+      window.dispatchEvent(pasteEvent);
+    });
+
+    expect(onPasteSelection).toHaveBeenCalledWith([
+      { columnId: "name", rowIndex: 1, value: "PASTED" },
+    ]);
+
+    cleanup();
+  });
+
+  it("a plain click inside the range keeps the range", () => {
+    createSelection({ isCollapsed: true });
+    const { cleanup, container, getCell } = renderPinnedGrid();
+
+    dispatchMouse(getCell(0, "plan"), "mousedown", { button: 0 });
+    dispatchMouse(getCell(0, "id"), "mouseover", { button: 0 });
+    dispatchMouse(window, "mouseup");
+
+    clickCell(getCell(0, "id"));
+
+    expect(getSelectedCells(container)).toEqual(["0:id", "0:plan"]);
 
     cleanup();
   });
