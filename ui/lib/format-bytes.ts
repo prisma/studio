@@ -62,25 +62,25 @@ export function formatBytesAsHex(
     return null;
   }
 
-  const bytes = toBytes(value);
+  const bytes = toBytesView(value);
 
   if (bytes == null) {
     return null;
   }
 
   const maxBytes = options?.maxBytes;
-  const shown =
-    maxBytes != null && bytes.length > maxBytes
-      ? bytes.subarray(0, maxBytes)
-      : bytes;
+  const shownCount =
+    maxBytes != null ? Math.min(bytes.length, maxBytes) : bytes.length;
 
   let hex = "\\x";
 
-  for (const byte of shown) {
-    hex += byte.toString(16).padStart(2, "0");
+  for (let index = 0; index < shownCount; index++) {
+    hex += bytes.at(index).toString(16).padStart(2, "0");
   }
 
-  return shown === bytes ? hex : `${hex}… (${bytes.length} bytes)`;
+  return maxBytes != null && bytes.length > maxBytes
+    ? `${hex}… (${bytes.length} bytes)`
+    : hex;
 }
 
 /** Column datatypes by column id, for copy paths that only see row values. */
@@ -106,13 +106,24 @@ export function hasColumnDatatype(
   );
 }
 
-function toBytes(value: unknown): Uint8Array | null {
+/**
+ * A validated byte sequence read without materializing it: JSON payloads stay
+ * where they are, so showing a preview of a large value never copies it.
+ */
+interface BytesView {
+  length: number;
+  at(index: number): number;
+}
+
+function toBytesView(value: unknown): BytesView | null {
   if (value instanceof Uint8Array) {
-    return value;
+    return { length: value.length, at: (index) => value[index]! };
   }
 
   if (value instanceof ArrayBuffer) {
-    return new Uint8Array(value);
+    const bytes = new Uint8Array(value);
+
+    return { length: bytes.length, at: (index) => bytes[index]! };
   }
 
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
@@ -126,17 +137,25 @@ function toBytes(value: unknown): Uint8Array | null {
   if (
     keys.length === 2 &&
     record.type === "Buffer" &&
-    Array.isArray(record.data) &&
-    record.data.every(isByte)
+    Array.isArray(record.data)
   ) {
-    return Uint8Array.from(record.data as number[]);
+    const data = record.data as unknown[];
+
+    if (!data.every(isByte)) {
+      return null;
+    }
+
+    return { length: data.length, at: (index) => data[index] as number };
   }
 
   // JSON of a Uint8Array: { "0": n, "1": n, … } with consecutive indexes.
   if (
     keys.every((key, index) => key === String(index) && isByte(record[key]))
   ) {
-    return Uint8Array.from(keys.map((key) => record[key] as number));
+    return {
+      length: keys.length,
+      at: (index) => record[String(index)] as number,
+    };
   }
 
   return null;
