@@ -1151,8 +1151,13 @@ describe("sqlite-core/dml", () => {
 
       const [error, results] = await executor.execute(query);
 
-      // SQLite cannot express per-row defaults for omitted keys (it fills them with null), so the
-      // not-null constraint on "answer" rejects the row instead of silently storing a wrong value
+      // Documented limitation: SQLite cannot express per-row DEFAULT for
+      // omitted keys (unlike Postgres/MySQL, SQLite multi-row inserts fill
+      // missing keys with null), so the not-null constraint rejects the
+      // batch instead of applying defaults per row. That is the honest
+      // outcome: the insert fails loudly rather than silently storing a
+      // made-up value. Single-row inserts (the common insert-row flow) are
+      // unaffected.
       expect(error).not.toBeNull();
       expect(error!.message).toContain(
         "NOT NULL constraint failed: defaults_probe.answer",
