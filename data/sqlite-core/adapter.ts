@@ -364,6 +364,55 @@ function shouldFallbackToExplainLint(error: unknown): boolean {
 
 const WITHOUT_ROWID_REGEX = /WITHOUT\s+ROWID/i;
 
+// SQLite stores `dflt_value` as the verbatim text of the DDL. Forms that
+// resolve as string literals must be re-quoted before the text is inlined
+// into another statement: a double-quoted `DEFAULT "unknown"` or a bare
+// `DEFAULT hello` is treated as a column reference when compiled elsewhere
+// ("no such column: unknown"), while the engine itself applies both as the
+// string "unknown" when an insert omits the column.
+const SQLITE_BARE_IDENTIFIER_REGEX = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const SQLITE_KEYWORD_DEFAULTS = new Set([
+  "current_date",
+  "current_time",
+  "current_timestamp",
+  "false",
+  "true",
+]);
+
+function normalizeDatabaseDefault(dfltValue: string | null): string | null {
+  if (dfltValue == null || dfltValue === "") {
+    return null;
+  }
+
+  if (/^null$/i.test(dfltValue.trim())) {
+    // `PRAGMA table_xinfo` reports `DEFAULT NULL` as the literal string
+    // "null" — no usable default, so normalize it to an actual null.
+    // Quoted string defaults like `'null'` keep their quotes.
+    return null;
+  }
+
+  if (/^".*"$/s.test(dfltValue)) {
+    // Double-quoted string: re-quote as a string literal, preserving the
+    // text (an inner doubled quote un-escapes to one quote, which is then
+    // doubled again for the single-quoted literal).
+    const text = dfltValue.slice(1, -1).replace(/""/g, '"');
+
+    return `'${text.replace(/'/g, "''")}'`;
+  }
+
+  if (
+    SQLITE_BARE_IDENTIFIER_REGEX.test(dfltValue) &&
+    !SQLITE_KEYWORD_DEFAULTS.has(dfltValue.toLowerCase())
+  ) {
+    // A bare identifier can only be a string default: the engine reads it
+    // as the literal text, and as a column reference it would be invalid
+    // in a DEFAULT clause.
+    return `'${dfltValue.replace(/'/g, "''")}'`;
+  }
+
+  return dfltValue;
+}
+
 function createIntrospection(args: {
   tables: QueryResult<typeof getTablesQuery>;
   query: Query;
@@ -389,15 +438,7 @@ function createIntrospection(args: {
               pk,
             } = column;
 
-            // `PRAGMA table_xinfo` reports `DEFAULT NULL` as the literal string
-            // "null" in `dflt_value`. That is no usable default — storing the
-            // string would put the text "null" into the column — so normalize it
-            // to an actual null. Quoted string defaults like `'null'` keep their
-            // quotes and are unaffected.
-            const defaultValue =
-              defaultRawValue != null && /^null$/i.test(defaultRawValue.trim())
-                ? null
-                : defaultRawValue;
+            const defaultValue = normalizeDatabaseDefault(defaultRawValue);
 
             maxPKSeen = Math.max(maxPKSeen, pk);
 

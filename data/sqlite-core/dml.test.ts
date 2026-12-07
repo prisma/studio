@@ -1334,6 +1334,13 @@ describe("insert row defaults", () => {
       create table "null_default" (
         "note" text default null
       );
+
+      create table "string_defaults" (
+        "id" text primary key not null,
+        "bio" text default "unknown",
+        "greet" text default hello,
+        "flag" boolean default true
+      );
     `);
 
     weights = createWeightsTable();
@@ -1581,5 +1588,47 @@ describe("insert row defaults", () => {
     expect(tables.weights!.columns.bio!.defaultValue).toBe("'unknown'");
     expect(tables.weights!.columns.name!.defaultValue).toBeNull();
     expect(tables.weights!.columns.name!.isRequired).toBe(true);
+  });
+
+  it("introspection converts SQLite string-form defaults to string literals", async () => {
+    const adapter = createSQLiteAdapter({ executor });
+    const [error, result] = await adapter.introspect({});
+
+    expect(error).toBeNull();
+
+    const columns = result!.schemas.main!.tables.string_defaults!.columns;
+
+    // `default "unknown"` (double-quoted) and `default hello` (bare
+    // identifier) both resolve as the strings "unknown"/"hello" when the
+    // engine applies them; they must not be inlined as column references.
+    expect(columns.bio!.defaultValue).toBe("'unknown'");
+    expect(columns.greet!.defaultValue).toBe("'hello'");
+    // Keywords keep their verbatim form: they are valid VALUES expressions.
+    expect(columns.flag!.defaultValue).toBe("true");
+  });
+
+  it("inlines string-form defaults so multi-row inserts apply them", async () => {
+    const adapter = createSQLiteAdapter({ executor });
+    const [error, result] = await adapter.introspect({});
+
+    expect(error).toBeNull();
+
+    const stringDefaults = result!.schemas.main!.tables.string_defaults!;
+    const query = getInsertQuery({
+      rows: [{ id: "sd-1" }, { id: "sd-2", bio: "set" }],
+      table: stringDefaults,
+    });
+
+    expect(insertStatement(query)).toBe(
+      'insert into "string_defaults" ("id", "bio") values (?, \'unknown\'), (?, ?)',
+    );
+
+    const [executeError, results] = await executor.execute(query);
+
+    expect(executeError).toBeNull();
+    expect(results![0]!.bio).toBe("unknown");
+    expect(results![0]!.greet).toBe("hello");
+    expect(results![1]!.bio).toBe("set");
+    expect(results![1]!.greet).toBe("hello");
   });
 });
