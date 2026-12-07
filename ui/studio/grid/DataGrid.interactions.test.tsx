@@ -72,6 +72,7 @@ function createEditableColumns(): GridColumnDef[] {
 }
 
 function renderGrid(args?: {
+  canWriteToCell?: (params: { columnId: string; row: GridRow }) => boolean;
   columnDefs?: GridColumnDef[];
   focusRowIndexOffset?: number;
   focusScrollContainerKey?: number;
@@ -131,6 +132,7 @@ function renderGrid(args?: {
               Record<string, unknown>
             >[]
           }
+          canWriteToCell={args?.canWriteToCell}
           focusRowIndexOffset={args?.focusRowIndexOffset}
           focusScrollContainerKey={args?.focusScrollContainerKey}
           focusedCell={manageFocusedCell ? focusedCell : args?.focusedCell}
@@ -2175,6 +2177,52 @@ describe("DataGrid interactions", () => {
     expect(pasteEvent.defaultPrevented).toBe(false);
     expect(onPasteSelection).not.toHaveBeenCalled();
 
+    cleanup();
+  });
+
+  it("does not paste into the focused cell when the target is not writable", () => {
+    createSelection({ isCollapsed: true });
+
+    const onPasteSelection = vi.fn();
+    const { cleanup } = renderGrid({
+      canWriteToCell: (params) => params.columnId !== "id",
+      focusedCell: {
+        columnId: "id",
+        rowIndex: 1,
+      },
+      onPasteSelection,
+    });
+
+    const pasteEvent = dispatchPasteEvent("ignored\tPASTED");
+
+    expect(pasteEvent.defaultPrevented).toBe(false);
+    expect(onPasteSelection).not.toHaveBeenCalled();
+
+    cleanup();
+  });
+
+  it("does not paste while a dialog is open", () => {
+    createSelection({ isCollapsed: true });
+
+    const onPasteSelection = vi.fn();
+    const { cleanup } = renderGrid({
+      focusedCell: {
+        columnId: "name",
+        rowIndex: 1,
+      },
+      onPasteSelection,
+    });
+
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    document.body.appendChild(dialog);
+
+    const pasteEvent = dispatchPasteEvent("PASTED");
+
+    expect(pasteEvent.defaultPrevented).toBe(false);
+    expect(onPasteSelection).not.toHaveBeenCalled();
+
+    dialog.remove();
     cleanup();
   });
 

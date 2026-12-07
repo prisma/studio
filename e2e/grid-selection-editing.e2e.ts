@@ -457,6 +457,25 @@ describe("cell editing", () => {
     expect(await stagedCellCount()).toBe(0);
   });
 
+  it("ignores a paste while the large-paste confirmation is open", async () => {
+    await newPage();
+    await openTable();
+
+    await focusCell(2, "name");
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.evaluate(() => navigator.clipboard.writeText("PASTED"));
+    await page.keyboard.press("ControlOrMeta+v");
+    await page.getByRole("alertdialog").waitFor();
+
+    // A second paste while the dialog is open must not stage edits the
+    // pending confirmation does not cover.
+    await page.evaluate(() => navigator.clipboard.writeText("org_extra"));
+    await page.keyboard.press("ControlOrMeta+v");
+    await page.waitForTimeout(300);
+
+    expect(await stagedCellCount()).toBe(0);
+  });
+
   it("confirming the large-paste dialog with Enter doesn't also open a cell editor", async () => {
     await newPage();
     await openTable();

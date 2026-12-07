@@ -78,6 +78,7 @@ import {
   getRangeCellCount,
   type GridCellCoordinate,
   type GridPasteChange,
+  type GridSelectionRange,
   isCellInRange,
   parseClipboardMatrix,
 } from "./cell-selection";
@@ -1713,28 +1714,43 @@ export function DataGrid(props: DataGridProps) {
 
       // Like Excel and the copy fallback below: with no explicit cell range the
       // focused cell is the paste target, so pasting after a plain click (which
-      // clears the range) does not silently do nothing.
-      const range =
-        selectionRange ??
-        (hasRowSelection
-          ? null
-          : focusedCellCopyTarget
-            ? {
-                columnEnd: focusedCellCopyTarget.columnIndex,
-                columnStart: focusedCellCopyTarget.columnIndex,
-                rowEnd: focusedCellCopyTarget.rowIndex,
-                rowStart: focusedCellCopyTarget.rowIndex,
-              }
-            : null);
+      // clears the range) does not silently do nothing. The fallback requires a
+      // writable focused cell: a multi-cell clipboard expands beyond the 1x1
+      // fallback range, and a non-writable target must stay a no-op instead of
+      // spilling into the next column.
+      let focusedCellRange: GridSelectionRange | null = null;
+
+      if (!hasRowSelection && focusedCellCopyTarget) {
+        const row = rows[focusedCellCopyTarget.rowIndex];
+        const columnId = selectableColumnIds[focusedCellCopyTarget.columnIndex];
+
+        if (
+          row &&
+          columnId &&
+          (!canWriteToCell || canWriteToCell({ columnId, row }))
+        ) {
+          focusedCellRange = {
+            columnEnd: focusedCellCopyTarget.columnIndex,
+            columnStart: focusedCellCopyTarget.columnIndex,
+            rowEnd: focusedCellCopyTarget.rowIndex,
+            rowStart: focusedCellCopyTarget.rowIndex,
+          };
+        }
+      }
+
+      const range = selectionRange ?? focusedCellRange;
 
       if (!range) {
         return;
       }
 
+      // Like the select-all shortcut: a pending large-paste confirmation is a
+      // dialog, and a paste must not stage edits behind the user's back.
       if (
         isEditableElement(document.activeElement) ||
         isEditableElement(event.target) ||
-        hasNativeTextSelection()
+        hasNativeTextSelection() ||
+        document.querySelector('[role="dialog"], [role="alertdialog"]')
       ) {
         return;
       }
