@@ -1754,8 +1754,7 @@ export function DataGrid(props: DataGridProps) {
         return;
       }
 
-      const matrix =
-        plainText === "" ? [[]] : parseClipboardMatrix(plainText);
+      const matrix = plainText === "" ? [[]] : parseClipboardMatrix(plainText);
       const changes = buildPasteChanges({
         canWrite: ({ columnId, rowIndex }) => {
           const row = rows[rowIndex];

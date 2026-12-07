@@ -731,9 +731,7 @@ describe("cell ranges with a pinned column", () => {
 
 describe("copying NULL and empty cells", () => {
   const prefillClipboard = () =>
-    page.evaluate(() =>
-      navigator.clipboard.writeText("9223372036854775807"),
-    );
+    page.evaluate(() => navigator.clipboard.writeText("9223372036854775807"));
   const readClipboard = () =>
     page.evaluate(() => navigator.clipboard.readText());
 
