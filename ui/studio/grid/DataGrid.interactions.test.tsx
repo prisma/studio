@@ -2645,4 +2645,115 @@ describe("DataGrid cell ranges with a pinned column", () => {
 
     cleanup();
   });
+
+  it("pastes a copied empty value as clearing the selection", () => {
+    createSelection({ isCollapsed: true });
+    const onPasteSelection = vi.fn();
+    const { cleanup, getCell } = renderGrid({
+      focusedCell: {
+        columnId: "name",
+        rowIndex: 0,
+      },
+      onPasteSelection,
+      rows: [
+        { __ps_rowid: "row_1", id: "org_acme", name: null },
+        { __ps_rowid: "row_2", id: "org_northwind", name: "Northwind Retail" },
+        { __ps_rowid: "row_3", id: "org_globex", name: "Globex Corp" },
+      ],
+    });
+
+    // Copy the NULL focused cell so the last grid copy is an empty string.
+    dispatchCopyEvent();
+
+    dispatchMouse(getCell(0, "id"), "mousedown", { button: 0 });
+    dispatchMouse(getCell(1, "id"), "mouseover", { button: 0 });
+    dispatchMouse(window, "mouseup");
+
+    // Chromium strips the text/plain type from a paste event carrying an
+    // empty string, so a real empty paste has no types at all.
+    const pasteEvent = new Event("paste", {
+      bubbles: true,
+      cancelable: true,
+    }) as ClipboardEvent;
+    Object.defineProperty(pasteEvent, "clipboardData", {
+      configurable: true,
+      value: { getData: () => "", types: [] },
+    });
+
+    act(() => {
+      window.dispatchEvent(pasteEvent);
+    });
+
+    expect(onPasteSelection).toHaveBeenCalledWith([
+      { columnId: "id", rowIndex: 0, value: "" },
+      { columnId: "id", rowIndex: 1, value: "" },
+    ]);
+
+    cleanup();
+  });
+
+  it("leaves the selection untouched on an empty paste when the last copy was not empty", () => {
+    createSelection({ isCollapsed: true });
+    const onPasteSelection = vi.fn();
+    const { cleanup, getCell } = renderGrid({
+      focusedCell: {
+        columnId: "name",
+        rowIndex: 1,
+      },
+      onPasteSelection,
+    });
+
+    // The last copy is "Northwind Retail", not an empty value.
+    dispatchCopyEvent();
+
+    dispatchMouse(getCell(0, "id"), "mousedown", { button: 0 });
+    dispatchMouse(getCell(1, "id"), "mouseover", { button: 0 });
+    dispatchMouse(window, "mouseup");
+
+    const pasteEvent = new Event("paste", {
+      bubbles: true,
+      cancelable: true,
+    }) as ClipboardEvent;
+    Object.defineProperty(pasteEvent, "clipboardData", {
+      configurable: true,
+      value: { getData: () => "", types: [] },
+    });
+
+    act(() => {
+      window.dispatchEvent(pasteEvent);
+    });
+
+    expect(onPasteSelection).not.toHaveBeenCalled();
+    expect(pasteEvent.defaultPrevented).toBe(false);
+
+    cleanup();
+  });
+
+  it("leaves the selection untouched when an empty paste carries non-text clipboard data", () => {
+    createSelection({ isCollapsed: true });
+    const onPasteSelection = vi.fn();
+    const { cleanup, getCell } = renderGrid({ onPasteSelection });
+
+    dispatchMouse(getCell(0, "id"), "mousedown", { button: 0 });
+    dispatchMouse(getCell(1, "id"), "mouseover", { button: 0 });
+    dispatchMouse(window, "mouseup");
+
+    const pasteEvent = new Event("paste", {
+      bubbles: true,
+      cancelable: true,
+    }) as ClipboardEvent;
+    Object.defineProperty(pasteEvent, "clipboardData", {
+      configurable: true,
+      value: { getData: () => "", types: ["Files"] },
+    });
+
+    act(() => {
+      window.dispatchEvent(pasteEvent);
+    });
+
+    expect(onPasteSelection).not.toHaveBeenCalled();
+    expect(pasteEvent.defaultPrevented).toBe(false);
+
+    cleanup();
+  });
 });
