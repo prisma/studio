@@ -1131,7 +1131,7 @@ describe("sqlite-core/dml", () => {
       expect(results).toMatchObject([{ id: "", answer: 7, greeting: "hello" }]);
     });
 
-    it("should apply defaults per row for multi-row inserts with mixed keys", async () => {
+    it("should reject a multi-row insert that omits a NOT NULL column (documented SQLite limitation)", async () => {
       const query = getInsertQuery({
         table: defaultsProbeTable,
         rows: [{ id: "probe_multi_a" }, { id: "probe_multi_b", answer: 7 }],
