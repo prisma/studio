@@ -168,7 +168,13 @@ export function TemporalExecutionDebugger(
   const { data: capabilities } = useTemporalCapabilities();
   // Every run of this Workflow ID, newest first: the path in the header and
   // the Related tab both show them. A server finds them by ID without a scan.
-  const runsFollowMode = followMode === "paused" ? "paused" : "live";
+  // Stop polling sibling runs once the inspected run has closed.
+  const isOpenRun =
+    !data ||
+    data.execution.status === "Running" ||
+    data.execution.status === "Paused";
+  const runsFollowMode =
+    followMode === "paused" || !isOpenRun ? "paused" : "live";
   const runsFilter = `WorkflowId = ${quoteFilterValue(workflowId)}`;
   const runsQuery = useTemporalWorkflows({
     enabled: !imported,

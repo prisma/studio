@@ -179,12 +179,16 @@ function normalizePendingActivityState(
 function normalizeExecutionInfo(
   namespace: string,
   info:
-    proto.temporal.api.workflow.v1.IWorkflowExecutionInfo | null | undefined,
+    | proto.temporal.api.workflow.v1.IWorkflowExecutionInfo
+    | null
+    | undefined,
   extras?: {
     pendingActivities?:
-      proto.temporal.api.workflow.v1.IPendingActivityInfo[] | null;
+      | proto.temporal.api.workflow.v1.IPendingActivityInfo[]
+      | null;
     pendingChildren?:
-      proto.temporal.api.workflow.v1.IPendingChildExecutionInfo[] | null;
+      | proto.temporal.api.workflow.v1.IPendingChildExecutionInfo[]
+      | null;
   },
 ): TemporalWorkflowExecution {
   const startTime =
@@ -316,7 +320,7 @@ const MAX_LIST_PAGES_PER_REQUEST = 5;
  */
 const MAX_SORTED_RUNS = 10_000;
 const SORTED_RUNS_PAGE_SIZE = 1_000;
-const SORTED_RUNS_MIN_AGE_MS = 4_000;
+const SORTED_RUNS_MIN_AGE_MS = 10_000;
 /**
  * How long the BFF takes it that a filter still matches too many runs to copy.
  * Finding that out again costs a read of `MAX_SORTED_RUNS` runs.
@@ -380,15 +384,20 @@ interface Remembered<T> {
 }
 
 interface RememberedEntry {
+  lastFailedAt?: number;
   latest?: Remembered<unknown>;
   refresh?: Promise<Remembered<unknown>>;
 }
 
-const REMEMBERED_MAX_KEPT = 16;
+const REMEMBERED_MAX_KEPT = 48;
+/** Minimum cooldown before retrying a background refresh that just failed. */
+const REMEMBER_ERROR_BACKOFF_MS = 10_000;
+const COUNTS_MIN_AGE_MS = 10_000;
+const NAMESPACES_MIN_AGE_MS = 30_000;
 
 /** How many running Workflow Executions one attention check describes. */
-const MAX_ATTENTION_RUNS = 1_500;
-const ATTENTION_MIN_AGE_MS = 15_000;
+const MAX_ATTENTION_RUNS = 150;
+const ATTENTION_MIN_AGE_MS = 30_000;
 /** How many runs a Workflow Type's diagram is drawn from, and how much of each the BFF reads. */
 const TYPE_MAP_SAMPLE_RUNS = 40;
 /** The largest sample a redraw may ask for: each run costs one or two history reads. */
@@ -397,13 +406,30 @@ const TYPE_MAP_CANDIDATE_RUNS = 300;
 const TYPE_MAP_HISTORY_PAGES = 2;
 const TYPE_MAP_HISTORY_PAGE_SIZE = 500;
 const TYPE_MAP_MIN_AGE_MS = 60_000;
+/** Minimum cooldown even when a caller asks for `?fresh=1`, preventing redraw storms. */
+const TYPE_MAP_FRESH_MIN_AGE_MS = 10_000;
+const TYPE_MAP_CONCURRENCY = 4;
 /** How many recent runs of a type the start form reads the input of. */
 const TYPE_INPUT_RUNS = 10;
 const TYPE_INPUTS_MIN_AGE_MS = 30_000;
 const FACETS_SAMPLE_MIN_AGE_MS = 30_000;
-/** The Task Queues screen counts schedules per queue; it need not list them on every poll. */
+/** Schedule lists fan out DescribeSchedule; coalesce polls across tabs and views. */
 const SCHEDULES_MIN_AGE_MS = 10_000;
-const DESCRIBE_CONCURRENCY = 12;
+const SCHEDULES_CONCURRENCY = 4;
+const TASK_QUEUES_MIN_AGE_MS = 10_000;
+const MAX_DESCRIBE_TASK_QUEUES = 25;
+const DESCRIBE_TASK_QUEUE_CONCURRENCY = 4;
+const WORKERS_MIN_AGE_MS = 15_000;
+const CLUSTER_OVERVIEW_MIN_AGE_MS = 3_000;
+const ADMIN_INFO_MIN_AGE_MS = 60_000;
+const ADMIN_STATIC_MIN_AGE_MS = 10_000;
+const ADMIN_LOAD_MIN_AGE_MS = 3_000;
+const DESCRIBE_CONCURRENCY = 6;
+export const MAX_BULK_ITEMS = 200;
+export const MAX_WORKFLOW_PAGE_SIZE = 250;
+const MAX_ACTIVITY_ROUTING_TYPES = 50;
+const ADMIN_TRACES_MIN_AGE_MS = 5_000;
+const ADMIN_FETCH_TIMEOUT_MS = 5_000;
 /** A task nobody picked up for this long has no Worker polling its queue. */
 const NO_WORKER_AFTER_MS = 30_000;
 /** A run is slow when it runs this many times longer than 95% of closed runs of its type. */
@@ -494,6 +520,9 @@ export class TemporalGrpcBffClient {
   #client: grpc.Client;
   #config: TemporalBffConfig;
   #capabilitiesCache: TemporalCapabilities | null = null;
+  #capabilitiesInFlight: Promise<TemporalCapabilities> | null = null;
+  #describeTaskQueueSupported: boolean | null = null;
+  #describeTaskQueueUseReportStats = false;
   #visibilityLanes: Record<"count" | "list", VisibilityLane> = {
     count: { inFlight: 0, waiters: [] },
     list: { inFlight: 0, waiters: [] },
@@ -648,6 +677,18 @@ export class TemporalGrpcBffClient {
       return this.#capabilitiesCache;
     }
 
+    if (this.#capabilitiesInFlight) {
+      return await this.#capabilitiesInFlight;
+    }
+
+    const probe = this.#probeCapabilities().finally(() => {
+      this.#capabilitiesInFlight = null;
+    });
+    this.#capabilitiesInFlight = probe;
+    return await probe;
+  }
+
+  async #probeCapabilities(): Promise<TemporalCapabilities> {
     const [sysInfo, clusterInfo] = await Promise.all([
       this.unary(
         "GetSystemInfo",
@@ -667,7 +708,11 @@ export class TemporalGrpcBffClient {
     const isStn = persistenceStore.toLowerCase().includes("slatedb");
 
     let supportsAdminApi = false;
-    let stnHasVisibilityRecords = false;
+    // Live slate-temporal-next servers require schema >= 7 (with visibility
+    // records and DescribeTaskQueue); when no operator adminUrl is configured
+    // (remote/hosted tenants with gRPC + apiKey only), default to true so we do
+    // not fall back to 10k-run client-side scans or hide Workers.
+    let stnHasVisibilityRecords = isStn && !this.#config.adminUrl;
     if (this.#config.adminUrl) {
       const base = this.#config.adminUrl.replace(/\/+$/, "");
       const headers: Record<string, string> = this.#config.adminToken
@@ -683,19 +728,46 @@ export class TemporalGrpcBffClient {
       }
 
       if (isStn && supportsAdminApi) {
+        // Prefer the small JSON `/v1/info` endpoint over scraping the full
+        // Prometheus `/metrics` dump; fall back to `/metrics` for older builds.
+        let checkedViaInfo = false;
         try {
-          const metricsRes = await fetch(`${base}/metrics`, {
+          const infoRes = await fetch(`${base}/v1/info`, {
             headers,
             signal: AbortSignal.timeout(1500),
           });
-          if (metricsRes.ok) {
-            const metricsText = await metricsRes.text();
-            stnHasVisibilityRecords = metricsText.includes(
-              "stn_visibility_feed_",
-            );
+          if (infoRes.ok) {
+            const infoJson = (await infoRes.json()) as {
+              retention?: { visibility_window_seconds?: unknown };
+              schema_version?: unknown;
+            };
+            if (typeof infoJson.schema_version === "number") {
+              checkedViaInfo = true;
+              stnHasVisibilityRecords =
+                infoJson.schema_version >= 7 ||
+                typeof infoJson.retention?.visibility_window_seconds ===
+                  "number";
+            }
           }
         } catch {
-          stnHasVisibilityRecords = false;
+          checkedViaInfo = false;
+        }
+
+        if (!checkedViaInfo) {
+          try {
+            const metricsRes = await fetch(`${base}/metrics`, {
+              headers,
+              signal: AbortSignal.timeout(1500),
+            });
+            if (metricsRes.ok) {
+              const metricsText = await metricsRes.text();
+              stnHasVisibilityRecords = metricsText.includes(
+                "stn_visibility_feed_",
+              );
+            }
+          } catch {
+            stnHasVisibilityRecords = false;
+          }
         }
       }
     }
@@ -721,7 +793,7 @@ export class TemporalGrpcBffClient {
       supportsCountGroupByStatus: Boolean(
         sysInfo?.capabilities?.countGroupByExecutionStatus ?? true,
       ),
-      supportsDescribeTaskQueue: !isStn,
+      supportsDescribeTaskQueue: !isStn || stnHasVisibilityRecords,
       supportsNativeBatch: !isStn,
       supportsReset: !isStn,
       supportsSchedules: true,
@@ -734,52 +806,92 @@ export class TemporalGrpcBffClient {
   }
 
   async listNamespaces(): Promise<TemporalNamespace[]> {
-    try {
-      const res = await this.unary(
-        "ListNamespaces",
-        ws.ListNamespacesRequest,
-        ws.ListNamespacesResponse,
-        { pageSize: 100 },
-      );
-      const list = (res.namespaces ?? [])
-        .map((entry): TemporalNamespace | null => {
-          const name = entry.namespaceInfo?.name;
-          if (!name) return null;
-          const retentionSec = toNumber(
-            entry.config?.workflowExecutionRetentionTtl?.seconds,
+    const remembered = await this.#remember(
+      "namespaces",
+      NAMESPACES_MIN_AGE_MS,
+      async () => {
+        try {
+          const res = await this.unary(
+            "ListNamespaces",
+            ws.ListNamespacesRequest,
+            ws.ListNamespacesResponse,
+            { pageSize: 100 },
           );
-          return {
-            ...(entry.namespaceInfo?.description
-              ? { description: entry.namespaceInfo.description }
-              : {}),
-            id: entry.namespaceInfo?.id ?? name,
-            name,
-            ...(retentionSec > 0
-              ? { retentionDays: Math.round(retentionSec / 86_400) }
-              : {}),
-            state: String(entry.namespaceInfo?.state ?? "Registered"),
-          };
-        })
-        .filter((x): x is TemporalNamespace => x !== null);
+          const list = (res.namespaces ?? [])
+            .map((entry): TemporalNamespace | null => {
+              const name = entry.namespaceInfo?.name;
+              if (!name) return null;
+              const retentionSec = toNumber(
+                entry.config?.workflowExecutionRetentionTtl?.seconds,
+              );
+              return {
+                ...(entry.namespaceInfo?.description
+                  ? { description: entry.namespaceInfo.description }
+                  : {}),
+                id: entry.namespaceInfo?.id ?? name,
+                name,
+                ...(retentionSec > 0
+                  ? { retentionDays: Math.round(retentionSec / 86_400) }
+                  : {}),
+                state: String(entry.namespaceInfo?.state ?? "Registered"),
+              };
+            })
+            .filter((x): x is TemporalNamespace => x !== null);
 
-      return list.length > 0
-        ? list
-        : [{ id: "default", name: "default", state: "Registered" }];
-    } catch {
-      return [{ id: "default", name: "default", state: "Registered" }];
+          return list.length > 0
+            ? list
+            : [{ id: "default", name: "default", state: "Registered" }];
+        } catch {
+          return [{ id: "default", name: "default", state: "Registered" }];
+        }
+      },
+      { backgroundRefresh: false },
+    );
+
+    return remembered.value;
+  }
+
+  #invalidateRemembered(...prefixes: string[]): void {
+    for (const key of this.#remembered.keys()) {
+      if (prefixes.some((prefix) => key.startsWith(prefix))) {
+        this.#remembered.delete(key);
+      }
     }
   }
 
+  #invalidateNamespaceWorkflows(namespace: string): void {
+    this.#invalidateRemembered(
+      `runs\n${namespace}\n`,
+      `counts\n${namespace}\n`,
+      `attention\n${namespace}`,
+      `task-queues\n${namespace}`,
+      `workers\n${namespace}`,
+      `facets\n${namespace}`,
+    );
+  }
+
+  #invalidateNamespaceSchedules(namespace: string): void {
+    this.#invalidateRemembered(
+      `schedules\n${namespace}`,
+      `task-queues\n${namespace}`,
+      `workers\n${namespace}`,
+    );
+  }
+
   /**
-   * Reads a value at most once per `minAgeMs`. A caller gets the copy the BFF
-   * holds at once, and a copy that is too old is read again in the background,
-   * so only the first caller waits for the server.
+   * Reads a value at most once per `minAgeMs`. By default (`backgroundRefresh: true`),
+   * a caller gets the copy the BFF holds at once and a copy that is too old is
+   * read again in the background, so only the first caller waits for the server.
+   * Failed refreshes back off for at least `REMEMBER_ERROR_BACKOFF_MS` so a
+   * degraded server is never stormed on every poll.
    */
   async #remember<T>(
     key: string,
     minAgeMs: number,
     read: () => Promise<T>,
+    options: { backgroundRefresh?: boolean } = {},
   ): Promise<Remembered<T>> {
+    const backgroundRefresh = options.backgroundRefresh ?? true;
     let entry = this.#remembered.get(key);
 
     // Re-insert, so the map keeps the keys used most recently.
@@ -795,15 +907,25 @@ export class TemporalGrpcBffClient {
       this.#remembered.delete(oldKey);
     }
 
+    const now = Date.now();
     const latest = entry.latest as Remembered<T> | undefined;
     const maxAgeMs = Math.max(minAgeMs, (latest?.fetchMs ?? 0) * 3);
 
-    if (latest && Date.now() - latest.takenAt < maxAgeMs) {
+    if (latest && now - latest.takenAt < maxAgeMs) {
+      return latest;
+    }
+
+    if (
+      latest &&
+      backgroundRefresh &&
+      entry.lastFailedAt !== undefined &&
+      now - entry.lastFailedAt < Math.max(minAgeMs, REMEMBER_ERROR_BACKOFF_MS)
+    ) {
       return latest;
     }
 
     const target = entry;
-    const startedAt = Date.now();
+    const startedAt = now;
     const refresh =
       (target.refresh as Promise<Remembered<T>> | undefined) ??
       read()
@@ -814,18 +936,26 @@ export class TemporalGrpcBffClient {
             value,
           };
 
+          target.lastFailedAt = undefined;
           target.latest = result;
           return result;
+        })
+        .catch((err) => {
+          target.lastFailedAt = Date.now();
+          throw err;
         })
         .finally(() => {
           target.refresh = undefined;
         });
 
     target.refresh = refresh;
-    // A background refresh that fails keeps the copy the BFF holds.
-    refresh.catch(() => undefined);
+    if (backgroundRefresh && latest) {
+      // A background refresh that fails keeps the copy the BFF holds.
+      refresh.catch(() => undefined);
+      return latest;
+    }
 
-    return await (latest ?? refresh);
+    return await refresh;
   }
 
   /** Every run that matches a filter, or null when more match than the BFF reads. */
@@ -996,12 +1126,17 @@ export class TemporalGrpcBffClient {
           string,
           {
             completed?: TemporalWorkflowExecution;
+            count: number;
             longest: TemporalWorkflowExecution;
           }
         >();
 
         for (const run of all) {
-          const sample = samples.get(run.workflowType) ?? { longest: run };
+          const sample = samples.get(run.workflowType) ?? {
+            count: 0,
+            longest: run,
+          };
+          sample.count += 1;
 
           if (run.historyLength > sample.longest.historyLength) {
             sample.longest = run;
@@ -1017,11 +1152,14 @@ export class TemporalGrpcBffClient {
           samples.set(run.workflowType, sample);
         }
 
-        const sampleRuns = [...samples.values()].flatMap((sample) =>
-          sample.completed && sample.completed !== sample.longest
-            ? [sample.longest, sample.completed]
-            : [sample.longest],
-        );
+        const sampleRuns = [...samples.values()]
+          .sort((a, b) => b.count - a.count)
+          .slice(0, MAX_ACTIVITY_ROUTING_TYPES)
+          .flatMap((sample) =>
+            sample.completed && sample.completed !== sample.longest
+              ? [sample.longest, sample.completed]
+              : [sample.longest],
+          );
         const routing = new Map<string, Map<string, string>>();
 
         await forEachConcurrently(sampleRuns, 4, async (run) => {
@@ -1236,7 +1374,7 @@ export class TemporalGrpcBffClient {
     );
     const remembered = await this.#remember(
       `type-map\n${namespace}\n${workflowType}\n${sampleSize}`,
-      options.fresh ? 0 : TYPE_MAP_MIN_AGE_MS,
+      options.fresh ? TYPE_MAP_FRESH_MIN_AGE_MS : TYPE_MAP_MIN_AGE_MS,
       async () => {
         const { complete, runs: candidates } = await this.#runsOfType(
           namespace,
@@ -1250,7 +1388,7 @@ export class TemporalGrpcBffClient {
 
         await forEachConcurrently(
           sample.map((run, index) => ({ index, run })),
-          6,
+          TYPE_MAP_CONCURRENCY,
           async ({ index, run }) => {
             const rawEvents: Record<string, unknown>[] = [];
             let nextPageToken: Uint8Array | undefined;
@@ -1350,6 +1488,7 @@ export class TemporalGrpcBffClient {
           workflowType,
         };
       },
+      { backgroundRefresh: !options.fresh },
     );
 
     return { ...remembered.value, ageMs: Date.now() - remembered.takenAt };
@@ -1581,7 +1720,11 @@ export class TemporalGrpcBffClient {
       ? `${query.trim()} GROUP BY ExecutionStatus`
       : "GROUP BY ExecutionStatus";
     const sortedOffset = args.nextPageToken?.match(SORTED_OFFSET_TOKEN);
-    const caps = this.#capabilitiesCache;
+    const caps =
+      this.#capabilitiesCache ??
+      (this.#capabilitiesInFlight
+        ? await this.#capabilitiesInFlight.catch(() => null)
+        : null);
     // Servers with newest-first native visibility already answer StartTime desc without copying.
     const effectiveSort =
       caps?.nativeListOrder === "newest-first" &&
@@ -1663,21 +1806,30 @@ export class TemporalGrpcBffClient {
       return { executions, pageToken };
     };
 
+    const countPromise = includeCounts
+      ? this.#remember(
+          `counts\n${namespace}\n${countQuery}`,
+          COUNTS_MIN_AGE_MS,
+          () =>
+            this.#withVisibilitySlot("count", () =>
+              this.unary(
+                "CountWorkflowExecutions",
+                ws.CountWorkflowExecutionsRequest,
+                ws.CountWorkflowExecutionsResponse,
+                {
+                  namespace,
+                  query: countQuery,
+                },
+              ),
+            ),
+        ).then((remembered) => remembered.value)
+      : Promise.resolve(null);
+
     const [{ executions, pageToken }, countRes] = await Promise.all([
       listPages(),
-      includeCounts
-        ? this.#withVisibilitySlot("count", () =>
-            this.unary(
-              "CountWorkflowExecutions",
-              ws.CountWorkflowExecutionsRequest,
-              ws.CountWorkflowExecutionsResponse,
-              {
-                namespace,
-                query: countQuery,
-              },
-            ),
-          ).catch(() => null)
-        : null,
+      // Only swallow count errors when rows are also requested; counts-only
+      // requests (?list=0) must propagate errors instead of returning 0.
+      includeList ? countPromise.catch(() => null) : countPromise,
     ]);
 
     const countsByStatus: Partial<Record<TemporalWorkflowStatus, number>> = {};
@@ -1992,6 +2144,7 @@ export class TemporalGrpcBffClient {
           signalName: input.signalName.trim(),
         },
       );
+      this.#invalidateNamespaceWorkflows(namespace);
       return { runId: res.runId, workflowId: input.workflowId };
     }
 
@@ -2001,6 +2154,7 @@ export class TemporalGrpcBffClient {
       ws.StartWorkflowExecutionResponse,
       baseReq,
     );
+    this.#invalidateNamespaceWorkflows(namespace);
     return { runId: res.runId, workflowId: input.workflowId };
   }
 
@@ -2070,6 +2224,7 @@ export class TemporalGrpcBffClient {
         },
       },
     );
+    this.#invalidateNamespaceWorkflows(args.namespace);
     return { ok: true };
   }
 
@@ -2113,6 +2268,7 @@ export class TemporalGrpcBffClient {
 
     const durationMs = Math.round(performance.now() - t0);
     await decodePayloadsInPlace(this.#config.codec, args.namespace, res);
+    this.#invalidateNamespaceWorkflows(args.namespace);
     if (res.outcome?.failure) {
       return {
         durationMs,
@@ -2159,6 +2315,7 @@ export class TemporalGrpcBffClient {
         },
       },
     );
+    this.#invalidateNamespaceWorkflows(args.namespace);
     return { ok: true };
   }
 
@@ -2182,12 +2339,14 @@ export class TemporalGrpcBffClient {
         },
       },
     );
+    this.#invalidateNamespaceWorkflows(args.namespace);
     return { ok: true };
   }
 
   async bulkAction(
     namespace: string,
     req: TemporalBulkActionRequest,
+    options: { skipInvalidate?: boolean } = {},
   ): Promise<TemporalBulkActionResponse> {
     const results: TemporalBulkActionResponse["results"] = [];
     const concurrency = 6;
@@ -2198,30 +2357,56 @@ export class TemporalGrpcBffClient {
         const item = req.items[index++]!;
         try {
           if (req.action === "cancel") {
-            await this.cancelWorkflow({
-              namespace,
-              reason: req.reason,
-              runId: item.runId,
-              workflowId: item.workflowId,
-            });
+            await this.unary(
+              "RequestCancelWorkflowExecution",
+              ws.RequestCancelWorkflowExecutionRequest,
+              ws.RequestCancelWorkflowExecutionResponse,
+              {
+                identity: "prisma-studio",
+                namespace,
+                reason: req.reason || "Canceled via Prisma Studio",
+                requestId: crypto.randomUUID(),
+                workflowExecution: {
+                  ...(item.runId ? { runId: item.runId } : {}),
+                  workflowId: item.workflowId,
+                },
+              },
+            );
           } else if (req.action === "terminate") {
-            await this.terminateWorkflow({
-              namespace,
-              reason: req.reason,
-              runId: item.runId,
-              workflowId: item.workflowId,
-            });
+            await this.unary(
+              "TerminateWorkflowExecution",
+              ws.TerminateWorkflowExecutionRequest,
+              ws.TerminateWorkflowExecutionResponse,
+              {
+                identity: "prisma-studio",
+                namespace,
+                reason: req.reason || "Terminated via Prisma Studio",
+                workflowExecution: {
+                  ...(item.runId ? { runId: item.runId } : {}),
+                  workflowId: item.workflowId,
+                },
+              },
+            );
           } else if (req.action === "signal") {
             if (!req.signalName) {
               throw new Error("signalName is required for bulk signal");
             }
-            await this.signalWorkflow({
-              args: req.signalArgs,
-              namespace,
-              runId: item.runId,
-              signalName: req.signalName,
-              workflowId: item.workflowId,
-            });
+            await this.unary(
+              "SignalWorkflowExecution",
+              ws.SignalWorkflowExecutionRequest,
+              ws.SignalWorkflowExecutionResponse,
+              {
+                identity: "prisma-studio",
+                input: await this.#encodeArgs(namespace, req.signalArgs),
+                namespace,
+                requestId: crypto.randomUUID(),
+                signalName: req.signalName,
+                workflowExecution: {
+                  ...(item.runId ? { runId: item.runId } : {}),
+                  workflowId: item.workflowId,
+                },
+              },
+            );
           }
           results.push({
             ok: true,
@@ -2244,6 +2429,10 @@ export class TemporalGrpcBffClient {
         runWorker(),
       ),
     );
+
+    if (!options.skipInvalidate) {
+      this.#invalidateNamespaceWorkflows(namespace);
+    }
 
     const succeeded = results.filter((r) => r.ok).length;
     return {
@@ -2281,7 +2470,7 @@ export class TemporalGrpcBffClient {
       }),
     );
 
-    this.#remembered.clear();
+    this.#invalidateNamespaceWorkflows(args.namespace);
 
     return { runId: res.runId ?? "" };
   }
@@ -2329,6 +2518,7 @@ export class TemporalGrpcBffClient {
       );
     }
 
+    this.#invalidateNamespaceWorkflows(args.namespace);
     return { ok: true };
   }
 
@@ -2366,6 +2556,7 @@ export class TemporalGrpcBffClient {
       );
     }
 
+    this.#invalidateNamespaceWorkflows(args.namespace);
     return { ok: true };
   }
 
@@ -2379,6 +2570,15 @@ export class TemporalGrpcBffClient {
     req: TemporalBulkJobRequest,
   ): Promise<TemporalBulkJob> {
     let items = req.items;
+
+    if (items && items.length > MAX_SORTED_RUNS) {
+      throw Object.assign(
+        new Error(
+          `Bulk job accepts at most ${MAX_SORTED_RUNS.toLocaleString("en-US")} executions per request.`,
+        ),
+        { httpStatus: 400 },
+      );
+    }
 
     if (!items) {
       const matching = await this.matchingRuns(namespace, req.query ?? "");
@@ -2431,13 +2631,17 @@ export class TemporalGrpcBffClient {
       async () => {
         while (index < targets.length && !job.abort) {
           const item = targets[index++]!;
-          const result = await this.bulkAction(namespace, {
-            action: req.action,
-            items: [item],
-            reason: req.reason,
-            signalArgs: req.signalArgs,
-            signalName: req.signalName,
-          });
+          const result = await this.bulkAction(
+            namespace,
+            {
+              action: req.action,
+              items: [item],
+              reason: req.reason,
+              signalArgs: req.signalArgs,
+              signalName: req.signalName,
+            },
+            { skipInvalidate: true },
+          );
 
           job.done++;
 
@@ -2456,8 +2660,8 @@ export class TemporalGrpcBffClient {
     ).finally(() => {
       job.state = job.abort && job.done < job.total ? "aborted" : "completed";
       job.finishedAt = new Date().toISOString();
-      // The lists the BFF holds are stale now.
-      this.#remembered.clear();
+      // The lists the BFF holds for this namespace are stale now.
+      this.#invalidateNamespaceWorkflows(namespace);
     });
 
     return this.getBulkJob(job.id);
@@ -2511,72 +2715,95 @@ export class TemporalGrpcBffClient {
     namespace: string,
     options: { nextPageToken?: string; pageSize?: number } = {},
   ): Promise<TemporalListSchedulesResponse> {
-    const res = await this.unary(
-      "ListSchedules",
-      ws.ListSchedulesRequest,
-      ws.ListSchedulesResponse,
-      {
-        maximumPageSize: options.pageSize ?? 100,
-        namespace,
-        ...(options.nextPageToken
-          ? { nextPageToken: Buffer.from(options.nextPageToken, "base64") }
-          : {}),
-      },
-    );
+    const pageSize = Math.min(200, Math.max(1, options.pageSize ?? 100));
+    const readPage = async (): Promise<TemporalListSchedulesResponse> => {
+      const res = await this.unary(
+        "ListSchedules",
+        ws.ListSchedulesRequest,
+        ws.ListSchedulesResponse,
+        {
+          maximumPageSize: pageSize,
+          namespace,
+          ...(options.nextPageToken
+            ? { nextPageToken: Buffer.from(options.nextPageToken, "base64") }
+            : {}),
+        },
+      );
 
-    const entries = (res.schedules ?? []).filter((entry) =>
-      Boolean(entry.scheduleId),
-    );
-    const summaries: TemporalScheduleSummary[] = [];
+      const entries = (res.schedules ?? []).filter((entry) =>
+        Boolean(entry.scheduleId),
+      );
+      const summaries: TemporalScheduleSummary[] = [];
 
-    await forEachConcurrently(entries, 8, async (entry) => {
-      const scheduleId = entry.scheduleId!;
+      await forEachConcurrently(
+        entries,
+        SCHEDULES_CONCURRENCY,
+        async (entry) => {
+          const scheduleId = entry.scheduleId!;
 
-      try {
-        const desc = await this.unary(
-          "DescribeSchedule",
-          ws.DescribeScheduleRequest,
-          ws.DescribeScheduleResponse,
-          { namespace, scheduleId },
-        );
-        summaries.push(mapScheduleSummary(scheduleId, desc));
-      } catch {
-        const info = entry.info;
-        summaries.push({
-          actionCount: 0,
-          cadenceSummary: formatScheduleSpecSummary(info?.spec),
-          missedCatchupWindow: 0,
-          nextActionTimes: (info?.futureActionTimes ?? [])
-            .map((t) => decodeTimestampIso(t as never))
-            .filter((s): s is string => typeof s === "string" && s.length > 0),
-          notes: info?.notes || undefined,
-          overlapPolicy: "SKIP",
-          overlapSkipped: 0,
-          paused: Boolean(info?.paused),
-          recentActions: (info?.recentActions ?? []).map((a) => ({
-            actualTime: decodeTimestampIso(a.actualTime as never) || undefined,
-            runId: a.startWorkflowResult?.runId || undefined,
-            scheduleTime:
-              decodeTimestampIso(a.scheduleTime as never) || undefined,
-            workflowId: a.startWorkflowResult?.workflowId || undefined,
-          })),
-          runningWorkflows: [],
-          scheduleId,
-          taskQueue: "default",
-          workflowType: info?.workflowType?.name || "Unknown",
-        });
-      }
-    });
+          try {
+            const desc = await this.unary(
+              "DescribeSchedule",
+              ws.DescribeScheduleRequest,
+              ws.DescribeScheduleResponse,
+              { namespace, scheduleId },
+            );
+            summaries.push(mapScheduleSummary(scheduleId, desc));
+          } catch {
+            const info = entry.info;
+            summaries.push({
+              actionCount: 0,
+              cadenceSummary: formatScheduleSpecSummary(info?.spec),
+              missedCatchupWindow: 0,
+              nextActionTimes: (info?.futureActionTimes ?? [])
+                .map((t) => decodeTimestampIso(t as never))
+                .filter(
+                  (s): s is string => typeof s === "string" && s.length > 0,
+                ),
+              notes: info?.notes || undefined,
+              overlapPolicy: "SKIP",
+              overlapSkipped: 0,
+              paused: Boolean(info?.paused),
+              recentActions: (info?.recentActions ?? []).map((a) => ({
+                actualTime:
+                  decodeTimestampIso(a.actualTime as never) || undefined,
+                runId: a.startWorkflowResult?.runId || undefined,
+                scheduleTime:
+                  decodeTimestampIso(a.scheduleTime as never) || undefined,
+                workflowId: a.startWorkflowResult?.workflowId || undefined,
+              })),
+              runningWorkflows: [],
+              scheduleId,
+              taskQueue: "default",
+              workflowType: info?.workflowType?.name || "Unknown",
+            });
+          }
+        },
+      );
 
-    return {
-      nextPageToken:
-        res.nextPageToken && res.nextPageToken.length > 0
-          ? Buffer.from(res.nextPageToken).toString("base64")
-          : undefined,
-      schedules: summaries.sort((a, b) =>
-        a.scheduleId.localeCompare(b.scheduleId),
-      ),
+      return {
+        nextPageToken:
+          res.nextPageToken && res.nextPageToken.length > 0
+            ? Buffer.from(res.nextPageToken).toString("base64")
+            : undefined,
+        schedules: summaries.sort((a, b) =>
+          a.scheduleId.localeCompare(b.scheduleId),
+        ),
+      };
     };
+
+    if (!options.nextPageToken && pageSize === 100) {
+      return (
+        await this.#remember(
+          `schedules\n${namespace}`,
+          SCHEDULES_MIN_AGE_MS,
+          readPage,
+          { backgroundRefresh: false },
+        )
+      ).value;
+    }
+
+    return await readPage();
   }
 
   async getScheduleDetail(
@@ -2732,6 +2959,7 @@ export class TemporalGrpcBffClient {
       },
     );
 
+    this.#invalidateNamespaceSchedules(namespace);
     return { ok: true, scheduleId: input.scheduleId };
   }
 
@@ -2776,6 +3004,7 @@ export class TemporalGrpcBffClient {
       },
     );
 
+    this.#invalidateNamespaceSchedules(namespace);
     return { ok: true, scheduleId };
   }
 
@@ -2833,6 +3062,7 @@ export class TemporalGrpcBffClient {
       },
     );
 
+    this.#invalidateNamespaceSchedules(namespace);
     return { ok: true };
   }
 
@@ -2850,6 +3080,7 @@ export class TemporalGrpcBffClient {
         scheduleId,
       },
     );
+    this.#invalidateNamespaceSchedules(namespace);
     return { ok: true };
   }
 
@@ -2858,25 +3089,29 @@ export class TemporalGrpcBffClient {
     req: TemporalBulkScheduleRequest,
   ): Promise<TemporalBulkScheduleResponse> {
     const results: TemporalBulkScheduleResponse["results"] = [];
-    for (const scheduleId of req.scheduleIds) {
-      try {
-        if (req.action === "delete") {
-          await this.deleteSchedule(namespace, scheduleId);
-        } else {
-          await this.patchSchedule(namespace, scheduleId, {
-            action: req.action,
-            note: req.note,
+    await forEachConcurrently(
+      req.scheduleIds,
+      SCHEDULES_CONCURRENCY,
+      async (scheduleId) => {
+        try {
+          if (req.action === "delete") {
+            await this.deleteSchedule(namespace, scheduleId);
+          } else {
+            await this.patchSchedule(namespace, scheduleId, {
+              action: req.action,
+              note: req.note,
+            });
+          }
+          results.push({ ok: true, scheduleId });
+        } catch (err) {
+          results.push({
+            error: formatGrpcError(err),
+            ok: false,
+            scheduleId,
           });
         }
-        results.push({ ok: true, scheduleId });
-      } catch (err) {
-        results.push({
-          error: formatGrpcError(err),
-          ok: false,
-          scheduleId,
-        });
-      }
-    }
+      },
+    );
 
     const succeeded = results.filter((r) => r.ok).length;
     return {
@@ -2899,13 +3134,23 @@ export class TemporalGrpcBffClient {
    * lists first. The failed and total counts are then not known.
    */
   async listTaskQueues(namespace: string): Promise<TemporalTaskQueuesResponse> {
+    const remembered = await this.#remember(
+      `task-queues\n${namespace}`,
+      TASK_QUEUES_MIN_AGE_MS,
+      async () => await this.#computeTaskQueues(namespace),
+    );
+    return {
+      ...remembered.value,
+      ageMs: Math.max(remembered.value.ageMs, Date.now() - remembered.takenAt),
+    };
+  }
+
+  async #computeTaskQueues(
+    namespace: string,
+  ): Promise<TemporalTaskQueuesResponse> {
     const [all, scheduleList, attention, routing] = await Promise.all([
       this.matchingRuns(namespace, ""),
-      this.#remember(`schedules\n${namespace}`, SCHEDULES_MIN_AGE_MS, () =>
-        this.listSchedules(namespace),
-      )
-        .then((remembered) => remembered.value)
-        .catch(() => ({ schedules: [] })),
+      this.listSchedules(namespace).catch(() => ({ schedules: [] })),
       this.getAttention(namespace).catch(() => null),
       this.#activityRouting(namespace).catch(
         () => new Map<string, Map<string, string>>(),
@@ -3041,19 +3286,32 @@ export class TemporalGrpcBffClient {
       ensureQueue("default");
     }
 
-    let source: TemporalTaskQueuesResponse["source"] = "synthesized";
-    describeQueues: for (const q of queueMap.values()) {
+    let describedAnyQueue = false;
+    const caps =
+      this.#capabilitiesCache ??
+      (this.#capabilitiesInFlight
+        ? await this.#capabilitiesInFlight.catch(() => null)
+        : null);
+    let useReportStats =
+      this.#describeTaskQueueUseReportStats ||
+      caps?.serverKind === "slate-temporal-next";
+    const describeOneQueue = async (
+      q: TemporalTaskQueueSummary,
+      allowReportStatsFallback: boolean,
+    ): Promise<boolean> => {
       for (const [taskQueueType, kind] of [
         [enums.TaskQueueType.TASK_QUEUE_TYPE_WORKFLOW, "workflow"],
         [enums.TaskQueueType.TASK_QUEUE_TYPE_ACTIVITY, "activity"],
       ] as const) {
-        try {
-          const desc = await this.unary(
+        const callDescribe = (reportStats: boolean) =>
+          this.unary(
             "DescribeTaskQueue",
             ws.DescribeTaskQueueRequest,
             ws.DescribeTaskQueueResponse,
             {
-              includeTaskQueueStatus: true,
+              ...(reportStats
+                ? { reportStats: true }
+                : { includeTaskQueueStatus: true }),
               namespace,
               taskQueue: {
                 kind: enums.TaskQueueKind.TASK_QUEUE_KIND_NORMAL,
@@ -3062,7 +3320,29 @@ export class TemporalGrpcBffClient {
               taskQueueType,
             },
           );
-          source = "describe-task-queue";
+        try {
+          let desc;
+          try {
+            desc = await callDescribe(useReportStats);
+          } catch (err) {
+            const code = (err as { code?: number } | null)?.code;
+            // slate-temporal-next refuses deprecated `includeTaskQueueStatus`
+            // with UNIMPLEMENTED but accepts `reportStats: true`. If
+            // capabilities were not cached yet, retry once with `reportStats`.
+            if (
+              allowReportStatsFallback &&
+              !useReportStats &&
+              code === grpc.status.UNIMPLEMENTED
+            ) {
+              desc = await callDescribe(true);
+              useReportStats = true;
+              this.#describeTaskQueueUseReportStats = true;
+            } else {
+              throw err;
+            }
+          }
+          describedAnyQueue = true;
+          this.#describeTaskQueueSupported = true;
           q.pollers.push(
             ...(desc.pollers ?? []).map<TemporalTaskQueuePoller>((p) => ({
               identity: p.identity || "worker",
@@ -3072,22 +3352,71 @@ export class TemporalGrpcBffClient {
               taskQueueType: kind,
             })),
           );
-          q.pendingBacklogCount += Number(
-            desc.taskQueueStatus?.backlogCountHint ?? 0,
+          const backlog = Number(
+            desc.stats?.approximateBacklogCount ??
+              desc.taskQueueStatus?.backlogCountHint ??
+              0,
           );
-        } catch {
-          // UNIMPLEMENTED on slate-temporal-next: it does not report pollers.
-          break describeQueues;
+          q.pendingBacklogCount += Number.isFinite(backlog) ? backlog : 0;
+        } catch (err) {
+          const code = (err as { code?: number } | null)?.code;
+          if (code === grpc.status.UNIMPLEMENTED) {
+            this.#describeTaskQueueSupported = false;
+          }
+          return false;
+        }
+      }
+      return true;
+    };
+
+    if (this.#describeTaskQueueSupported !== false) {
+      // Prioritize queues with live work or schedules and cap total DescribeTaskQueue fan-out.
+      const queuesToDescribe = Array.from(queueMap.values())
+        .sort(
+          (a, b) =>
+            b.activeWorkflowCount +
+              b.pendingActivityCount +
+              b.scheduleCount -
+              (a.activeWorkflowCount +
+                a.pendingActivityCount +
+                a.scheduleCount) || a.name.localeCompare(b.name),
+        )
+        .slice(0, MAX_DESCRIBE_TASK_QUEUES);
+
+      // Probe the first queue before fanning out so UNIMPLEMENTED stops in 1 RPC.
+      if (queuesToDescribe.length > 0) {
+        const firstOk = await describeOneQueue(queuesToDescribe[0]!, true);
+        if (firstOk && queuesToDescribe.length > 1) {
+          await forEachConcurrently(
+            queuesToDescribe.slice(1),
+            DESCRIBE_TASK_QUEUE_CONCURRENCY,
+            async (q) => {
+              await describeOneQueue(q, false);
+            },
+          );
         }
       }
     }
 
+    const source: TemporalTaskQueuesResponse["source"] = describedAnyQueue
+      ? "describe-task-queue"
+      : "synthesized";
+
     let matcherOldestReadyMs: number | undefined;
     if (this.#config.adminUrl) {
       try {
-        const load = await this.adminFetch<Record<string, unknown>>("/v1/load");
+        const load = (
+          await this.#remember(
+            "admin:/v1/load?windows=10s",
+            ADMIN_LOAD_MIN_AGE_MS,
+            () =>
+              this.adminFetch<Record<string, unknown>>("/v1/load?windows=10s"),
+            { backgroundRefresh: false },
+          )
+        ).value;
         const hint = load.worker_hint as
-          { matcher_oldest_ready_ms?: number } | undefined;
+          | { matcher_oldest_ready_ms?: number }
+          | undefined;
         if (typeof hint?.matcher_oldest_ready_ms === "number") {
           matcherOldestReadyMs = hint.matcher_oldest_ready_ms;
         }
@@ -3178,90 +3507,99 @@ export class TemporalGrpcBffClient {
    * every server that reports pollers and needs no Worker heartbeats.
    */
   async getWorkers(namespace: string): Promise<TemporalWorkersResponse> {
-    const [queues, deployments, endpoints] = await Promise.all([
-      this.listTaskQueues(namespace),
-      this.unary(
-        "ListWorkerDeployments",
-        ws.ListWorkerDeploymentsRequest,
-        ws.ListWorkerDeploymentsResponse,
-        { namespace, pageSize: 100 },
-      ).catch(() => null),
-      this.operatorUnary(
-        "ListNexusEndpoints",
-        operator.ListNexusEndpointsRequest,
-        operator.ListNexusEndpointsResponse,
-        { pageSize: 100 },
-      ).catch(() => null),
-    ]);
-    const workers = new Map<string, TemporalWorker>();
+    const remembered = await this.#remember(
+      `workers\n${namespace}`,
+      WORKERS_MIN_AGE_MS,
+      async () => {
+        const [queues, deployments, endpoints] = await Promise.all([
+          this.listTaskQueues(namespace),
+          this.unary(
+            "ListWorkerDeployments",
+            ws.ListWorkerDeploymentsRequest,
+            ws.ListWorkerDeploymentsResponse,
+            { namespace, pageSize: 100 },
+          ).catch(() => null),
+          this.operatorUnary(
+            "ListNexusEndpoints",
+            operator.ListNexusEndpointsRequest,
+            operator.ListNexusEndpointsResponse,
+            { pageSize: 100 },
+          ).catch(() => null),
+        ]);
+        const workers = new Map<string, TemporalWorker>();
 
-    for (const queue of queues.queues) {
-      for (const poller of queue.pollers) {
-        const worker = workers.get(poller.identity) ?? {
-          identity: poller.identity,
-          taskQueues: [],
-        };
+        for (const queue of queues.queues) {
+          for (const poller of queue.pollers) {
+            const worker = workers.get(poller.identity) ?? {
+              identity: poller.identity,
+              taskQueues: [],
+            };
 
-        worker.taskQueues.push({
-          name: queue.name,
-          type: poller.taskQueueType,
-        });
+            worker.taskQueues.push({
+              name: queue.name,
+              type: poller.taskQueueType,
+            });
 
-        if (
-          poller.lastAccessTime &&
-          (!worker.lastAccessTime ||
-            poller.lastAccessTime > worker.lastAccessTime)
-        ) {
-          worker.lastAccessTime = poller.lastAccessTime;
+            if (
+              poller.lastAccessTime &&
+              (!worker.lastAccessTime ||
+                poller.lastAccessTime > worker.lastAccessTime)
+            ) {
+              worker.lastAccessTime = poller.lastAccessTime;
+            }
+
+            workers.set(poller.identity, worker);
+          }
         }
 
-        workers.set(poller.identity, worker);
-      }
-    }
+        return {
+          deployments: deployments
+            ? (deployments.workerDeployments ?? []).map((deployment) => ({
+                createTime: decodeTimestampIso(deployment.createTime),
+                currentVersion:
+                  deployment.routingConfig?.currentDeploymentVersion?.buildId ||
+                  deployment.routingConfig?.currentVersion ||
+                  undefined,
+                name: deployment.name ?? "",
+                rampingPercentage:
+                  deployment.routingConfig?.rampingVersionPercentage ||
+                  undefined,
+                rampingVersion:
+                  deployment.routingConfig?.rampingDeploymentVersion?.buildId ||
+                  deployment.routingConfig?.rampingVersion ||
+                  undefined,
+              }))
+            : null,
+          nexusEndpoints: endpoints
+            ? (endpoints.endpoints ?? []).map((endpoint) => {
+                const target = endpoint.spec?.target;
+                const description = decodeSinglePayload(
+                  endpoint.spec?.description as never,
+                );
 
-    return {
-      deployments: deployments
-        ? (deployments.workerDeployments ?? []).map((deployment) => ({
-            createTime: decodeTimestampIso(deployment.createTime),
-            currentVersion:
-              deployment.routingConfig?.currentDeploymentVersion?.buildId ||
-              deployment.routingConfig?.currentVersion ||
-              undefined,
-            name: deployment.name ?? "",
-            rampingPercentage:
-              deployment.routingConfig?.rampingVersionPercentage || undefined,
-            rampingVersion:
-              deployment.routingConfig?.rampingDeploymentVersion?.buildId ||
-              deployment.routingConfig?.rampingVersion ||
-              undefined,
-          }))
-        : null,
-      nexusEndpoints: endpoints
-        ? (endpoints.endpoints ?? []).map((endpoint) => {
-            const target = endpoint.spec?.target;
-            const description = decodeSinglePayload(
-              endpoint.spec?.description as never,
-            );
+                return {
+                  createdTime: decodeTimestampIso(endpoint.createdTime),
+                  ...(typeof description === "string" && description
+                    ? { description }
+                    : {}),
+                  id: endpoint.id ?? "",
+                  name: endpoint.spec?.name ?? "",
+                  target: target?.worker
+                    ? `${target.worker.namespace}/${target.worker.taskQueue}`
+                    : (target?.external?.url ?? ""),
+                };
+              })
+            : null,
+          workers: queues.pollersSupported
+            ? [...workers.values()].sort((a, b) =>
+                a.identity.localeCompare(b.identity),
+              )
+            : null,
+        };
+      },
+    );
 
-            return {
-              createdTime: decodeTimestampIso(endpoint.createdTime),
-              ...(typeof description === "string" && description
-                ? { description }
-                : {}),
-              id: endpoint.id ?? "",
-              name: endpoint.spec?.name ?? "",
-              target: target?.worker
-                ? `${target.worker.namespace}/${target.worker.taskQueue}`
-                : (target?.external?.url ?? ""),
-            };
-          })
-        : null,
-      workers: queues.pollersSupported
-        ? [...workers.values()].sort((a, b) =>
-            a.identity.localeCompare(b.identity),
-          )
-        : null,
-    };
+    return remembered.value;
   }
 
   // ---------- Phase 3: slate-temporal-next Admin HTTP Proxy ----------
@@ -3290,6 +3628,7 @@ export class TemporalGrpcBffClient {
       body: init?.body !== undefined ? JSON.stringify(init.body) : undefined,
       headers,
       method: init?.method ?? "GET",
+      signal: AbortSignal.timeout(ADMIN_FETCH_TIMEOUT_MS),
     });
 
     const text = await res.text();
@@ -3318,6 +3657,20 @@ export class TemporalGrpcBffClient {
       ? window
       : "10s";
 
+    return (
+      await this.#remember(
+        `cluster-overview\n${safeWindow}`,
+        CLUSTER_OVERVIEW_MIN_AGE_MS,
+        () => this.#fetchClusterOverview(safeWindow),
+        { backgroundRefresh: false },
+      )
+    ).value;
+  }
+
+  async #fetchClusterOverview(
+    safeWindow: string,
+  ): Promise<TemporalClusterOverview> {
+    const loadPath = `/v1/load?windows=${encodeURIComponent(safeWindow)}`;
     const [readyz, infoRaw, storageRaw, loadRaw, cellRaw, placementRaw] =
       await Promise.all([
         this.adminFetch<{
@@ -3325,15 +3678,42 @@ export class TemporalGrpcBffClient {
           ready?: boolean;
           subsystems?: Record<string, string>;
         }>("/readyz"),
-        this.adminFetch<Record<string, unknown>>("/v1/info"),
-        this.adminFetch<Record<string, unknown>>("/v1/storage"),
-        this.adminFetch<Record<string, unknown>>(
-          `/v1/load?windows=${encodeURIComponent(safeWindow)}`,
-        ),
-        this.adminFetch<Record<string, unknown>>("/v1/cell").catch(() => null),
-        this.adminFetch<Record<string, unknown>>("/v1/placement").catch(
-          () => null,
-        ),
+        this.#remember(
+          "admin:/v1/info",
+          ADMIN_INFO_MIN_AGE_MS,
+          () => this.adminFetch<Record<string, unknown>>("/v1/info"),
+          { backgroundRefresh: false },
+        ).then((r) => r.value),
+        this.#remember(
+          "admin:/v1/storage",
+          ADMIN_STATIC_MIN_AGE_MS,
+          () => this.adminFetch<Record<string, unknown>>("/v1/storage"),
+          { backgroundRefresh: false },
+        ).then((r) => r.value),
+        this.#remember(
+          `admin:${loadPath}`,
+          ADMIN_LOAD_MIN_AGE_MS,
+          () => this.adminFetch<Record<string, unknown>>(loadPath),
+          { backgroundRefresh: false },
+        ).then((r) => r.value),
+        this.#remember(
+          "admin:/v1/cell",
+          ADMIN_STATIC_MIN_AGE_MS,
+          () =>
+            this.adminFetch<Record<string, unknown>>("/v1/cell").catch(
+              () => null,
+            ),
+          { backgroundRefresh: false },
+        ).then((r) => r.value),
+        this.#remember(
+          "admin:/v1/placement",
+          ADMIN_STATIC_MIN_AGE_MS,
+          () =>
+            this.adminFetch<Record<string, unknown>>("/v1/placement").catch(
+              () => null,
+            ),
+          { backgroundRefresh: false },
+        ).then((r) => r.value),
       ]);
 
     const auth = (infoRaw.auth ?? {}) as Record<string, unknown>;
@@ -3582,35 +3962,54 @@ export class TemporalGrpcBffClient {
   async getClusterTraces(
     drain = false,
   ): Promise<TemporalClusterTracesResponse> {
-    const raw = await this.adminFetch<Record<string, unknown>>(
-      `/v1/traces?drain=${drain ? "true" : "false"}`,
-    );
-    return {
-      capacity: Number(raw.capacity ?? 4096),
-      dropped: Number(raw.dropped ?? 0),
-      droppedEvents: Number(raw.dropped_events ?? 0),
-      sample: raw.sample ?? null,
-      traces: Array.isArray(raw.traces)
-        ? (raw.traces as Array<Record<string, unknown>>)
-        : [],
+    const read = async (): Promise<TemporalClusterTracesResponse> => {
+      const raw = await this.adminFetch<Record<string, unknown>>(
+        `/v1/traces?drain=${drain ? "true" : "false"}`,
+      );
+      return {
+        capacity: Number(raw.capacity ?? 4096),
+        dropped: Number(raw.dropped ?? 0),
+        droppedEvents: Number(raw.dropped_events ?? 0),
+        sample: raw.sample ?? null,
+        traces: Array.isArray(raw.traces)
+          ? (raw.traces as Array<Record<string, unknown>>)
+          : [],
+      };
     };
+
+    if (drain) {
+      const result = await read();
+      this.#invalidateRemembered("admin:/v1/traces");
+      return result;
+    }
+
+    return (
+      await this.#remember("admin:/v1/traces", ADMIN_TRACES_MIN_AGE_MS, read, {
+        backgroundRefresh: false,
+      })
+    ).value;
   }
 
   async setAdmission(
     input: TemporalAdmissionUpdateInput,
   ): Promise<Record<string, unknown>> {
-    return await this.adminFetch<Record<string, unknown>>("/v1/admission", {
-      body: {
-        class: input.class,
-        mode: input.mode,
-        ...(input.mode === "limit" && input.ratePerS !== undefined
-          ? { rate_per_s: input.ratePerS }
-          : {}),
-        scope: input.scope || "server",
-        ttl_s: Math.min(3600, Math.max(5, Math.round(input.ttlS))),
+    const res = await this.adminFetch<Record<string, unknown>>(
+      "/v1/admission",
+      {
+        body: {
+          class: input.class,
+          mode: input.mode,
+          ...(input.mode === "limit" && input.ratePerS !== undefined
+            ? { rate_per_s: input.ratePerS }
+            : {}),
+          scope: input.scope || "server",
+          ttl_s: Math.min(3600, Math.max(5, Math.round(input.ttlS))),
+        },
+        method: "PUT",
       },
-      method: "PUT",
-    });
+    );
+    this.#invalidateRemembered("cluster-overview\n", "admin:/v1/load");
+    return res;
   }
 
   async liftAdmission(input: {
@@ -3622,30 +4021,44 @@ export class TemporalGrpcBffClient {
       class: input.class,
       scope,
     }).toString();
-    return await this.adminFetch<Record<string, unknown>>(
+    const res = await this.adminFetch<Record<string, unknown>>(
       `/v1/admission?${qs}`,
       {
         method: "DELETE",
       },
     );
+    this.#invalidateRemembered("cluster-overview\n", "admin:/v1/load");
+    return res;
   }
 
   async handoffShard(
     shardId: number,
     targetServerId: string,
   ): Promise<Record<string, unknown>> {
-    return await this.adminFetch<Record<string, unknown>>(
+    const res = await this.adminFetch<Record<string, unknown>>(
       `/v1/shards/${shardId}/handoff`,
       {
         body: { to: targetServerId },
         method: "POST",
       },
     );
+    this.#invalidateRemembered(
+      "cluster-overview\n",
+      "admin:/v1/load",
+      "admin:/v1/cell",
+      "admin:/v1/placement",
+    );
+    return res;
   }
 
   async reloadTls(): Promise<Record<string, unknown>> {
-    return await this.adminFetch<Record<string, unknown>>("/v1/tls/reload", {
-      method: "POST",
-    });
+    const res = await this.adminFetch<Record<string, unknown>>(
+      "/v1/tls/reload",
+      {
+        method: "POST",
+      },
+    );
+    this.#invalidateRemembered("cluster-overview\n", "admin:/v1/info");
+    return res;
   }
 }

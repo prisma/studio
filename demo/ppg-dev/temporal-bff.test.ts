@@ -1385,3 +1385,259 @@ describe("TemporalGrpcBffClient.getCapabilities", () => {
     }
   });
 });
+
+describe("TemporalGrpcBffClient anti-storming and caching", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("coalesces concurrent getCapabilities calls and prefers /v1/info over /metrics", async () => {
+    const requestedUrls: string[] = [];
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation((input) => {
+        const url = String(input);
+        requestedUrls.push(url);
+        if (url.endsWith("/readyz")) {
+          return Promise.resolve(new Response("ok", { status: 200 }));
+        }
+        if (url.endsWith("/v1/info")) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                retention: { visibility_window_seconds: 180 },
+                schema_version: 8,
+              }),
+              { status: 200 },
+            ),
+          );
+        }
+        return Promise.resolve(new Response("not found", { status: 404 }));
+      });
+
+    const client = new TemporalGrpcBffClient({
+      address: "127.0.0.1:1",
+      adminUrl: "http://127.0.0.1:27243",
+    });
+    const unary = vi.spyOn(client, "unary").mockImplementation(((
+      method: string,
+    ) => {
+      if (method === "GetClusterInfo") {
+        return Promise.resolve({
+          clusterName: "active",
+          historyShardCount: 2,
+          persistenceStore: "slatedb",
+          serverVersion: "0.1.0",
+        });
+      }
+      return Promise.resolve({
+        capabilities: { countGroupByExecutionStatus: true },
+        serverVersion: "0.1.0",
+      });
+    }) as never);
+
+    const [a, b, c] = await Promise.all([
+      client.getCapabilities(),
+      client.getCapabilities(),
+      client.getCapabilities(),
+    ]);
+
+    expect(a).toEqual(b);
+    expect(b).toEqual(c);
+    expect(a.nativeListOrder).toBe("newest-first");
+    expect(a.supportsDescribeTaskQueue).toBe(true);
+    expect(unary).toHaveBeenCalledTimes(2);
+    expect(requestedUrls.some((u) => u.endsWith("/metrics"))).toBe(false);
+    expect(requestedUrls.filter((u) => u.endsWith("/v1/info"))).toHaveLength(1);
+    client.close();
+    fetchSpy.mockRestore();
+  });
+
+  it("backs off failed background refreshes instead of storming the server on every poll", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-01T00:00:00.000Z"));
+
+    const client = new TemporalGrpcBffClient({ address: "127.0.0.1:1" });
+    let listCalls = 0;
+    let shouldFail = false;
+
+    vi.spyOn(client, "unary").mockImplementation(((method: string) => {
+      if (method === "ListWorkflowExecutions") {
+        listCalls++;
+        if (shouldFail) {
+          return Promise.reject(new Error("server overloaded"));
+        }
+        return Promise.resolve({ executions: [execution("wf-1")] });
+      }
+      return Promise.resolve({});
+    }) as never);
+
+    const first = await client.matchingRuns("default", "");
+    expect(first.value).toHaveLength(1);
+    expect(listCalls).toBe(1);
+
+    // Advance past SORTED_RUNS_MIN_AGE_MS (10s) and fail the background refresh.
+    vi.advanceTimersByTime(11_000);
+    shouldFail = true;
+    const stale = await client.matchingRuns("default", "");
+    expect(stale.value).toHaveLength(1);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(listCalls).toBe(2);
+
+    // Subsequent polls within the error backoff window must not trigger new RPCs.
+    vi.advanceTimersByTime(2_000);
+    await client.matchingRuns("default", "");
+    vi.advanceTimersByTime(2_000);
+    await client.matchingRuns("default", "");
+    expect(listCalls).toBe(2);
+
+    // After the backoff window expires, a refresh is allowed again.
+    vi.advanceTimersByTime(10_000);
+    shouldFail = false;
+    await client.matchingRuns("default", "");
+    await Promise.resolve();
+    expect(listCalls).toBe(3);
+
+    client.close();
+  });
+
+  it("caches slow admin endpoints in getClusterOverview across 3s polls", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-01T00:00:00.000Z"));
+
+    const client = new TemporalGrpcBffClient({
+      address: "127.0.0.1:1",
+      adminUrl: "http://127.0.0.1:19999",
+    });
+    const counts = new Map<string, number>();
+
+    vi.spyOn(client, "adminFetch").mockImplementation(((path: string) => {
+      counts.set(path, (counts.get(path) ?? 0) + 1);
+      if (path === "/readyz") {
+        return Promise.resolve({
+          phase: "serving",
+          ready: true,
+          subsystems: {},
+        });
+      }
+      if (path === "/v1/info") {
+        return Promise.resolve({ shard_count: 1, version: "0.1.0" });
+      }
+      if (path === "/v1/storage") {
+        return Promise.resolve({ active_bytes: 1024, shards: [] });
+      }
+      if (path.startsWith("/v1/load")) {
+        return Promise.resolve({
+          health: { reasons: [], state: "ok", tags: [] },
+          shards: [],
+        });
+      }
+      return Promise.resolve(null);
+    }) as never);
+
+    await client.getClusterOverview("10s");
+    vi.advanceTimersByTime(3_000);
+    await client.getClusterOverview("10s");
+    vi.advanceTimersByTime(3_000);
+    await client.getClusterOverview("10s");
+
+    // Fast endpoints refresh every 3s; slow endpoints stay cached across all 3 polls.
+    expect(counts.get("/readyz")).toBe(3);
+    expect(counts.get("/v1/load?windows=10s")).toBe(3);
+    expect(counts.get("/v1/info")).toBe(1);
+    expect(counts.get("/v1/storage")).toBe(1);
+    expect(counts.get("/v1/cell")).toBe(1);
+    expect(counts.get("/v1/placement")).toBe(1);
+
+    client.close();
+  });
+
+  it("defaults hosted slate-temporal-next without adminUrl to newest-first and DescribeTaskQueue support", async () => {
+    const client = new TemporalGrpcBffClient({ address: "127.0.0.1:1" });
+    vi.spyOn(client, "unary").mockImplementation(((method: string) => {
+      if (method === "GetClusterInfo") {
+        return Promise.resolve({
+          clusterName: "hosted",
+          historyShardCount: 4,
+          persistenceStore: "slatedb",
+          serverVersion: "0.1.0",
+        });
+      }
+      return Promise.resolve({
+        capabilities: { countGroupByExecutionStatus: true },
+        serverVersion: "0.1.0",
+      });
+    }) as never);
+
+    const caps = await client.getCapabilities();
+    expect(caps.nativeListOrder).toBe("newest-first");
+    expect(caps.supportsDescribeTaskQueue).toBe(true);
+    expect(caps.supportsAdminApi).toBe(false);
+    client.close();
+  });
+
+  it("retries DescribeTaskQueue with reportStats when includeTaskQueueStatus is UNIMPLEMENTED", async () => {
+    const client = new TemporalGrpcBffClient({ address: "127.0.0.1:1" });
+    const seenRequests: Array<{
+      includeTaskQueueStatus?: boolean;
+      reportStats?: boolean;
+    }> = [];
+
+    vi.spyOn(client, "unary").mockImplementation(((
+      method: string,
+      _req: unknown,
+      _res: unknown,
+      request: { includeTaskQueueStatus?: boolean; reportStats?: boolean },
+    ) => {
+      if (method === "ListWorkflowExecutions") {
+        return Promise.resolve({ executions: [execution("wf-1")] });
+      }
+      if (method === "DescribeWorkflowExecution") {
+        return Promise.resolve({});
+      }
+      if (method === "GetWorkflowExecutionHistory") {
+        return Promise.resolve({ history: { events: [] } });
+      }
+      if (method === "ListSchedules") {
+        return Promise.resolve({ schedules: [] });
+      }
+      if (method === "DescribeTaskQueue") {
+        seenRequests.push(request);
+        if (request.includeTaskQueueStatus) {
+          return Promise.reject(
+            Object.assign(new Error("unimplemented"), { code: 12 }),
+          );
+        }
+        return Promise.resolve({
+          pollers: [{ identity: "worker-1" }],
+          stats: { approximateBacklogCount: 3 },
+        });
+      }
+      return Promise.resolve({});
+    }) as never);
+
+    const res = await client.listTaskQueues("default");
+    expect(res.pollersSupported).toBe(true);
+    expect(res.source).toBe("describe-task-queue");
+    expect(res.queues[0]?.pollers.length).toBeGreaterThan(0);
+    expect(res.queues[0]?.pendingBacklogCount).toBe(6);
+    expect(seenRequests[0]?.includeTaskQueueStatus).toBe(true);
+    expect(seenRequests[1]?.reportStats).toBe(true);
+    client.close();
+  });
+
+  it("propagates CountWorkflowExecutions failures on counts-only (?list=0) requests", async () => {
+    const client = new TemporalGrpcBffClient({ address: "127.0.0.1:1" });
+    vi.spyOn(client, "unary").mockRejectedValue(
+      Object.assign(new Error("resource exhausted"), { code: 8 }),
+    );
+
+    await expect(
+      client.listWorkflows({ includeList: false, namespace: "default" }),
+    ).rejects.toThrow("resource exhausted");
+
+    client.close();
+  });
+});

@@ -27,14 +27,17 @@ const LIBRARY_MARKS = [
   "java.",
   "jdk.",
   "<anonymous>",
-  "native",
 ];
+
+const NATIVE_FILES = new Set(["native", "[native code]"]);
 
 function isLibraryFrame(file: string | undefined, functionName?: string) {
   const text = `${file ?? ""} ${functionName ?? ""}`;
 
   return (
-    file === undefined || LIBRARY_MARKS.some((mark) => text.includes(mark))
+    file === undefined ||
+    NATIVE_FILES.has(file.trim()) ||
+    LIBRARY_MARKS.some((mark) => text.includes(mark))
   );
 }
 
@@ -70,20 +73,32 @@ export function parseStackTrace(stackTrace: string | undefined): StackFrame[] {
 
   lines.forEach((line, index) => {
     const raw = line.trim();
-    const javaScript =
-      /^at (?:(.+?) \()?((?:file:\/\/)?[^()\s]+?):(\d+):(\d+)\)?$/.exec(raw);
+    const javaScriptNamed = /^at (.+?) \((.+):(\d+):(\d+)\)$/.exec(raw);
+    const javaScriptBare = !javaScriptNamed
+      ? /^at (.+):(\d+):(\d+)$/.exec(raw)
+      : null;
     const java = /^at ([\w.$<>]+)\(([^:()]+):(\d+)\)$/.exec(raw);
     const python = /^File "([^"]+)", line (\d+), in (.+)$/.exec(raw);
     const go = /^(\/?[^\s:]+\.go):(\d+)(?: \+0x[0-9a-f]+)?$/.exec(raw);
 
-    if (javaScript) {
+    if (javaScriptNamed) {
       frames.push(
         frameOf(
           raw,
-          javaScript[1],
-          javaScript[2],
-          javaScript[3],
-          javaScript[4],
+          javaScriptNamed[1],
+          javaScriptNamed[2],
+          javaScriptNamed[3],
+          javaScriptNamed[4],
+        ),
+      );
+    } else if (javaScriptBare) {
+      frames.push(
+        frameOf(
+          raw,
+          undefined,
+          javaScriptBare[1],
+          javaScriptBare[2],
+          javaScriptBare[3],
         ),
       );
     } else if (java) {
@@ -170,7 +185,8 @@ const RETRY_STATES: Record<string, string> = {
     "Not retried: it reached the maximum number of attempts.",
   NON_RETRYABLE_FAILURE: "Not retried: the failure is marked non-retryable.",
   RETRY_POLICY_NOT_SET: "Not retried: it has no Retry Policy.",
-  TIMEOUT: "Not retried: its Schedule-To-Close timeout passed.",
+  TIMEOUT:
+    "Not retried: its timeout expired, or the next retry would exceed it.",
 };
 
 /** Why the server did or did not retry, from the `retryState` of a failure. */

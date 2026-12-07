@@ -518,4 +518,114 @@ describe("Temporal history grouping & payload decoding", () => {
       buildExecutionDetailFromHistory({ history: {}, workflowId: "x" }),
     ).toThrow("The file holds no history events.");
   });
+
+  it("handles numeric eventType fallback, event-level retryState, child start failure, __proto__ keys, and exact large durations", () => {
+    const protoPayload = JSON.parse('{"__proto__":{"data":"e30="}}') as Record<
+      string,
+      unknown
+    >;
+    const detail = buildExecutionDetailFromHistory({
+      history: {
+        events: [
+          {
+            eventId: "1",
+            eventTime: "2026-11-22T10:00:00Z",
+            eventType: 1,
+            workflowExecutionStartedEventAttributes: {
+              memo: { fields: protoPayload },
+              originalExecutionRunId: "run-numeric",
+              taskQueue: { name: "orders" },
+              workflowType: { name: "orderFulfillment" },
+            },
+          },
+          {
+            activityTaskScheduledEventAttributes: {
+              activityId: "act-1",
+              activityType: { name: "charge" },
+            },
+            eventId: "2",
+            eventTime: "2026-11-22T10:00:01Z",
+            eventType: 10,
+          },
+          {
+            activityTaskTimedOutEventAttributes: {
+              retryState: "RETRY_STATE_TIMEOUT",
+              scheduledEventId: "2",
+            },
+            eventId: "3",
+            eventTime: "2026-11-22T10:00:02Z",
+            eventType: 14,
+          },
+          {
+            eventId: "4",
+            eventTime: "2026-11-22T10:00:02Z",
+            eventType: 29,
+            startChildWorkflowExecutionInitiatedEventAttributes: {
+              workflowId: "child-dup",
+              workflowType: { name: "reserve" },
+            },
+          },
+          {
+            eventId: "5",
+            eventTime: "2026-11-22T10:00:03Z",
+            eventType: 30,
+            startChildWorkflowExecutionFailedEventAttributes: {
+              cause:
+                "START_CHILD_WORKFLOW_EXECUTION_FAILED_CAUSE_WORKFLOW_ALREADY_EXISTS",
+              initiatedEventId: "4",
+            },
+          },
+          {
+            eventId: "6",
+            eventTime: "2026-11-22T10:00:05Z",
+            eventType: 3,
+            workflowExecutionFailedEventAttributes: {
+              failure: { message: "boom" },
+              retryState: "RETRY_STATE_MAXIMUM_ATTEMPTS_REACHED",
+            },
+          },
+        ],
+      },
+      workflowId: "order-numeric",
+    });
+
+    expect(detail.execution.status).toBe("Failed");
+    expect(detail.failure).toMatchObject({
+      message: "boom",
+      retryState: "MAXIMUM_ATTEMPTS_REACHED",
+    });
+    expect(detail.spans[0]).toMatchObject({
+      error: { message: "Activity timed out", retryState: "TIMEOUT" },
+      status: "timed-out",
+    });
+    expect(detail.spans[1]).toMatchObject({
+      closedEventId: 5,
+      error: {
+        message: "Failed to start child workflow (WORKFLOW_ALREADY_EXISTS)",
+        type: "WORKFLOW_ALREADY_EXISTS",
+      },
+      status: "failed",
+    });
+    const memoFields = (
+      detail.rawEvents[0]?.attributes.memo as {
+        fields: Record<string, unknown>;
+      }
+    ).fields;
+    expect(Object.prototype.hasOwnProperty.call(memoFields, "__proto__")).toBe(
+      true,
+    );
+    expect(Object.getPrototypeOf(memoFields)).toBe(Object.prototype);
+
+    expect(
+      toProto3Json({
+        large: { nanos: 1, seconds: "100000000" },
+        negative: { nanos: -500_000_000, seconds: -1 },
+        whole: { nanos: 0, seconds: 180 },
+      }),
+    ).toEqual({
+      large: "100000000.000000001s",
+      negative: "-1.5s",
+      whole: "180s",
+    });
+  });
 });

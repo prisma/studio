@@ -12,6 +12,8 @@ import type {
 } from "../../data/temporal/types";
 import {
   isWorkflowSortField,
+  MAX_BULK_ITEMS,
+  MAX_WORKFLOW_PAGE_SIZE,
   type TemporalGrpcBffClient,
 } from "./temporal-bff";
 
@@ -87,7 +89,10 @@ export async function handleTemporalBffRequest(
             includeList: url.searchParams.get("list") !== "0",
             namespace,
             nextPageToken,
-            pageSize: Number.isFinite(pageSize) && pageSize > 0 ? pageSize : 50,
+            pageSize:
+              Number.isFinite(pageSize) && pageSize > 0
+                ? Math.min(pageSize, MAX_WORKFLOW_PAGE_SIZE)
+                : 50,
             query,
             ...(isWorkflowSortField(sortField)
               ? {
@@ -116,6 +121,14 @@ export async function handleTemporalBffRequest(
     if (bulkMatch && request.method === "POST") {
       const namespace = decodeURIComponent(bulkMatch[1]!);
       const body = (await request.json()) as TemporalBulkActionRequest;
+      if (!Array.isArray(body.items) || body.items.length > MAX_BULK_ITEMS) {
+        return Response.json(
+          {
+            error: `Bulk action accepts at most ${MAX_BULK_ITEMS} executions per request`,
+          },
+          { status: 400 },
+        );
+      }
       return Response.json(await client.bulkAction(namespace, body));
     }
 
@@ -303,6 +316,17 @@ export async function handleTemporalBffRequest(
     if (bulkSchedulesMatch && request.method === "POST") {
       const namespace = decodeURIComponent(bulkSchedulesMatch[1]!);
       const body = (await request.json()) as TemporalBulkScheduleRequest;
+      if (
+        !Array.isArray(body.scheduleIds) ||
+        body.scheduleIds.length > MAX_BULK_ITEMS
+      ) {
+        return Response.json(
+          {
+            error: `Bulk schedule action accepts at most ${MAX_BULK_ITEMS} schedules per request`,
+          },
+          { status: 400 },
+        );
+      }
       return Response.json(await client.bulkScheduleAction(namespace, body));
     }
 
@@ -450,7 +474,10 @@ export async function handleTemporalBffRequest(
         return Response.json(
           await client.liftAdmission({
             class: String(body.class ?? "new") as
-              "wait" | "existing" | "new" | "batch",
+              | "wait"
+              | "existing"
+              | "new"
+              | "batch",
             scope: typeof body.scope === "string" ? body.scope : undefined,
           }),
         );

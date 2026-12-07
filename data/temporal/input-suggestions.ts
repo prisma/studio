@@ -45,6 +45,92 @@ function pathOf(frames: Frame[], withLast: boolean): string[] {
   });
 }
 
+function decodeJsonString(raw: string): string {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+
+    return typeof parsed === "string" ? parsed : raw.slice(1, -1);
+  } catch {
+    return raw.slice(1, -1);
+  }
+}
+
+/** Collects sibling keys that appear after the cursor in the same JSON object. */
+function scanRemainingObjectKeys(
+  text: string,
+  start: number,
+  initialState: "colon" | "key",
+): string[] {
+  const keys: string[] = [];
+  let index = start;
+  let depth = 0;
+  let state: "colon" | "comma" | "key" | "value" = initialState;
+
+  while (index < text.length) {
+    const char = text[index]!;
+
+    if (/\s/.test(char)) {
+      index++;
+    } else if (char === '"') {
+      let end = index + 1;
+
+      while (end < text.length && text[end] !== '"') {
+        end += text[end] === "\\" ? 2 : 1;
+      }
+
+      if (end >= text.length) {
+        break;
+      }
+
+      if (depth === 0) {
+        if (state === "key") {
+          keys.push(decodeJsonString(text.slice(index, end + 1)));
+          state = "colon";
+        } else {
+          state = "comma";
+        }
+      }
+
+      index = end + 1;
+    } else if (char === "{" || char === "[") {
+      depth++;
+      index++;
+    } else if (char === "}" || char === "]") {
+      if (depth === 0) {
+        break;
+      }
+
+      depth--;
+
+      if (depth === 0) {
+        state = "comma";
+      }
+
+      index++;
+    } else if (depth === 0 && char === ":") {
+      state = "value";
+      index++;
+    } else if (depth === 0 && char === ",") {
+      state = "key";
+      index++;
+    } else {
+      let end = index + 1;
+
+      while (end < text.length && !/[\s,:{}[\]"]/.test(text[end]!)) {
+        end++;
+      }
+
+      if (depth === 0) {
+        state = "comma";
+      }
+
+      index = end;
+    }
+  }
+
+  return keys;
+}
+
 /**
  * Reads JSON text up to the cursor and says whether the cursor is where a key
  * or a value goes, and where in the input that is. The text need not be valid:
@@ -74,7 +160,7 @@ export function inputContextAt(text: string, cursor: number): InputContext {
       }
 
       if (top && !top.isArray && top.state === "key") {
-        top.key = text.slice(index + 1, end);
+        top.key = decodeJsonString(text.slice(index, end + 1));
         top.keys.push(top.key);
         top.state = "colon";
       } else if (top) {
@@ -145,7 +231,7 @@ export function inputContextAt(text: string, cursor: number): InputContext {
     : "";
   // The rest of a string the cursor is in, up to its closing quote.
   const rest = open?.isString
-    ? (/^[^"\\\n,:{}[\]]*"/.exec(text.slice(cursor))?.[0] ?? "")
+    ? (/^(?:[^"\\\n,:{}[\]]|\\.)*"/.exec(text.slice(cursor))?.[0] ?? "")
     : "";
   const to = cursor + rest.length;
   const base = { from, presentKeys: [] as string[], to, typed };
@@ -164,12 +250,19 @@ export function inputContextAt(text: string, cursor: number): InputContext {
   }
 
   if (top.state === "key") {
+    const hasColon = /^\s*:/.test(text.slice(to));
+    const afterKeys = scanRemainingObjectKeys(
+      text,
+      to,
+      hasColon ? "colon" : "key",
+    );
+
     return {
       ...base,
-      hasColon: /^\s*:/.test(text.slice(to)),
+      hasColon,
       kind: "key",
       path: pathOf(frames, false),
-      presentKeys: top.keys,
+      presentKeys: Array.from(new Set([...top.keys, ...afterKeys])),
     };
   }
 

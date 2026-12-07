@@ -46,6 +46,7 @@ describe("inputContextAt", () => {
     expect(at('[{"tags": ["a", |')).toEqual(["value", "0.tags.*"]);
     expect(at('[{"plan": "pro" |')).toEqual(["none", ""]);
     expect(at("|")).toEqual(["value", ""]);
+    expect(at('[{"pl\\u0061n": |')).toEqual(["value", "0.plan"]);
   });
 });
 
@@ -100,6 +101,19 @@ describe("suggestInputCompletions", () => {
     expect(suggest('[{"plan": "pro" |}]').options).toBeUndefined();
     expect(suggest('[{"unknown": |}]').options).toBeUndefined();
     expect(suggest('[{"zz|}]').options).toBeUndefined();
+  });
+
+  it("omits sibling keys that appear after the cursor and decodes escaped keys", () => {
+    expect(suggest('[{| "plan": "pro"}]').labels).toEqual([
+      "customer",
+      "seats",
+    ]);
+    expect(suggest('[{"pl\\u0061n": "pro", |}]').labels).toEqual([
+      "customer",
+      "seats",
+    ]);
+    // While editing an existing key, do not exclude the key under the cursor itself.
+    expect(suggest('[{"pl|": "pro", "seats": 3}]').labels).toEqual(["plan"]);
   });
 });
 

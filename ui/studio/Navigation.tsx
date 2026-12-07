@@ -50,7 +50,7 @@ import {
   useTemporalAttention,
   useTemporalCapabilities,
   useTemporalNamespaces,
-  useTemporalWorkflows,
+  useTemporalWorkflowCounts,
 } from "../hooks/use-temporal";
 import { useUiState } from "../hooks/use-ui-state";
 import { isMacPlatform } from "../lib/platform";
@@ -633,7 +633,6 @@ export function Navigation({ className }: NavigationProps) {
   // The whole sidebar scrolls only when the window is too short for the fixed
   // parts plus a minimum list height. Normally just the object list scrolls.
   const sideBarClasses = cn(
-    // Scrolls as a whole only when too short to fit the views and a usable list.
     "relative flex shrink-0 flex-col overflow-y-auto min-h-full h-0 text-card-foreground",
     hoverScrollbarClasses,
     className,
@@ -992,7 +991,10 @@ export function Navigation({ className }: NavigationProps) {
       )}
 
       {openService === "temporal" ? (
-        <Navigation.TemporalSection itemClassName={navigationItemClasses} />
+        <Navigation.TemporalSection
+          itemClassName={navigationItemClasses}
+          temporalNavigation={temporalNavigation}
+        />
       ) : null}
 
       {/* Wide invisible grab area; only a hairline at the page edge shows on hover or drag. */}
@@ -1417,22 +1419,27 @@ const SchemaSelector = () => {
 function useTemporalNavigation() {
   const { temporalFollowParam, temporalNsParam, viewParam } = useNavigation();
   const { data: capabilities } = useTemporalCapabilities();
-  const { data: namespaces = [] } = useTemporalNamespaces();
+  const { data: namespaces = [], isPending: isNamespacesPending } =
+    useTemporalNamespaces();
   const activeNamespace = temporalNsParam ?? namespaces[0]?.name ?? "default";
+  const hasResolvedNamespace = Boolean(temporalNsParam) || !isNamespacesPending;
+  // Only live-poll Temporal counts while the Temporal service is open; outside
+  // Temporal, read once for the service-switcher badge without background polls.
   const followMode =
-    viewParam === "temporal" && temporalFollowParam === "paused"
-      ? "paused"
-      : "live";
-  // Status counts for the whole namespace. The same request as the unfiltered
-  // Workflows list, so the two share one response.
-  const { data: workflowList } = useTemporalWorkflows({
+    viewParam === "temporal" && temporalFollowParam !== "paused"
+      ? "live"
+      : "paused";
+  // Status counts for the whole namespace (shared with the Workflows grid's
+  // namespace counts cache, without pulling row pages in the background).
+  const { data: workflowList } = useTemporalWorkflowCounts({
+    enabled: hasResolvedNamespace,
     followMode,
     namespace: activeNamespace,
-    query: "",
   });
   return {
     activeNamespace,
     capabilities,
+    hasResolvedNamespace,
     namespaces,
     workflowList,
   };
@@ -1445,8 +1452,11 @@ function useTemporalNavigation() {
  * and Cluster & Shards. A workflow is a thing a list leads to, so its page is
  * not an entry: the menu marks Workflows while one is open.
  */
-const TemporalSection = (props: { itemClassName: string }) => {
-  const { itemClassName } = props;
+const TemporalSection = (props: {
+  itemClassName: string;
+  temporalNavigation: ReturnType<typeof useTemporalNavigation>;
+}) => {
+  const { itemClassName, temporalNavigation } = props;
   const viewItemClassName = cn(
     itemClassName,
     // Indented under Workflows with no icon, so the text lines up with "Workflows".
@@ -1464,8 +1474,13 @@ const TemporalSection = (props: { itemClassName: string }) => {
     temporalWfParam,
     viewParam,
   } = useNavigation();
-  const { activeNamespace, capabilities, namespaces, workflowList } =
-    useTemporalNavigation();
+  const {
+    activeNamespace,
+    capabilities,
+    hasResolvedNamespace,
+    namespaces,
+    workflowList,
+  } = temporalNavigation;
   const { removeView, saveView, views: userViews } = useTemporalSavedViews();
 
   const isTemporalOpen = viewParam === "temporal";
@@ -1485,9 +1500,9 @@ const TemporalSection = (props: { itemClassName: string }) => {
       ? temporalSectionParam
       : "workflows";
   const savedViews = [...TEMPORAL_BUILT_IN_VIEWS, ...userViews];
-  // The check describes every running run, so only the open service asks for it.
+  // The check describes running runs, so only the open service asks for it.
   const { data: attention } = useTemporalAttention({
-    enabled: isTemporalOpen,
+    enabled: isTemporalOpen && hasResolvedNamespace,
     followMode: temporalFollowParam === "paused" ? "paused" : "live",
     namespace: activeNamespace,
   });

@@ -28,7 +28,13 @@ interface NavigationMockValue {
   temporalRunParam?: string | null;
   temporalWfParam?: string | null;
   viewParam:
-    "table" | "schema" | "queries" | "console" | "sql" | "stream" | "temporal";
+    | "table"
+    | "schema"
+    | "queries"
+    | "console"
+    | "sql"
+    | "stream"
+    | "temporal";
 }
 
 interface IntrospectionMockValue {
@@ -125,7 +131,7 @@ vi.mock("../hooks/use-temporal", () => ({
     data: { supportsAdminApi: true, supportsSchedules: true },
   }),
   useTemporalNamespaces: () => ({ data: [{ name: "default" }] }),
-  useTemporalWorkflows: () => useTemporalWorkflowsMock(),
+  useTemporalWorkflowCounts: () => useTemporalWorkflowsMock(),
 }));
 
 vi.mock("../hooks/use-navigation-table-list", () => ({

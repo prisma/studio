@@ -217,13 +217,12 @@ export function decodeAttributePayloads(value: unknown): unknown {
     return decodeSinglePayload(record as RawPayload);
   }
 
-  const decoded: Record<string, unknown> = {};
-
-  for (const [key, entry] of Object.entries(record)) {
-    decoded[key] = decodeAttributePayloads(entry);
-  }
-
-  return decoded;
+  return Object.fromEntries(
+    Object.entries(record).map(([key, entry]) => [
+      key,
+      decodeAttributePayloads(entry),
+    ]),
+  );
 }
 
 export function decodePayloadMap(
@@ -233,13 +232,12 @@ export function decodePayloadMap(
     return {};
   }
 
-  const result: Record<string, unknown> = {};
-
-  for (const [key, value] of Object.entries(fields)) {
-    result[key] = decodeSinglePayload(value);
-  }
-
-  return result;
+  return Object.fromEntries(
+    Object.entries(fields).map(([key, value]) => [
+      key,
+      decodeSinglePayload(value),
+    ]),
+  );
 }
 
 export function decodeFailure(
@@ -250,14 +248,12 @@ export function decodeFailure(
   }
 
   const details = decodePayloads(failure.applicationFailureInfo?.details);
-  const retryState = enumName(
+  const retryState = decodeRetryStateEnum(
     failure.activityFailureInfo?.retryState ??
       failure.childWorkflowExecutionFailureInfo?.retryState,
-    "RETRY_STATE_",
   );
-  const timeoutType = enumName(
+  const timeoutType = decodeTimeoutTypeEnum(
     failure.timeoutFailureInfo?.timeoutType,
-    "TIMEOUT_TYPE_",
   );
 
   return {
@@ -275,6 +271,37 @@ export function decodeFailure(
     ...(timeoutType ? { timeoutType } : {}),
     ...(failure.cause ? { cause: decodeFailure(failure.cause) } : {}),
   };
+}
+
+const NUMERIC_RETRY_STATES: Record<number, string> = {
+  1: "IN_PROGRESS",
+  2: "NON_RETRYABLE_FAILURE",
+  3: "TIMEOUT",
+  4: "MAXIMUM_ATTEMPTS_REACHED",
+  5: "RETRY_POLICY_NOT_SET",
+  6: "INTERNAL_SERVER_ERROR",
+  7: "CANCEL_REQUESTED",
+};
+
+const NUMERIC_TIMEOUT_TYPES: Record<number, string> = {
+  1: "START_TO_CLOSE",
+  2: "SCHEDULE_TO_START",
+  3: "SCHEDULE_TO_CLOSE",
+  4: "HEARTBEAT",
+};
+
+function decodeRetryStateEnum(value: unknown): string | undefined {
+  return (
+    enumName(value, "RETRY_STATE_") ??
+    (typeof value === "number" ? NUMERIC_RETRY_STATES[value] : undefined)
+  );
+}
+
+function decodeTimeoutTypeEnum(value: unknown): string | undefined {
+  return (
+    enumName(value, "TIMEOUT_TYPE_") ??
+    (typeof value === "number" ? NUMERIC_TIMEOUT_TYPES[value] : undefined)
+  );
 }
 
 /**
@@ -448,7 +475,8 @@ function readUserMetadata(
   field: "details" | "summary",
 ): string | undefined {
   const metadata = raw.userMetadata as
-    Partial<Record<"details" | "summary", RawPayload>> | undefined;
+    | Partial<Record<"details" | "summary", RawPayload>>
+    | undefined;
   const value = decodeSinglePayload(metadata?.[field]);
 
   return nonEmptyString(value);
@@ -471,7 +499,9 @@ function eventTypeFromAttrKey(attrKey: string, rawType: unknown): string {
     return rawType.replace(/^EVENT_TYPE_/, "");
   }
   if (attrKey.endsWith("EventAttributes")) {
-    return attrKey.slice(0, -"EventAttributes".length);
+    const name = attrKey.slice(0, -"EventAttributes".length);
+
+    return name ? `${name[0]!.toUpperCase()}${name.slice(1)}` : name;
   }
   return String(rawType ?? "Unknown");
 }
@@ -600,9 +630,16 @@ export function buildExecutionDetail(args: {
         attributes.result as RawPayloads | undefined,
       );
     } else if (eventType === "WorkflowExecutionFailed") {
-      workflowFailure = decodeFailure(
+      const retryState = decodeRetryStateEnum(attributes.retryState);
+      const decoded = decodeFailure(
         attributes.failure as RawFailure | undefined,
       );
+
+      workflowFailure = decoded
+        ? { ...decoded, ...(retryState ? { retryState } : {}) }
+        : retryState
+          ? { message: "Workflow failed", retryState }
+          : undefined;
     } else if (eventType === "WorkflowExecutionTerminated") {
       const reason =
         typeof attributes.reason === "string" && attributes.reason.length > 0
@@ -610,7 +647,7 @@ export function buildExecutionDetail(args: {
           : "Workflow terminated";
       workflowFailure = { message: reason, type: "Terminated" };
     } else if (eventType === "WorkflowExecutionTimedOut") {
-      const retryState = enumName(attributes.retryState, "RETRY_STATE_");
+      const retryState = decodeRetryStateEnum(attributes.retryState);
 
       workflowFailure = {
         ...workflowTimeoutFailure({
@@ -734,17 +771,16 @@ export function buildExecutionDetail(args: {
           span.summary = summarizePayload(span.output) ?? span.summary;
         } else if (eventType === "ActivityTaskFailed") {
           span.status = "failed";
-          span.error = decodeFailure(
+          const retryState = decodeRetryStateEnum(attributes.retryState);
+          const decoded = decodeFailure(
             attributes.failure as RawFailure | undefined,
           );
+          span.error = decoded
+            ? { ...decoded, ...(retryState ? { retryState } : {}) }
+            : retryState
+              ? { message: "Activity failed", retryState }
+              : undefined;
           span.summary = span.error?.message ?? "Activity failed";
-
-          // The event says why the server gave up on the Activity.
-          const retryState = enumName(attributes.retryState, "RETRY_STATE_");
-
-          if (span.error && retryState) {
-            span.error.retryState = retryState;
-          }
         } else if (eventType === "ActivityTaskTimedOut") {
           span.status = "timed-out";
           span.error = decodeFailure(
@@ -753,6 +789,11 @@ export function buildExecutionDetail(args: {
             message: "Activity timed out",
             type: "Timeout",
           };
+          const retryState = decodeRetryStateEnum(attributes.retryState);
+
+          if (retryState) {
+            span.error.retryState = retryState;
+          }
           span.summary = span.error.message;
         } else {
           span.status = "canceled";
@@ -825,13 +866,42 @@ export function buildExecutionDetail(args: {
       if (span) {
         span.eventIds.push(eventId);
         const exec = attributes.workflowExecution as
-          { runId?: string; workflowId?: string } | undefined;
+          | { runId?: string; workflowId?: string }
+          | undefined;
         if (exec?.runId) {
           span.childRunId = exec.runId;
         }
         if (exec?.workflowId) {
           span.childWorkflowId = exec.workflowId;
         }
+      }
+    } else if (eventType === "StartChildWorkflowExecutionFailed") {
+      const initiatedId = toNumericId(attributes.initiatedEventId);
+      const span = childByInitiatedId.get(initiatedId);
+      if (span) {
+        span.eventIds.push(eventId);
+        span.closedEventId = eventId;
+        span.durationMs = Math.max(1, offsetMs - span.startOffsetMs);
+        span.status = "failed";
+        const cause =
+          enumName(
+            attributes.cause,
+            "START_CHILD_WORKFLOW_EXECUTION_FAILED_CAUSE_",
+          ) ??
+          (attributes.cause === 1
+            ? "WORKFLOW_ALREADY_EXISTS"
+            : attributes.cause === 2
+              ? "NAMESPACE_NOT_FOUND"
+              : typeof attributes.cause === "number" && attributes.cause > 0
+                ? String(attributes.cause)
+                : undefined);
+        span.error = {
+          message: cause
+            ? `Failed to start child workflow (${cause})`
+            : "Failed to start child workflow",
+          type: cause ?? "StartChildWorkflowExecutionFailed",
+        };
+        span.summary = span.error.message;
       }
     } else if (
       eventType === "ChildWorkflowExecutionCompleted" ||
@@ -853,11 +923,27 @@ export function buildExecutionDetail(args: {
           );
         } else if (eventType === "ChildWorkflowExecutionFailed") {
           span.status = "failed";
-          span.error = decodeFailure(
+          const retryState = decodeRetryStateEnum(attributes.retryState);
+          const decoded = decodeFailure(
             attributes.failure as RawFailure | undefined,
           );
+          span.error = decoded
+            ? { ...decoded, ...(retryState ? { retryState } : {}) }
+            : retryState
+              ? { message: "Child workflow failed", retryState }
+              : undefined;
+          if (span.error) {
+            span.summary = span.error.message;
+          }
         } else if (eventType === "ChildWorkflowExecutionTimedOut") {
           span.status = "timed-out";
+          const retryState = decodeRetryStateEnum(attributes.retryState);
+          span.error = {
+            message: "Child workflow timed out",
+            ...(retryState ? { retryState } : {}),
+            type: "Timeout",
+          };
+          span.summary = span.error.message;
         } else {
           span.status = "canceled";
         }
@@ -884,7 +970,8 @@ export function buildExecutionDetail(args: {
       });
     } else if (eventType === "WorkflowExecutionUpdateAccepted") {
       const req = attributes.acceptedRequest as
-        { input?: { args?: RawPayloads; name?: string } } | undefined;
+        | { input?: { args?: RawPayloads; name?: string } }
+        | undefined;
       const updateName = req?.input?.name ?? "update";
       const input = decodePayloads(req?.input?.args);
       const span: TemporalGroupedSpan = {
@@ -910,7 +997,8 @@ export function buildExecutionDetail(args: {
         span.closedEventId = eventId;
         span.durationMs = Math.max(1, offsetMs - span.startOffsetMs);
         const outcome = attributes.outcome as
-          { failure?: RawFailure; success?: RawPayloads } | undefined;
+          | { failure?: RawFailure; success?: RawPayloads }
+          | undefined;
         if (outcome?.failure) {
           span.status = "failed";
           span.error = decodeFailure(outcome.failure);
@@ -995,6 +1083,35 @@ function isSecondsAndNanos(value: unknown): value is SecondsAndNanos {
   );
 }
 
+function formatProtoDuration(
+  rawSeconds: number | string,
+  rawNanos: number,
+): string {
+  const secs =
+    typeof rawSeconds === "string"
+      ? /^-?\d+$/.test(rawSeconds.trim())
+        ? BigInt(rawSeconds.trim())
+        : 0n
+      : Number.isFinite(rawSeconds)
+        ? BigInt(Math.trunc(rawSeconds))
+        : 0n;
+  const nanos = Number.isFinite(rawNanos) ? BigInt(Math.trunc(rawNanos)) : 0n;
+  const totalNanos = secs * 1_000_000_000n + nanos;
+  const negative = totalNanos < 0n;
+  const absNanos = negative ? -totalNanos : totalNanos;
+  const wholeSeconds = absNanos / 1_000_000_000n;
+  const remNanos = absNanos % 1_000_000_000n;
+  const sign = negative ? "-" : "";
+
+  if (remNanos === 0n) {
+    return `${sign}${wholeSeconds}s`;
+  }
+
+  const fraction = remNanos.toString().padStart(9, "0").replace(/0+$/, "");
+
+  return `${sign}${wholeSeconds}.${fraction}s`;
+}
+
 /** The names of the Duration fields in Temporal's history events. */
 const DURATION_FIELD = /(Timeout|Backoff|Interval|Delay|Duration)$/;
 
@@ -1021,16 +1138,18 @@ export function toProto3Json(value: unknown, key = ""): unknown {
   }
 
   if (isSecondsAndNanos(value)) {
-    const seconds = Number(value.seconds ?? 0);
-    const nanos = value.nanos ?? 0;
+    const rawSeconds = value.seconds ?? 0;
+    const rawNanos = value.nanos ?? 0;
 
     if (key.endsWith("Time") || key.endsWith("Timestamp")) {
-      const fraction = nanos > 0 ? `.${String(nanos).padStart(9, "0")}` : "";
+      const seconds = Number(rawSeconds);
+      const fraction =
+        rawNanos > 0 ? `.${String(rawNanos).padStart(9, "0")}` : "";
 
       return `${new Date(seconds * 1000).toISOString().slice(0, 19)}${fraction}Z`;
     }
 
-    return `${nanos > 0 ? (seconds + nanos / 1e9).toFixed(9).replace(/0+$/, "") : seconds}s`;
+    return formatProtoDuration(rawSeconds, rawNanos);
   }
 
   if (value != null && typeof value === "object") {

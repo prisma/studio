@@ -116,8 +116,10 @@ export function useTemporalCapabilities() {
 
   return useQuery<TemporalCapabilities>({
     enabled,
-    queryFn: () =>
-      temporalFetch<TemporalCapabilities>(temporalUrl!, "/v1/capabilities"),
+    queryFn: ({ signal }) =>
+      temporalFetch<TemporalCapabilities>(temporalUrl!, "/v1/capabilities", {
+        signal,
+      }),
     queryKey: ["temporal", "capabilities", temporalUrl],
     staleTime: 60_000,
     retry: shouldRetryTemporalRequest,
@@ -130,10 +132,11 @@ export function useTemporalNamespaces() {
 
   return useQuery<TemporalNamespace[]>({
     enabled,
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const data = await temporalFetch<{ namespaces: TemporalNamespace[] }>(
         temporalUrl!,
         "/v1/namespaces",
+        { signal },
       );
       return data.namespaces;
     },
@@ -172,7 +175,7 @@ export function useTemporalWorkflows(args: {
     typeof temporalUrl === "string" &&
     temporalUrl.length > 0 &&
     namespace.length > 0;
-  const fetchWorkflows = (part: "counts" | "rows") => {
+  const fetchWorkflows = (part: "counts" | "rows", signal?: AbortSignal) => {
     const params = new URLSearchParams();
     if (query.trim().length > 0) {
       params.set("query", query.trim());
@@ -189,13 +192,14 @@ export function useTemporalWorkflows(args: {
     return temporalFetch<TemporalListWorkflowsResponse>(
       temporalUrl!,
       `/v1/namespaces/${encodeURIComponent(namespace)}/workflows?${params.toString()}`,
+      { signal },
     );
   };
 
   const rows = useQuery<TemporalListWorkflowsResponse>({
     enabled,
     placeholderData: (prev) => prev,
-    queryFn: () => fetchWorkflows("rows"),
+    queryFn: ({ signal }) => fetchWorkflows("rows", signal),
     queryKey: [
       "temporal",
       "workflows",
@@ -207,15 +211,18 @@ export function useTemporalWorkflows(args: {
       sortKey,
       pageToken,
     ],
-    refetchInterval: pollEvery(followMode, 2_500),
+    refetchInterval: pollEvery(followMode, 5_000),
     retry: shouldRetryTemporalRequest,
   });
+  // A sorted response already includes exact counts from the BFF's sorted copy.
+  const rowsHaveSortedCounts =
+    rows.data?.sorted !== undefined && !rows.isPlaceholderData;
   // A count can take seconds, because some servers scan the whole namespace
   // for it. So counts load apart from the rows and refresh less often.
   // No placeholder: the counts of the previous filter would be wrong for a new one.
   const counts = useQuery<TemporalListWorkflowsResponse>({
-    enabled: enabled && includeCounts,
-    queryFn: () => fetchWorkflows("counts"),
+    enabled: enabled && includeCounts && !rowsHaveSortedCounts,
+    queryFn: ({ signal }) => fetchWorkflows("counts", signal),
     queryKey: [
       "temporal",
       "workflows",
@@ -226,30 +233,35 @@ export function useTemporalWorkflows(args: {
       "counts",
       sortKey,
     ],
-    refetchInterval: pollEvery(followMode, 10_000),
+    refetchInterval: pollEvery(followMode, 15_000),
     retry: shouldRetryTemporalRequest,
   });
   const data = useMemo(
     () =>
-      rows.data && counts.data
+      rows.data && !rowsHaveSortedCounts && counts.data
         ? {
             ...rows.data,
             countsByStatus: counts.data.countsByStatus,
             totalCount: counts.data.totalCount,
           }
         : rows.data,
-    [counts.data, rows.data],
+    [counts.data, rows.data, rowsHaveSortedCounts],
   );
 
   return {
     ...rows,
     data,
     /** False while the counts of this filter are still on their way. */
-    hasCounts: counts.data !== undefined,
+    hasCounts: rowsHaveSortedCounts || counts.data !== undefined,
     /** True while the first counts of this filter are on their way. */
-    isCounting: counts.isPending && counts.fetchStatus === "fetching",
+    isCounting:
+      !rowsHaveSortedCounts &&
+      counts.isPending &&
+      counts.fetchStatus === "fetching",
     refetch: () => {
-      void counts.refetch();
+      if (includeCounts && !rowsHaveSortedCounts) {
+        void counts.refetch();
+      }
       return rows.refetch();
     },
   };
@@ -280,7 +292,7 @@ export function useTemporalWorkflowCounts(args: {
       typeof temporalUrl === "string" &&
       temporalUrl.length > 0 &&
       namespace.length > 0,
-    queryFn: () => {
+    queryFn: ({ signal }) => {
       const params = new URLSearchParams({ list: "0" });
 
       if (query.length > 0) {
@@ -295,6 +307,7 @@ export function useTemporalWorkflowCounts(args: {
       return temporalFetch<TemporalListWorkflowsResponse>(
         temporalUrl!,
         `/v1/namespaces/${encodeURIComponent(namespace)}/workflows?${params.toString()}`,
+        { signal },
       );
     },
     queryKey: [
@@ -307,7 +320,7 @@ export function useTemporalWorkflowCounts(args: {
       "counts",
       sort ? `${sort.field}:${sort.direction}` : "",
     ],
-    refetchInterval: pollEvery(followMode, 10_000),
+    refetchInterval: pollEvery(followMode, 15_000),
     retry: shouldRetryTemporalRequest,
   });
 }
@@ -338,8 +351,8 @@ export function useTemporalWorkflowDetail(args: {
   return useQuery<TemporalExecutionDetail>({
     enabled: isReady,
     placeholderData: (prev) => prev,
-    queryFn: () =>
-      fetchWorkflowDetail(temporalUrl!, namespace, workflowId!, runId),
+    queryFn: ({ signal }) =>
+      fetchWorkflowDetail(temporalUrl!, namespace, workflowId!, runId, signal),
     queryKey: [
       "temporal",
       "workflow-detail",
@@ -352,7 +365,7 @@ export function useTemporalWorkflowDetail(args: {
       if (followMode === "paused" || hasFailedFirstLoad(query)) return false;
       const status = query.state.data?.execution.status;
       if (status && status !== "Running" && status !== "Paused") return false;
-      return 2_000;
+      return 3_000;
     },
     retry: shouldRetryTemporalRequest,
   });
@@ -363,12 +376,14 @@ function fetchWorkflowDetail(
   namespace: string,
   workflowId: string,
   runId: string | undefined,
+  signal?: AbortSignal,
 ) {
   const qs = runId ? `?runId=${encodeURIComponent(runId)}` : "";
 
   return temporalFetch<TemporalExecutionDetail>(
     temporalUrl,
     `/v1/namespaces/${encodeURIComponent(namespace)}/workflows/${encodeURIComponent(workflowId)}${qs}`,
+    { signal },
   );
 }
 
@@ -383,8 +398,14 @@ export function useTemporalWorkflowDetails(args: {
   return useQueries({
     queries: runs.map((run) => ({
       enabled: typeof temporalUrl === "string" && temporalUrl.length > 0,
-      queryFn: () =>
-        fetchWorkflowDetail(temporalUrl!, namespace, run.workflowId, run.runId),
+      queryFn: ({ signal }: { signal: AbortSignal }) =>
+        fetchWorkflowDetail(
+          temporalUrl!,
+          namespace,
+          run.workflowId,
+          run.runId,
+          signal,
+        ),
       queryKey: [
         "temporal",
         "workflow-detail",
@@ -393,7 +414,8 @@ export function useTemporalWorkflowDetails(args: {
         run.workflowId,
         run.runId,
       ] as const,
-      staleTime: 5_000,
+      retry: shouldRetryTemporalRequest,
+      staleTime: 10_000,
     })),
   });
 }
@@ -448,7 +470,7 @@ export function useTemporalWorkflowMetadata(args: {
       typeof temporalUrl === "string" &&
       temporalUrl.length > 0 &&
       workflowId.length > 0,
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const response = await temporalFetch<TemporalQueryResult>(
         temporalUrl!,
         `/v1/namespaces/${encodeURIComponent(namespace)}/workflows/${encodeURIComponent(workflowId)}/query`,
@@ -458,6 +480,7 @@ export function useTemporalWorkflowMetadata(args: {
             runId,
           }),
           method: "POST",
+          signal,
         },
       );
       const result = (response.result ?? {}) as {
@@ -503,13 +526,14 @@ export function useTemporalWorkflowStack(args: {
       typeof temporalUrl === "string" &&
       temporalUrl.length > 0 &&
       workflowId.length > 0,
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const response = await temporalFetch<TemporalQueryResult>(
         temporalUrl!,
         `/v1/namespaces/${encodeURIComponent(namespace)}/workflows/${encodeURIComponent(workflowId)}/query`,
         {
           body: JSON.stringify({ queryType: "__stack_trace", runId }),
           method: "POST",
+          signal,
         },
       );
 
@@ -790,17 +814,18 @@ export function useTemporalSchedules(args: {
   return useQuery<TemporalListSchedulesResponse>({
     enabled,
     placeholderData: (prev) => prev,
-    queryFn: () => {
+    queryFn: ({ signal }) => {
       const qs = pageToken
         ? `?nextPageToken=${encodeURIComponent(pageToken)}`
         : "";
       return temporalFetch<TemporalListSchedulesResponse>(
         temporalUrl!,
         `/v1/namespaces/${encodeURIComponent(namespace)}/schedules${qs}`,
+        { signal },
       );
     },
     queryKey: ["temporal", "schedules", temporalUrl, namespace, pageToken],
-    refetchInterval: pollEvery(followMode, 5_000),
+    refetchInterval: pollEvery(followMode, 15_000),
     retry: shouldRetryTemporalRequest,
   });
 }
@@ -821,10 +846,11 @@ export function useTemporalScheduleDetail(args: {
   return useQuery<TemporalScheduleDetail>({
     enabled,
     placeholderData: (prev) => prev,
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       temporalFetch<TemporalScheduleDetail>(
         temporalUrl!,
         `/v1/namespaces/${encodeURIComponent(namespace)}/schedules/${encodeURIComponent(scheduleId!)}`,
+        { signal },
       ),
     queryKey: [
       "temporal",
@@ -980,10 +1006,11 @@ export function useTemporalBulkJob(namespace: string) {
   const jobId = start.data?.id;
   const job = useQuery<TemporalBulkJob>({
     enabled: Boolean(jobId),
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const next = await temporalFetch<TemporalBulkJob>(
         temporalUrl!,
         `${basePath}/${jobId}`,
+        { signal },
       );
 
       if (next.state !== "running") {
@@ -996,7 +1023,8 @@ export function useTemporalBulkJob(namespace: string) {
     },
     queryKey: ["temporal", "bulk-job", temporalUrl, namespace, jobId],
     refetchInterval: (query) =>
-      query.state.data && query.state.data.state !== "running" ? false : 500,
+      query.state.data && query.state.data.state !== "running" ? false : 1_000,
+    retry: shouldRetryTemporalRequest,
   });
   const abort = useMutation({
     mutationFn: () =>
@@ -1022,10 +1050,11 @@ export function useTemporalFacets(namespace: string) {
       typeof temporalUrl === "string" &&
       temporalUrl.length > 0 &&
       namespace.length > 0,
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       temporalFetch<TemporalFacets>(
         temporalUrl!,
         `/v1/namespaces/${encodeURIComponent(namespace)}/facets`,
+        { signal },
       ),
     queryKey: ["temporal", "facets", temporalUrl, namespace],
     staleTime: 30_000,
@@ -1050,10 +1079,11 @@ export function useTemporalTypeInputs(args: {
       temporalUrl.length > 0 &&
       namespace.length > 0 &&
       workflowType.length > 0,
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       temporalFetch<TemporalTypeInputsResponse>(
         temporalUrl!,
         `/v1/namespaces/${encodeURIComponent(namespace)}/workflow-types/${encodeURIComponent(workflowType)}/inputs`,
+        { signal },
       ),
     queryKey: ["temporal", "type-inputs", temporalUrl, namespace, workflowType],
     staleTime: 30_000,
@@ -1104,7 +1134,7 @@ export function useTemporalTypeMap(args: {
     // The diagram of another type is not a placeholder for this one.
     placeholderData: (previous) =>
       previous?.workflowType === workflowType ? previous : undefined,
-    queryFn: () => {
+    queryFn: ({ signal }) => {
       const params = new URLSearchParams();
 
       if (sampleSize) {
@@ -1118,6 +1148,7 @@ export function useTemporalTypeMap(args: {
       return temporalFetch<TemporalTypeMapResponse>(
         temporalUrl!,
         `/v1/namespaces/${encodeURIComponent(namespace)}/workflow-types/${encodeURIComponent(workflowType!)}/map${params.size > 0 ? `?${params.toString()}` : ""}`,
+        { signal },
       );
     },
     queryKey,
@@ -1143,13 +1174,14 @@ export function useTemporalAttention(args: {
       temporalUrl.length > 0 &&
       namespace.length > 0,
     placeholderData: (prev) => prev,
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       temporalFetch<TemporalAttentionResponse>(
         temporalUrl!,
         `/v1/namespaces/${encodeURIComponent(namespace)}/attention`,
+        { signal },
       ),
     queryKey: ["temporal", "attention", temporalUrl, namespace],
-    refetchInterval: pollEvery(followMode, 10_000),
+    refetchInterval: pollEvery(followMode, 30_000),
     retry: shouldRetryTemporalRequest,
   });
 }
@@ -1168,13 +1200,14 @@ export function useTemporalWorkers(args: {
       temporalUrl.length > 0 &&
       namespace.length > 0,
     placeholderData: (prev) => prev,
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       temporalFetch<TemporalWorkersResponse>(
         temporalUrl!,
         `/v1/namespaces/${encodeURIComponent(namespace)}/workers`,
+        { signal },
       ),
     queryKey: ["temporal", "workers", temporalUrl, namespace],
-    refetchInterval: pollEvery(followMode, 10_000),
+    refetchInterval: pollEvery(followMode, 15_000),
     retry: shouldRetryTemporalRequest,
   });
 }
@@ -1193,13 +1226,14 @@ export function useTemporalTaskQueues(args: {
   return useQuery<TemporalTaskQueuesResponse>({
     enabled,
     placeholderData: (prev) => prev,
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       temporalFetch<TemporalTaskQueuesResponse>(
         temporalUrl!,
         `/v1/namespaces/${encodeURIComponent(namespace)}/task-queues`,
+        { signal },
       ),
     queryKey: ["temporal", "task-queues", temporalUrl, namespace],
-    refetchInterval: pollEvery(followMode, 4_000),
+    refetchInterval: pollEvery(followMode, 10_000),
     retry: shouldRetryTemporalRequest,
   });
 }
@@ -1217,13 +1251,14 @@ export function useTemporalClusterOverview(args: {
   return useQuery<TemporalClusterOverview>({
     enabled: isReady,
     placeholderData: (prev) => prev,
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       temporalFetch<TemporalClusterOverview>(
         temporalUrl!,
         `/v1/cluster/overview?window=${encodeURIComponent(window)}`,
+        { signal },
       ),
     queryKey: ["temporal", "cluster-overview", temporalUrl, window],
-    refetchInterval: pollEvery(followMode, 3_000),
+    refetchInterval: pollEvery(followMode, 5_000),
     retry: shouldRetryTemporalRequest,
   });
 }
@@ -1240,13 +1275,14 @@ export function useTemporalClusterTraces(args: {
   return useQuery<TemporalClusterTracesResponse>({
     enabled: isReady,
     placeholderData: (prev) => prev,
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       temporalFetch<TemporalClusterTracesResponse>(
         temporalUrl!,
         `/v1/cluster/traces?drain=false`,
+        { signal },
       ),
     queryKey: ["temporal", "cluster-traces", temporalUrl],
-    refetchInterval: pollEvery(followMode, 5_000),
+    refetchInterval: pollEvery(followMode, 10_000),
     retry: shouldRetryTemporalRequest,
   });
 }
@@ -1257,16 +1293,7 @@ export function useTemporalClusterActions() {
 
   const invalidateCluster = async () => {
     await queryClient.invalidateQueries({
-      queryKey: ["temporal", "cluster-overview", temporalUrl, "10s"],
-    });
-    await queryClient.invalidateQueries({
-      queryKey: ["temporal", "cluster-overview", temporalUrl, "60s"],
-    });
-    await queryClient.invalidateQueries({
-      queryKey: ["temporal", "cluster-overview", temporalUrl, "1m"],
-    });
-    await queryClient.invalidateQueries({
-      queryKey: ["temporal", "cluster-overview", temporalUrl, "5m"],
+      queryKey: ["temporal", "cluster-overview", temporalUrl],
     });
   };
 
@@ -1338,6 +1365,9 @@ export function useTemporalClusterActions() {
         "/v1/cluster/tls/reload",
         { method: "POST" },
       ),
+    onSuccess: async () => {
+      await invalidateCluster();
+    },
   });
 
   return {

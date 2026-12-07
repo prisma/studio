@@ -63,6 +63,37 @@ describe("parseStackTrace", () => {
     expect(parseStackTrace(undefined)).toEqual([]);
     expect(parseStackTrace("just a message")).toEqual([]);
   });
+
+  it("parses JavaScript paths containing spaces and does not misclassify 'native' substrings", () => {
+    const frames = parseStackTrace(
+      `Error: boom
+    at nativeCheckout (C:\\Work Projects\\orders.ts:12:3)
+    at /Users/My App/billing.ts:44:9
+    at Array.map (native:1:1)`,
+    );
+
+    expect(frames).toEqual([
+      expect.objectContaining({
+        column: 3,
+        file: "C:\\Work Projects\\orders.ts",
+        functionName: "nativeCheckout",
+        isLibrary: false,
+        line: 12,
+      }),
+      expect.objectContaining({
+        column: 9,
+        file: "/Users/My App/billing.ts",
+        isLibrary: false,
+        line: 44,
+      }),
+      expect.objectContaining({
+        file: "native",
+        functionName: "Array.map",
+        isLibrary: true,
+        line: 1,
+      }),
+    ]);
+  });
 });
 
 describe("failureOrigin", () => {
@@ -120,6 +151,9 @@ describe("describeRetryState", () => {
   it("says why a failed Activity was not retried", () => {
     expect(describeRetryState("NON_RETRYABLE_FAILURE")).toBe(
       "Not retried: the failure is marked non-retryable.",
+    );
+    expect(describeRetryState("TIMEOUT")).toBe(
+      "Not retried: its timeout expired, or the next retry would exceed it.",
     );
     expect(describeRetryState(undefined)).toBeUndefined();
   });

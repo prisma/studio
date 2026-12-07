@@ -57,7 +57,7 @@ The BFF probes `GetSystemInfo` and `GetClusterInfo` once to build a `TemporalCap
 Not every server answers list and count calls from an index. `slate-temporal-next` scans the namespace: a list page examines at most 10,000 runs and may come back short with a token, rows come in Workflow Id order (`ORDER BY` is refused), a count takes time in proportion to the namespace, and a project's fifth concurrent list or count call is refused with `RESOURCE_EXHAUSTED`. The BFF and the UI therefore follow these rules:
 
 - **Follow short pages.** `listWorkflows` asks for the next page until it has `pageSize` rows, the server has no more, or it has followed five pages.
-- **Rows and counts are separate requests.** `GET /v1/namespaces/:ns/workflows` takes `counts=0` (rows only) and `list=0` (counts only). `useTemporalWorkflows` sends both and merges them, refreshing rows every 2.5 seconds and counts every 10 seconds, so a slow count never delays the rows. A caller that does not show counts passes `includeCounts: false`.
+- **Rows and counts are separate requests.** `GET /v1/namespaces/:ns/workflows` takes `counts=0` (rows only) and `list=0` (counts only). `useTemporalWorkflows` sends both and merges them, refreshing rows every 5 seconds and counts every 15 seconds, so a slow count never delays the rows (and skipping the separate count request whenever a sorted row response already carries exact counts). The BFF caches `CountWorkflowExecutions` per query for 10 seconds to coalesce multi-tab polls. A caller that does not show counts passes `includeCounts: false`. The sidebar reads only `useTemporalWorkflowCounts` and pauses live polling when the user is outside the Temporal service.
 - **Queue lists and counts apart.** The BFF allows two list calls and one count call in flight, so the rows of a new search never wait for a running count.
 - **Show a refusal at once.** `shouldRetryTemporalRequest` does not retry a 4xx answer such as an invalid filter; it retries server failures, 429 and network failures twice.
 - **Mark rows of the previous search.** While a new search loads, the grid dims the old rows and sets `aria-busy`. Counts never carry over from the previous filter.
@@ -67,7 +67,7 @@ Not every server answers list and count calls from an index. `slate-temporal-nex
 
 No server sorts a list by every column, and `slate-temporal-next` sorts by none. So the BFF sorts. `matchingRuns(namespace, filter)` reads every run that matches a filter in pages of 1,000, up to 10,000 runs, and `#remember` keeps the result:
 
-- A caller gets the copy the BFF holds at once. A copy older than four seconds (or three times what reading it took) is read again in the background, so only the first caller waits for the server. The BFF keeps the 16 keys used most recently.
+- A caller gets the copy the BFF holds at once. A copy older than ten seconds (or three times what reading it took) is read again in the background, so only the first caller waits for the server. Failed background refreshes back off for at least ten seconds so a degraded server is never stormed on every poll. The BFF keeps the 48 keys used most recently.
 - `listWorkflows` with a `sort` sorts that copy and returns one page of it. Its page token is `offset:<n>`. The status counts and the total come from the same copy, so a sorted list costs no count call.
 - When more than 10,000 runs match, the BFF does not sort. It returns the rows in the server's order with `sortSkippedReason`, and the grid shows that text.
 - Without a `sort` the BFF passes the server's own page token through, so a list in the server's order pages without any copy.
@@ -76,7 +76,7 @@ The grid keeps the sort in the `sort` URL key (`StartTime:desc`) and the page to
 
 ## Needs Attention
 
-No Visibility filter finds a retrying Activity or a task that no Worker picks up. `getAttention` therefore calls `DescribeWorkflowExecution` for every running run (12 at a time, the 1,500 oldest at most) and keeps the answer for 15 seconds. It reports five kinds:
+No Visibility filter finds a retrying Activity or a task that no Worker picks up. `getAttention` therefore calls `DescribeWorkflowExecution` for running runs (6 at a time, the 150 oldest at most) and keeps the answer for 30 seconds. It reports five kinds:
 
 - `workflow-task-failing`: the pending Workflow Task is on attempt 2 or more. The Workflow code throws or is not deterministic.
 - `no-worker`: a Workflow Task or a first-attempt Activity has been scheduled for more than 30 seconds.
@@ -88,7 +88,7 @@ The sidebar asks for it only while the Temporal service is open.
 
 ## Task Queues
 
-`listTaskQueues` counts running, failed and total runs per queue from the BFF's copy of every run. A queue that only runs Activities has no run of its own, so `#activityRouting` reads the history of two runs per Workflow Type (the one with the longest history and the newest completed one) and maps each Activity Type to its Task Queue. Retrying and pending Activities come from the attention check. Pollers come from `DescribeTaskQueue`, for the Workflow and the Activity queue type; `pollersSupported` is false on a server that does not implement it, and a queue there is `stalled` when the attention check found a task without a Worker.
+`listTaskQueues` counts running, failed and total runs per queue from the BFF's copy of every run, and remembers the assembled answer for 10 seconds. A queue that only runs Activities has no run of its own, so `#activityRouting` reads the history of two runs per Workflow Type (the one with the longest history and the newest completed one) and maps each Activity Type to its Task Queue. Retrying and pending Activities come from the attention check. Pollers come from `DescribeTaskQueue`, for the Workflow and the Activity queue type (capped at the 25 busiest queues, 4 concurrent, stopping after the first `UNIMPLEMENTED`); `pollersSupported` is false on a server that does not implement it, and a queue there is `stalled` when the attention check found a task without a Worker.
 
 In a namespace too large to copy (`complete: false`), the queues are counted from the copy of the running runs, the one the attention check already holds, so `activeWorkflowCount` stays exact and costs no extra read. `failedWorkflowCount` and `totalWorkflowCount` are then `null`: a count from the first page of all runs would be a count of whichever runs the server lists first. The screen shows a dash for them, and the list under a queue is the newest of the counted runs with a link to exactly those runs in Workflows. `runningComplete` is false when even the running runs are more than the BFF copies. The schedule list is remembered for 10 seconds, so a poll of this screen makes no call to the server while the copies are fresh.
 

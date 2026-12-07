@@ -121,6 +121,7 @@ vi.mock("../hooks/use-temporal", () => ({
   useTemporalCapabilities: () => temporalMocks.capabilities(),
   useTemporalNamespaces: () => ({}),
   useTemporalSchedules: (args: unknown) => temporalMocks.schedules(args),
+  useTemporalWorkflowCounts: () => ({}),
   useTemporalWorkflows: (args: unknown) => temporalMocks.workflows(args),
 }));
 
