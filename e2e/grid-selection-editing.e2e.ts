@@ -186,6 +186,56 @@ describe("cell editing", () => {
     );
   });
 
+  it("Escape cancels a cleared edit instead of staging it", async () => {
+    await newPage();
+    await openTable();
+
+    await cell(3, "name").dblclick();
+    await editorInput().waitFor();
+    await editorInput().fill("");
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(300);
+
+    expect(await editorInput().count()).toBe(0);
+    expect(await stagedCellCount()).toBe(0);
+    await expect(cell(3, "name").textContent()).resolves.toBe(
+      "Harbor Logistics",
+    );
+  });
+
+  it("Escape cancels a changed numeric edit instead of staging it", async () => {
+    await newPage();
+    await page.goto(`${baseUrl}/#table=feature_flags&schema=public&view=table`);
+    await cell(0, "rollout").waitFor();
+
+    await cell(0, "rollout").dblclick();
+    await editorInput().waitFor();
+    await editorInput().fill("50");
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(300);
+
+    expect(await editorInput().count()).toBe(0);
+    expect(await stagedCellCount()).toBe(0);
+    await expect(cell(0, "rollout").textContent()).resolves.toBe("25");
+  });
+
+  it("the editor footer's Cancel changes button cancels without staging", async () => {
+    await newPage();
+    await openTable();
+
+    await cell(3, "name").dblclick();
+    await editorInput().waitFor();
+    await editorInput().fill("changed");
+    await page.getByRole("button", { name: /cancel changes/i }).click();
+    await page.waitForTimeout(300);
+
+    expect(await editorInput().count()).toBe(0);
+    expect(await stagedCellCount()).toBe(0);
+    await expect(cell(3, "name").textContent()).resolves.toBe(
+      "Harbor Logistics",
+    );
+  });
+
   it("typing on a focused cell starts editing without losing keystrokes", async () => {
     await newPage();
     await openTable();
