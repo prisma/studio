@@ -627,6 +627,12 @@ function normalizeColumnPinningState(
   );
 }
 
+// Chromium strips the `text/plain` type from a paste event whose clipboard
+// holds an empty string, so an empty paste looks identical to a paste with
+// nothing copied. Tracking the last grid copy lets the grid treat that exact
+// signature as a copied empty value and clear the selection.
+let lastGridCopyText: string | null = null;
+
 export function DataGrid(props: DataGridProps) {
   const {
     pinnedColumnIds,
@@ -1702,6 +1708,7 @@ export function DataGrid(props: DataGridProps) {
 
       event.preventDefault();
       event.clipboardData?.setData("text/plain", text);
+      lastGridCopyText = text;
       showCopyFeedback(
         focusedCell
           ? `td[data-grid-visual-row-index="${focusedCell.rowIndex}"][data-grid-column-id="${CSS.escape(focusedCell.columnId)}"]`
@@ -1728,13 +1735,27 @@ export function DataGrid(props: DataGridProps) {
         return;
       }
 
-      const plainText = event.clipboardData?.getData("text/plain");
+      const clipboardData = event.clipboardData;
+      const plainText = clipboardData?.getData("text/plain") ?? "";
 
-      if (!plainText) {
+      if (plainText === "") {
+        // An empty clipboard only counts as a copied empty value when this
+        // grid copied it: the event carries no clipboard types (Chromium
+        // strips `text/plain` for empty strings) and the last grid copy was
+        // empty. Any other payload — a paste with nothing copied, an image,
+        // or non-text data — leaves the selection untouched.
+        if (
+          lastGridCopyText !== "" ||
+          (clipboardData != null && clipboardData.types.length > 0)
+        ) {
+          return;
+        }
+      } else if (!plainText) {
         return;
       }
 
-      const matrix = parseClipboardMatrix(plainText);
+      const matrix =
+        plainText === "" ? [[]] : parseClipboardMatrix(plainText);
       const changes = buildPasteChanges({
         canWrite: ({ columnId, rowIndex }) => {
           const row = rows[rowIndex];
