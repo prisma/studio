@@ -729,6 +729,106 @@ describe("cell ranges with a pinned column", () => {
   });
 });
 
+describe("copying NULL and empty cells", () => {
+  const prefillClipboard = () =>
+    page.evaluate(() =>
+      navigator.clipboard.writeText("9223372036854775807"),
+    );
+  const readClipboard = () =>
+    page.evaluate(() => navigator.clipboard.readText());
+
+  async function openInfiniteTimestamps() {
+    await page.goto(
+      `${baseUrl}/#table=infinite_timestamps&schema=public&view=table`,
+    );
+    await cell(3, "label").waitFor();
+  }
+
+  const SQL_QUERY = "select null as n, '' as e";
+
+  async function openNullAndEmptySqlResult() {
+    await page.goto(`${baseUrl}/#view=sql`);
+
+    const editor = page.locator(".cm-content");
+    await editor.waitFor();
+    // Insert the query via the clipboard: CodeMirror closeBrackets would
+    // mangle typed quotes.
+    await page.evaluate(
+      (text) => navigator.clipboard.writeText(text),
+      SQL_QUERY,
+    );
+    await editor.click();
+    // The editor starts with a draft; replace it.
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.press("ControlOrMeta+v");
+    await page.getByRole("button", { name: "Run SQL" }).click();
+
+    const resultCell = (row: number, column: string) =>
+      page.locator(
+        `td[data-grid-row-index="${row}"][data-grid-column-id="${column}"]`,
+      );
+    await resultCell(0, "n").waitFor();
+    return resultCell;
+  }
+
+  it("keyboard copy of a NULL cell replaces the clipboard with an empty value", async () => {
+    await newPage();
+    await openInfiniteTimestamps();
+
+    await prefillClipboard();
+    // Row 4 ("null" label) has NULL ts, ts_tz, and day cells.
+    await focusCell(3, "ts");
+    await page.keyboard.press("ControlOrMeta+c");
+
+    await expect(readClipboard()).resolves.toBe("");
+  });
+
+  it("keyboard copy of NULL and empty SQL results replaces the clipboard with empty values", async () => {
+    await newPage();
+    const resultCell = await openNullAndEmptySqlResult();
+
+    // Clicking alone does not focus SQL result cells; a drag selection does.
+    await prefillClipboard();
+    await resultCell(0, "n").hover();
+    await page.mouse.down();
+    await resultCell(0, "e").hover();
+    await page.mouse.up();
+    await page.keyboard.press("ControlOrMeta+c");
+
+    // Both selected result cells are NULL/empty, so the clipboard must hold
+    // two empty tab-separated cells, not the stale value.
+    await expect(readClipboard()).resolves.toBe("\t");
+  });
+
+  it("pasting a copied empty value stages a cleared value in the target cells", async () => {
+    await newPage();
+    await openInfiniteTimestamps();
+
+    await prefillClipboard();
+    await focusCell(3, "ts");
+    await page.keyboard.press("ControlOrMeta+c");
+    await expect(readClipboard()).resolves.toBe("");
+
+    // Paste the copied empty value over two label cells.
+    await cell(0, "label").hover();
+    await page.mouse.down();
+    await cell(1, "label").hover();
+    await page.mouse.up();
+    await page.keyboard.press("ControlOrMeta+v");
+    await page.waitForTimeout(300);
+
+    // Staged only; the test's browser context closes without saving. An
+    // emptied cell renders the app's "(empty string)" placeholder.
+    expect(await stagedCellCount()).toBe(2);
+    await expect(cell(0, "label").textContent()).resolves.toBe(
+      "(empty string)",
+    );
+    await expect(cell(1, "label").textContent()).resolves.toBe(
+      "(empty string)",
+    );
+  });
+});
+
 describe("SQL results grid", () => {
   it("Cmd/Ctrl+A selects every result cell without opening an editor", async () => {
     await newPage();
