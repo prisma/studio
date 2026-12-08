@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { formatDatatypeName } from "./datatype-display";
+import { describeColumnType, formatDatatypeName } from "./datatype-display";
 
 /**
  * Acceptance criteria for displaying PostgreSQL datatype aliases
@@ -71,5 +71,64 @@ describe("formatDatatypeName", () => {
       "bigint",
     );
     expect(formatDatatypeName({ name: "INT8", schema: "main" })).toBe("INT8");
+  });
+});
+
+/**
+ * Acceptance criteria for SQLite declared types vs affinity
+ * (https://github.com/prisma/studio/issues/1386):
+ *
+ * 1. The label is the declared type, kept exactly as written.
+ * 2. The affinity is only returned when it differs from the declared type
+ *    (ignoring case).
+ * 3. Untyped columns fall back to their affinity as the label.
+ * 4. Columns without an affinity (Postgres, MySQL) keep the existing label.
+ * 5. SQL view result columns, whose affinity is their inferred type name,
+ *    get no secondary affinity.
+ */
+describe("describeColumnType", () => {
+  it.each([
+    ["datetime", "NUMERIC", "datetime", "NUMERIC"],
+    ["DateTime", "NUMERIC", "DateTime", "NUMERIC"],
+    ["varchar(255)", "TEXT", "varchar(255)", "TEXT"],
+    ["decimal(10,2)", "NUMERIC", "decimal(10,2)", "NUMERIC"],
+    ["boolean", "NUMERIC", "boolean", "NUMERIC"],
+    ["integer", "INTEGER", "integer", null],
+    ["TEXT", "TEXT", "TEXT", null],
+    ["blob", "BLOB", "blob", null],
+  ])(
+    "labels SQLite %s (%s affinity) as %s with affinity %s",
+    (name, affinity, label, expectedAffinity) => {
+      expect(describeColumnType({ affinity, name, schema: "main" })).toEqual({
+        affinity: expectedAffinity,
+        declaredType: name,
+        label,
+      });
+    },
+  );
+
+  it("falls back to the affinity for untyped SQLite columns", () => {
+    expect(
+      describeColumnType({ affinity: "BLOB", name: "", schema: "main" }),
+    ).toEqual({ affinity: "BLOB", declaredType: null, label: "BLOB" });
+  });
+
+  it("keeps the existing label for dialects without an affinity", () => {
+    expect(describeColumnType({ name: "int8", schema: "pg_catalog" })).toEqual({
+      affinity: null,
+      declaredType: "int8",
+      label: "bigint",
+    });
+    expect(describeColumnType({ name: "varchar", schema: "studio" })).toEqual({
+      affinity: null,
+      declaredType: "varchar",
+      label: "varchar",
+    });
+  });
+
+  it("adds no affinity for SQL view result columns", () => {
+    expect(
+      describeColumnType({ affinity: "text", name: "text", schema: "sql" }),
+    ).toEqual({ affinity: null, declaredType: "text", label: "text" });
   });
 });

@@ -26,6 +26,7 @@ These instructions apply to the `@prisma/studio-core` package.
 - The app is pre-seeded at startup.
 - The demo database is ephemeral and resets when the demo process stops.
 - Seed data lives in `demo/ppg-dev/seed-database.ts` (`seedDatabase`). Add/adjust seed data when needed to reproduce scenarios.
+- The main demo is Postgres-only. For SQLite-only behaviour, run `pnpm demo:sqlite` (default port 4330, `STUDIO_DEMO_PORT` to change it): Studio with the SQLite adapter over an in-memory `bun:sqlite` database seeded from `demo/sqlite-dev/seed.sql`, or an existing file via `STUDIO_SQLITE_DEMO_DB`. It builds assets once at startup, so restart it after changes. E2E tests that need it start their own copy (see `e2e/sqlite-declared-types.e2e.ts`) or use `STUDIO_SQLITE_E2E_URL`.
 
 ## Important Guardrails
 
