@@ -1,5 +1,6 @@
 import { isDeepEqual } from "remeda";
 
+import type { Column } from "../../../../data/adapter";
 import type { TableUiState } from "../../context";
 
 // Parses decimal text into a canonical "±significant digits × 10^exponent"
@@ -42,15 +43,26 @@ function canonicalDecimalKey(text: string): string | null {
 // retyping the displayed value must clear the staged change instead of
 // staging a no-op rewrite of the same value in another representation. A
 // typed string therefore also compares equal to a persisted number with the
-// same value. The texts are compared as exact decimal values, never through
-// Number: rounding the draft first would clear real edits such as
-// "1.0000000000000001" staged over a persisted 1.
-function isSameCellValue(persisted: unknown, value: unknown) {
+// same value — but only in numeric columns: JSON cells can legitimately
+// change their type (editing the number 1 to the JSON text "1" submits the
+// string "1" through JSON.parse), and that edit must stay staged. The texts
+// are compared as exact decimal values, never through Number: rounding the
+// draft first would clear real edits such as "1.0000000000000001" staged
+// over a persisted 1.
+function isSameCellValue(
+  persisted: unknown,
+  value: unknown,
+  column: Column | undefined,
+) {
   if (isDeepEqual(persisted, value)) {
     return true;
   }
 
-  if (typeof persisted === "number" && typeof value === "string") {
+  if (
+    column?.datatype.group === "numeric" &&
+    typeof persisted === "number" &&
+    typeof value === "string"
+  ) {
     const persistedKey = canonicalDecimalKey(String(persisted));
 
     return persistedKey !== null && persistedKey === canonicalDecimalKey(value);
@@ -62,13 +74,14 @@ function isSameCellValue(persisted: unknown, value: unknown) {
 export function upsertStagedCellUpdate(
   stagedUpdates: NonNullable<TableUiState["stagedUpdates"]>,
   args: {
+    column: Column | undefined;
     columnName: string;
     row: Record<string, unknown>;
     rowId: string;
     value: unknown;
   },
 ) {
-  const { columnName, row, rowId, value } = args;
+  const { column, columnName, row, rowId, value } = args;
   const nextStagedUpdates = [...stagedUpdates];
   const existingIndex = nextStagedUpdates.findIndex(
     (stagedUpdate) => stagedUpdate.rowId === rowId,
@@ -77,7 +90,7 @@ export function upsertStagedCellUpdate(
   const baseRow = existing?.row ?? row;
   const nextChanges = { ...(existing?.changes ?? {}) };
 
-  if (isSameCellValue(baseRow[columnName], value)) {
+  if (isSameCellValue(baseRow[columnName], value, column)) {
     delete nextChanges[columnName];
   } else {
     nextChanges[columnName] = value;
@@ -112,6 +125,7 @@ export function upsertStagedRowUpdates(
     changes: Record<string, unknown>;
     row: Record<string, unknown>;
   }>,
+  columns: Record<string, Column>,
 ) {
   let nextStagedUpdates = stagedUpdates;
 
@@ -124,6 +138,7 @@ export function upsertStagedRowUpdates(
 
     for (const [columnName, value] of Object.entries(update.changes)) {
       nextStagedUpdates = upsertStagedCellUpdate(nextStagedUpdates, {
+        column: columns[columnName],
         columnName,
         row: update.row,
         rowId,

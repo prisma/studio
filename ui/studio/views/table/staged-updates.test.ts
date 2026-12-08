@@ -1,17 +1,47 @@
 import { describe, expect, it } from "vitest";
 
+import type { Column, DataTypeGroup } from "../../../../data/adapter";
 import {
   upsertStagedCellUpdate,
   upsertStagedRowUpdates,
 } from "./staged-updates";
 
+function createColumn(group: DataTypeGroup, name = "count"): Column {
+  return {
+    datatype: {
+      group,
+      isArray: false,
+      isNative: true,
+      name,
+      options: [],
+      schema: "pg_catalog",
+    },
+    defaultValue: null,
+    fkColumn: null,
+    fkSchema: null,
+    fkTable: null,
+    isAutoincrement: false,
+    isComputed: false,
+    isRequired: false,
+    name,
+    nullable: true,
+    pkPosition: null,
+    schema: "public",
+    table: "decimals",
+  };
+}
+
 function stage(args: {
+  column?: Column;
   columnName?: string;
   row: Record<string, unknown>;
   value: unknown;
 }) {
+  const columnName = args.columnName ?? "count";
+
   return upsertStagedCellUpdate([], {
-    columnName: args.columnName ?? "count",
+    column: args.column ?? createColumn("numeric", columnName),
+    columnName,
     row: args.row,
     rowId: "row-1",
     value: args.value,
@@ -62,6 +92,21 @@ describe("upsertStagedCellUpdate", () => {
         value: "1.5",
       }),
     ).toEqual([]);
+  });
+
+  it("keeps a JSON type change staged instead of treating it as a numeric no-op", () => {
+    // Editing a JSON cell holding the number 1 to the JSON text "1"
+    // submits the primitive string "1" through JSON.parse. That type
+    // change is a real edit, so only numeric columns may treat a string
+    // as equal to a persisted number.
+    expect(
+      stage({
+        column: createColumn("json", "data"),
+        columnName: "data",
+        row: { data: 1 },
+        value: "1",
+      }),
+    ).toEqual([{ changes: { data: "1" }, row: { data: 1 }, rowId: "row-1" }]);
   });
 
   it("stages a numeric text change that differs from the persisted number", () => {
@@ -169,6 +214,11 @@ describe("upsertStagedCellUpdate", () => {
 });
 
 describe("upsertStagedRowUpdates", () => {
+  const columns = {
+    count: createColumn("numeric", "count"),
+    price: createColumn("numeric", "price"),
+  };
+
   it("stages each cell change for rows with an id", () => {
     expect(
       upsertStagedRowUpdates(
@@ -183,6 +233,7 @@ describe("upsertStagedRowUpdates", () => {
             row: { count: 1 },
           },
         ],
+        columns,
       ),
     ).toEqual([
       {
@@ -203,6 +254,7 @@ describe("upsertStagedRowUpdates", () => {
             row: { __ps_rowid: 1, count: 1 },
           },
         ],
+        columns,
       ),
     ).toEqual([]);
   });

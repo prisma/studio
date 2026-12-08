@@ -986,6 +986,7 @@ export function ActiveTableView(_props: ViewProps) {
 
     setStagedUpdates((previous) =>
       upsertStagedCellUpdate(previous, {
+        column,
         columnName: column.name,
         row,
         rowId,
@@ -1361,7 +1362,11 @@ export function ActiveTableView(_props: ViewProps) {
     }
 
     setStagedUpdates((previous) =>
-      upsertStagedRowUpdates(previous, [...rowChangesById.values()]),
+      upsertStagedRowUpdates(
+        previous,
+        [...rowChangesById.values()],
+        activeTable.columns,
+      ),
     );
 
     toast.success(

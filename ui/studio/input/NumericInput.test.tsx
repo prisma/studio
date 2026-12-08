@@ -220,6 +220,29 @@ describe("NumericInput", () => {
     harness.cleanup();
   });
 
+  it("rejects a long invalid draft without quadratic backtracking", () => {
+    // `\d+\.?\d*` let `\d+` and `\d*` divide the same digits between them,
+    // so a draft of thousands of digits followed by a stray character took
+    // seconds to reject, blocking the synchronous save. The dot group owns
+    // the dot now, so the same draft is rejected immediately.
+    const draft = `1${"9".repeat(30000)}x`;
+    const onSubmit = vi.fn();
+    const harness = renderNumericInput({ onSubmit, value: 1 });
+    const start = performance.now();
+
+    act(() => {
+      inputText(harness.input, draft);
+    });
+    act(() => {
+      pressEnter(harness.input);
+    });
+
+    expect(performance.now() - start).toBeLessThan(1000);
+    expect(onSubmit).not.toHaveBeenCalled();
+
+    harness.cleanup();
+  });
+
   it("rejects non-numeric text with a validation message and stages nothing", () => {
     // Reproduces prisma/studio#1361 and PRS-1221: non-numeric text must
     // neither be written as NaN (which reached the database as NULL for

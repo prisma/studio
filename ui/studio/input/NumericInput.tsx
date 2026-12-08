@@ -8,7 +8,12 @@ import type { CellEditNavigationDirection } from "./get-input";
 import { InputActions } from "./InputActions";
 import { useInput } from "./use-input";
 
-const DECIMAL_LITERAL_PATTERN = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/;
+// `\d+\.?\d*` would let `\d+` and `\d*` divide the same digits between
+// them, so rejecting a long invalid draft (thousands of digits followed by
+// a stray character) backtracked quadratically and blocked the editor for
+// seconds. Making the dot group own the dot accepts the same literals but
+// backtracks linearly.
+const DECIMAL_LITERAL_PATTERN = /^[+-]?(\d+(?:\.\d*)?|\.\d+)([eE][+-]?\d+)?$/;
 
 // Rewrites a validated draft that denotes an integer into plain digits by
 // moving the decimal point exactly ("1e3" → "1000", "1000.0" → "1000").
