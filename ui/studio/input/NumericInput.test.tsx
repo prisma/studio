@@ -38,7 +38,35 @@ function createNumericAffinityColumn(): Column {
   } as Column;
 }
 
+function createYearColumn(): Column {
+  // Mirrors a MySQL `year` column: numeric group with a YYYY format.
+  return {
+    datatype: {
+      format: "YYYY",
+      group: "numeric",
+      isArray: false,
+      isNative: true,
+      name: "year",
+      options: [],
+      schema: "db",
+    },
+    defaultValue: null,
+    fkColumn: null,
+    fkSchema: null,
+    fkTable: null,
+    isAutoincrement: false,
+    isComputed: false,
+    isRequired: false,
+    name: "value",
+    nullable: true,
+    pkPosition: null,
+    schema: "db",
+    table: "things",
+  } as Column;
+}
+
 function renderNumericInput(args: {
+  column?: Column;
   onSubmit: (value: unknown) => void;
   value: unknown;
 }) {
@@ -49,7 +77,7 @@ function renderNumericInput(args: {
   act(() => {
     root.render(
       <NumericInput
-        column={createNumericAffinityColumn()}
+        column={args.column ?? createNumericAffinityColumn()}
         context="edit"
         onSubmit={args.onSubmit}
         readonly={false}
@@ -185,6 +213,47 @@ describe("NumericInput", () => {
     expect(onSubmit).toHaveBeenCalledWith("0");
 
     harness.cleanup();
+  });
+
+  it("submits a YEAR zero draft as the number 0 instead of the string '0'", () => {
+    // MySQL reads the string '0' in a YEAR column as the two-digit year
+    // 2000, while numeric 0 stores 0000. Nonzero YEAR drafts keep their
+    // text form.
+    const onSubmit = vi.fn();
+    const harness = renderNumericInput({
+      column: createYearColumn(),
+      onSubmit,
+      value: 1901,
+    });
+
+    act(() => {
+      inputText(harness.input, "0");
+    });
+    act(() => {
+      pressEnter(harness.input);
+    });
+
+    expect(onSubmit).toHaveBeenCalledWith(0);
+
+    harness.cleanup();
+
+    const nonzeroOnSubmit = vi.fn();
+    const nonzeroHarness = renderNumericInput({
+      column: createYearColumn(),
+      onSubmit: nonzeroOnSubmit,
+      value: 2000,
+    });
+
+    act(() => {
+      inputText(nonzeroHarness.input, "1901");
+    });
+    act(() => {
+      pressEnter(nonzeroHarness.input);
+    });
+
+    expect(nonzeroOnSubmit).toHaveBeenCalledWith("1901");
+
+    nonzeroHarness.cleanup();
   });
 
   it("rejects hex-style literals instead of staging them as text", () => {

@@ -160,7 +160,23 @@ export function NumericInput(props: NumericInputProps) {
         // applies the column's own scale. Drafts that denote an integer are
         // rewritten to plain digits because PostgreSQL's integer columns
         // reject exponent and decimal-point forms ("1e3", "1000.0").
-        onSubmit(getPlainIntegerText(trimmedValue) ?? trimmedValue);
+        const submitted = getPlainIntegerText(trimmedValue) ?? trimmedValue;
+
+        // MySQL reads the string '0' in a YEAR column as the two-digit year
+        // 2000, while numeric 0 stores 0000. A YEAR zero draft is therefore
+        // submitted as the number 0; the YEAR range (0-2155) fits a 64-bit
+        // float exactly, so the submission loses nothing.
+        if (
+          column.datatype.group === "numeric" &&
+          column.datatype.format === "YYYY" &&
+          /^-?0$/.test(submitted)
+        ) {
+          onSubmit(0);
+
+          return true;
+        }
+
+        onSubmit(submitted);
 
         return true;
       }
