@@ -30,11 +30,19 @@ function getPlainIntegerText(draft: string): string | null {
   }
 
   const digits = intPart + fracPart;
+
+  // Zero with any exponent is zero. Checking before expanding the exponent
+  // keeps a draft like "0e999…9" from building an enormous string, where
+  // Number(exponent) overflows to Infinity and "0".repeat throws.
+  if (/^0*$/.test(digits)) {
+    return `${sign}0`;
+  }
+
   const point =
     intPart.length + (exponentPart === undefined ? 0 : Number(exponentPart));
 
   if (point < 0) {
-    return /^0*$/.test(digits) ? `${sign}0` : null;
+    return null;
   }
 
   const whole =

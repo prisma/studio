@@ -74,9 +74,9 @@ describe("upsertStagedCellUpdate", () => {
   });
 
   it("keeps the staged change when the persisted integer is above 2^53", () => {
-    // A persisted number above 2^53 is not exactly representable, so a
-    // typed value that merely rounds to it may still be a real edit and
-    // must stay staged.
+    // The comparison is exact, so a distinct typed value stays staged even
+    // though a 64-bit float cannot hold the difference. The database gets
+    // the final say.
     expect(
       stage({
         row: { count: 9007199254740992 },
@@ -102,6 +102,69 @@ describe("upsertStagedCellUpdate", () => {
     ).toEqual([
       { changes: { count: "0x1F" }, row: { count: 1 }, rowId: "row-1" },
     ]);
+  });
+  it("keeps a staged change whose draft differs beyond the persisted number's precision", () => {
+    // Number("1.0000000000000001") is 1, so a comparison through Number
+    // once cleared this real edit over a persisted 1. The texts are
+    // compared as exact decimal values instead, so the draft stays staged
+    // and the database gets the final say.
+    expect(
+      stage({
+        row: { count: 1 },
+        value: "1.0000000000000001",
+      }),
+    ).toEqual([
+      {
+        changes: { count: "1.0000000000000001" },
+        row: { count: 1 },
+        rowId: "row-1",
+      },
+    ]);
+
+    expect(
+      stage({
+        columnName: "price",
+        row: { price: 1.5 },
+        value: "1.5000000000000001",
+      }),
+    ).toEqual([
+      {
+        changes: { price: "1.5000000000000001" },
+        row: { price: 1.5 },
+        rowId: "row-1",
+      },
+    ]);
+  });
+
+  it("clears staged alternate spellings of the persisted number", () => {
+    expect(
+      stage({
+        row: { count: 1000 },
+        value: "1e3",
+      }),
+    ).toEqual([]);
+
+    expect(
+      stage({
+        row: { count: 1 },
+        value: "+1",
+      }),
+    ).toEqual([]);
+
+    expect(
+      stage({
+        columnName: "price",
+        row: { price: 0.5 },
+        value: ".5",
+      }),
+    ).toEqual([]);
+
+    expect(
+      stage({
+        row: { count: 0 },
+        value: `0e${"9".repeat(400)}`,
+      }),
+    ).toEqual([]);
   });
 });
 

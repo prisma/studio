@@ -167,6 +167,26 @@ describe("NumericInput", () => {
     }
   });
 
+  it("submits a zero draft with a huge exponent as plain zero instead of throwing", () => {
+    // "0e999…9" validates (it is a finite number, 0), but expanding its
+    // exponent once overflowed Number(exponent) to Infinity and made
+    // "0".repeat throw a RangeError. Zero with any exponent is simply
+    // zero, so the check runs before the expansion.
+    const onSubmit = vi.fn();
+    const harness = renderNumericInput({ onSubmit, value: 1 });
+
+    act(() => {
+      inputText(harness.input, `0e${"9".repeat(400)}`);
+    });
+    act(() => {
+      pressEnter(harness.input);
+    });
+
+    expect(onSubmit).toHaveBeenCalledWith("0");
+
+    harness.cleanup();
+  });
+
   it("rejects hex-style literals instead of staging them as text", () => {
     // `Number("0x1F")` is 31, but the staged text "0x1F" would sit as TEXT
     // under SQLite's NUMERIC affinity (PRS-1221) and make PostgreSQL's

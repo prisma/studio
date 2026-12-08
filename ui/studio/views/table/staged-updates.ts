@@ -2,26 +2,58 @@ import { isDeepEqual } from "remeda";
 
 import type { TableUiState } from "../../context";
 
+// Parses decimal text into a canonical "±significant digits × 10^exponent"
+// key at the string level. Leading and trailing zeros are stripped and the
+// decimal point's position becomes the exponent, so alternate spellings of
+// one value share a key ("1", "1.0", "1e0", "0.5", ".5" all differ only in
+// representation). Digits never convert through Number, so values beyond
+// the 64-bit float's precision keep their exact value, and the exponent is
+// only ever compared, never expanded into a string. Every zero spelling
+// ("-0", "0.000", "0e999…9") is "0". Returns null for non-decimal text.
+function canonicalDecimalKey(text: string): string | null {
+  const match = /^([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/.exec(text);
+
+  if (match === null) {
+    return null;
+  }
+
+  const [, sign, intPart = "", fracPart = "", exponentPart] = match;
+
+  if (intPart === "" && fracPart === "") {
+    return null;
+  }
+
+  const digits = intPart + fracPart;
+  const point =
+    intPart.length + (exponentPart === undefined ? 0 : Number(exponentPart));
+  const withoutLeadingZeros = digits.replace(/^0+/, "");
+
+  if (withoutLeadingZeros === "") {
+    return "0";
+  }
+
+  const significant = withoutLeadingZeros.replace(/0+$/, "");
+  const leadingDropped = digits.length - withoutLeadingZeros.length;
+
+  return `${sign === "-" ? "-" : ""}${significant}e${point - leadingDropped - significant.length}`;
+}
+
 // The numeric editor stages text, but integer and float cells hold numbers:
 // retyping the displayed value must clear the staged change instead of
 // staging a no-op rewrite of the same value in another representation. A
 // typed string therefore also compares equal to a persisted number with the
-// same value. The comparison only rounds through Number when the persisted
-// number is exactly representable, so a typed value that merely rounds to
-// the persisted number cannot discard a real edit.
+// same value. The texts are compared as exact decimal values, never through
+// Number: rounding the draft first would clear real edits such as
+// "1.0000000000000001" staged over a persisted 1.
 function isSameCellValue(persisted: unknown, value: unknown) {
   if (isDeepEqual(persisted, value)) {
     return true;
   }
 
   if (typeof persisted === "number" && typeof value === "string") {
-    const parsed = Number(value);
+    const persistedKey = canonicalDecimalKey(String(persisted));
 
-    return (
-      Number.isFinite(parsed) &&
-      parsed === persisted &&
-      (!Number.isInteger(persisted) || Number.isSafeInteger(persisted))
-    );
+    return persistedKey !== null && persistedKey === canonicalDecimalKey(value);
   }
 
   return false;
