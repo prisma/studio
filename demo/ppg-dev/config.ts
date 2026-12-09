@@ -44,6 +44,18 @@ function parseOptionalBooleanEnv(
   return undefined;
 }
 
+/**
+ * Whether the demo page URL asks to render Studio under `React.StrictMode`
+ * (`?strict=1`). Off by default so the demo matches production rendering.
+ */
+export function isDemoStrictModeRequested(search: string): boolean {
+  return (
+    parseOptionalBooleanEnv(
+      new URLSearchParams(search).get("strict") ?? undefined,
+    ) ?? false
+  );
+}
+
 export function resolveDemoAiEnabled(args: {
   anthropicApiKey?: string;
   envValue?: string;

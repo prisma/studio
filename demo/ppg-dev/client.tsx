@@ -1,9 +1,10 @@
+import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
 import type { Adapter } from "../../data/adapter";
 import { createStudioBFFClient } from "../../data/bff";
 import { createPostgresAdapter } from "../../data/postgres-core";
-import type { DemoConfig } from "./config";
+import { type DemoConfig, isDemoStrictModeRequested } from "./config";
 import { DemoApp } from "./DemoShell";
 import { createNoDatabaseAdapter } from "./no-database-adapter";
 
@@ -51,7 +52,7 @@ async function bootstrap(): Promise<void> {
     adapter = createNoDatabaseAdapter();
   }
 
-  root.render(
+  const app = (
     <DemoApp
       adapter={adapter}
       bootId={config.bootId}
@@ -61,8 +62,15 @@ async function bootstrap(): Promise<void> {
       seededAt={config.seededAt}
       aiEnabled={config.ai?.enabled === true}
       streamsUrl={config.streams?.url}
-    />,
+    />
   );
+
+  const strictMode = isDemoStrictModeRequested(window.location.search);
+
+  // Lets QA and e2e tests confirm which render mode the page is using.
+  document.documentElement.dataset.studioDemoStrictMode = String(strictMode);
+
+  root.render(strictMode ? <StrictMode>{app}</StrictMode> : app);
 }
 function LoadingState() {
   return (

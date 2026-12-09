@@ -26,6 +26,7 @@ These instructions apply to the `@prisma/studio-core` package.
 - The app is pre-seeded at startup.
 - The demo database is ephemeral and resets when the demo process stops.
 - Seed data lives in `demo/ppg-dev/seed-database.ts` (`seedDatabase`). Add/adjust seed data when needed to reproduce scenarios.
+- To render Studio under `React.StrictMode` (as a Next.js dev host does), open the demo with `?strict=1`, for example `http://localhost:4310/?strict=1#view=sql`. Without it, the demo renders without StrictMode. `<html data-studio-demo-strict-mode>` shows which mode is active.
 
 ## Important Guardrails
 
@@ -73,10 +74,13 @@ Every change, however small, ends with evidence that it works. This is a require
 - **Don't lean on broken suites.** If tests that cover the area you changed already fail on `main` (for example parts of the heavy table suite), they give no signal. Say so, then fix them or add coverage that runs. Never count them as verification.
 - **Manual checks are checks, not proof.** Driving the demo by hand or with a browser tool is useful, but turn what you verified into an automated test, or report it explicitly as "checked by hand only".
 - **Test every place the code runs.** When you change a shared component (for example `DataGrid`, used by the table view and the SQL view), check each view that uses it.
+- **Reproduce on the database where the bug lives.** The demo only runs Postgres, and adapters behave differently (SQLite type affinity, Postgres-only fallbacks). For a bug in shared `data/` code, check each dialect, and reproduce non-Postgres cases in a real-database data test (`node:sqlite`, PGlite, or MySQL) rather than counting a Postgres demo run as proof either way.
 - **Keep demo data clean.** If verification stages edits, discard them. Never press Save on data you did not intend to change.
 - **Review dependency changes.** Adding or upgrading a package can re-resolve unrelated versions in `pnpm-lock.yaml`. Read the lockfile diff and report any unrelated version changes instead of letting them slip into the change.
 - **Lint the whole repo.** Run `pnpm lint` on the whole repository, not only the files you touched, and confirm it reports 0 errors before you report done or push. Test files (`*.test.ts(x)`, `e2e/*.e2e.ts`) count as changed files: lint, type-check and review them like source.
-- **Report the evidence honestly.** When you finish, list what is proven by a test that failed first, what was only checked by hand, and what is not covered (other views, browsers, operating systems, light and dark mode, screen readers). Put the same list in the PR description, with the failing output from before the change and the passing output after it, so reviewers don't have to take it on trust.
+- **A PR isn't done until CI is green.** The `ci` workflow (`typecheck`, `lint`, `test`, `build`, `test (mysql)`) runs on every PR. Local runs don't replace it: link the green run, and if a check is red, fix it rather than explaining it away. Don't add lint warnings; the `lint` check caps them, and if you fix some, lower `LINT_MAX_WARNINGS` in `.github/workflows/ci.yml`.
+- **Report the evidence honestly.** When you finish, list what is proven by a test that failed first, what was only checked by hand, and what is not covered (other views, browsers, operating systems, light and dark mode, screen readers).
+- **Put the evidence in the PR.** Paste the fail-before and pass-after test output, and screenshots for UI changes, into the PR description. Human reviewers can't see your session.
 
 ## Keep each change to its issue
 

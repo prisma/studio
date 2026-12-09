@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   buildDemoConfig,
+  isDemoStrictModeRequested,
   resolveDemoAiEnabled,
   resolveDemoDatabaseLabel,
   resolveDemoDocumentTitle,
@@ -225,5 +226,25 @@ describe("resolveDemoDocumentTitle", () => {
   it("turns the tab title off with a false value, as an embedding host would", () => {
     expect(resolveDemoDocumentTitle("0")).toBe(false);
     expect(resolveDemoDocumentTitle("false")).toBe(false);
+  });
+});
+
+describe("isDemoStrictModeRequested", () => {
+  it("is off by default", () => {
+    expect(isDemoStrictModeRequested("")).toBe(false);
+    expect(isDemoStrictModeRequested("?table=users")).toBe(false);
+  });
+
+  it("turns on for truthy strict query values", () => {
+    expect(isDemoStrictModeRequested("?strict=1")).toBe(true);
+    expect(isDemoStrictModeRequested("?strict=true")).toBe(true);
+    expect(isDemoStrictModeRequested("?foo=bar&strict=ON")).toBe(true);
+  });
+
+  it("stays off for falsy or unknown strict query values", () => {
+    expect(isDemoStrictModeRequested("?strict=0")).toBe(false);
+    expect(isDemoStrictModeRequested("?strict=false")).toBe(false);
+    expect(isDemoStrictModeRequested("?strict=")).toBe(false);
+    expect(isDemoStrictModeRequested("?strict=maybe")).toBe(false);
   });
 });

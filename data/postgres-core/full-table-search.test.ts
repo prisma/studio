@@ -277,4 +277,38 @@ describe("postgres-core/full-table-search", () => {
       value: "10:56:00",
     });
   });
+
+  it.each([
+    ["nil", "00000000-0000-0000-0000-000000000000"],
+    ["max", "ffffffff-ffff-ffff-ffff-ffffffffffff"],
+    ["v7", "01932c07-2a4b-7c3e-8f5a-1b2c3d4e5f60"],
+    ["non-rfc version and variant", "12345678-1234-0234-c234-123456789abc"],
+    ["uppercase", "A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11"],
+  ])("adds a uuid equality predicate for a %s uuid (PRS-1280)", (_, value) => {
+    const plan = buildFullTableSearchPlan({
+      searchTerm: `  ${value}  `,
+      table: createTable(),
+    });
+
+    expect(plan.predicates).toContainEqual({
+      column: "id",
+      kind: "uuid-equals",
+      value,
+    });
+  });
+
+  it.each([
+    ["not a uuid", "not-a-uuid"],
+    ["one character short", "00000000-0000-0000-0000-00000000000"],
+    ["braces", "{00000000-0000-0000-0000-000000000000}"],
+  ])("adds no uuid equality predicate for %s (PRS-1280)", (_, value) => {
+    const plan = buildFullTableSearchPlan({
+      searchTerm: value,
+      table: createTable(),
+    });
+
+    expect(
+      plan.predicates.some((predicate) => predicate.kind === "uuid-equals"),
+    ).toBe(false);
+  });
 });

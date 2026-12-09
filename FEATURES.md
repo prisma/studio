@@ -232,6 +232,11 @@ When Studio reads PostgreSQL data through the `postgres.js` executor, `date` and
 This keeps table cells, copies, and other row-backed UI surfaces from drifting with the host machine timezone, so a stored PostgreSQL timestamp is shown as the value that was actually written.
 Values outside the JavaScript `Date` range, such as `infinity`, `-infinity` and BC dates, keep their exact Postgres text, so one of them can never blank a table or break a SQL query. You can type them into the cell editor, and date filters accept `infinity` and `-infinity` with any comparison operator.
 
+## Binary Values Shown as Hex
+
+Binary columns (PostgreSQL `bytea`, the MySQL/MariaDB `blob` and `binary` family, and SQLite `BLOB`) show their bytes as `\x`-prefixed hex, like `\x48656c6c6f`, in the table view; SQL query results keep the value as the driver delivers it. That is the same form psql and pgAdmin use, so values can be compared directly, and it is lossless.
+Long values are cut short in the cell with the total byte count. Cell, range and row copies carry the full hex, as do CSV and Markdown selection exports; JSON export keeps the raw Buffer JSON, so scripts get the machine-readable form. Studio decides by the column type, so a JSON column that merely contains a Buffer-shaped object is shown as JSON. The hex formatting is display-only: editing other columns of the row leaves the bytes untouched.
+
 ## Command Palette
 
 `Cmd/Ctrl+K` opens a compact Studio command palette that immediately focuses search and filters available actions as you type.
@@ -265,6 +270,11 @@ That SQL lint does not block the initial apply, so advanced filters can execute 
 The picker keeps readable database type names like `timestamptz`, and the pill row stays in place while the data grid scrolls, wraps across lines when needed, and keeps applied filters encoded in the URL hash for shareable views.
 Filter pill controls also declare their own sizing, font, and control resets so embedded host products cannot distort the pill layout with global button/input CSS.
 When users switch to a different table and later come back, the inline pills resync from the current URL state instead of reviving stale per-table drafts that are no longer applied.
+
+## Filtering and Searching by UUID
+
+If you can see a UUID in the grid, you can filter and search by it. Studio accepts any UUID in the standard 8-4-4-4-12 hex form, in any letter case and with surrounding spaces ignored, including the nil UUID `00000000-0000-0000-0000-000000000000`, the max UUID, UUIDv7 and IDs from tools that do not set the RFC version bits.
+On Postgres, an `=` or `!=` filter on a uuid column compares it as a uuid rather than as text, so letter case does not affect the comparison: `=` includes the row with the supplied UUID and `!=` excludes it, and the primary-key index can serve the lookup. SQLite has no native uuid type, so matching there is an exact text comparison: enter the value in the letter case it is stored with. Values that are not UUIDs, such as `not-a-uuid` or one a character short, still get a clear warning on the filter pill.
 
 ## AI-Assisted Table Filters
 

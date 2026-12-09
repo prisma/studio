@@ -1,7 +1,7 @@
 import "vitest-canvas-mock";
 
 import { EditorView } from "@codemirror/view";
-import { act } from "react";
+import { act, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -444,13 +444,26 @@ function selectResultRow(
   });
 }
 
-function renderSqlView() {
+// Set per suite run so every SqlView test also runs under React.StrictMode,
+// as Studio does inside a Next.js dev host (prisma/studio#1563).
+let renderInStrictMode = false;
+
+function renderSqlView(args?: { strictMode?: boolean }) {
+  const strictMode = args?.strictMode ?? renderInStrictMode;
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
 
   act(() => {
-    root.render(<SqlView />);
+    root.render(
+      strictMode ? (
+        <StrictMode>
+          <SqlView />
+        </StrictMode>
+      ) : (
+        <SqlView />
+      ),
+    );
   });
 
   return {
@@ -481,7 +494,15 @@ beforeEach(() => {
   });
 });
 
-describe("SqlView", () => {
+function sqlViewSuite({ strictMode }: { strictMode: boolean }) {
+  beforeEach(() => {
+    renderInStrictMode = strictMode;
+  });
+
+  afterEach(() => {
+    renderInStrictMode = false;
+  });
+
   it("hides SQL AI controls and visualization affordances without llm", async () => {
     const { adapter } = createAdapterMock();
     const studio = createStudioMock(adapter);
@@ -2036,7 +2057,9 @@ describe("SqlView", () => {
 
     const harness = renderSqlView();
 
-    expect(mockEditorFocus).toHaveBeenCalledTimes(1);
+    // The CodeMirror mock creates its editor on every render, and StrictMode
+    // renders twice.
+    expect(mockEditorFocus).toHaveBeenCalledTimes(strictMode ? 2 : 1);
     expect(mockEditorDispatch).toHaveBeenCalledWith({
       selection: {
         anchor: "select * from ".length,
@@ -2399,5 +2422,148 @@ select 2 as two;`;
     expect(editor.value).toBe("select * from public.organizations limit 7;");
 
     harness.cleanup();
+  });
+}
+
+describe.each([{ strictMode: false }, { strictMode: true }])(
+  "SqlView (strictMode: $strictMode)",
+  ({ strictMode }) => {
+    sqlViewSuite({ strictMode });
+  },
+);
+
+describe("SqlView under React.StrictMode", () => {
+  it("completes SQL runs when rendered under React StrictMode", async () => {
+    const { adapter, rawSpy } = createAdapterMock();
+    useStudioMock.mockReturnValue(createStudioMock(adapter));
+
+    const harness = renderSqlView({ strictMode: true });
+
+    const findButton = (label: string) =>
+      [...harness.container.querySelectorAll("button")].find((button) =>
+        button.textContent?.includes(label),
+      );
+    const runButton = findButton("Run SQL");
+
+    if (!runButton) {
+      throw new Error("SQL view controls not rendered");
+    }
+
+    act(() => {
+      runButton.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+
+    await waitFor(() => {
+      return (
+        harness.container.textContent?.includes("1 row(s) returned") ?? false
+      );
+    });
+
+    expect(rawSpy).toHaveBeenCalledTimes(1);
+    expect(rawSpy.mock.calls[0]?.[1]?.abortSignal.aborted).toBe(false);
+    expect(findButton("Cancel")).toBeUndefined();
+    expect(findButton("Run SQL")).toBeDefined();
+
+    harness.cleanup();
+  });
+
+  it("cancels and re-runs SQL when rendered under React StrictMode", async () => {
+    let callCount = 0;
+    const raw: Adapter["raw"] = async (_details, options) => {
+      callCount += 1;
+
+      if (callCount === 1) {
+        return await new Promise((resolve) => {
+          options.abortSignal.addEventListener("abort", () => {
+            const error = new Error("aborted") as AdapterError;
+            error.name = "AbortError";
+            resolve([error]);
+          });
+        });
+      }
+
+      return [
+        null,
+        {
+          query: { parameters: [], sql: "select 1 as one" },
+          rowCount: 1,
+          rows: [{ one: 1 }],
+        },
+      ];
+    };
+    const { adapter } = createAdapterMock({ raw });
+    useStudioMock.mockReturnValue(createStudioMock(adapter));
+
+    const harness = renderSqlView({ strictMode: true });
+    const findButton = (label: string) =>
+      [...harness.container.querySelectorAll("button")].find((button) =>
+        button.textContent?.includes(label),
+      );
+    const clickButton = (label: string) => {
+      const button = findButton(label);
+
+      if (!button) {
+        throw new Error(`Expected ${label} button`);
+      }
+
+      act(() => {
+        button.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      });
+    };
+
+    clickButton("Run SQL");
+    await waitFor(() => Boolean(findButton("Cancel")) && callCount === 1);
+
+    clickButton("Cancel");
+    await waitFor(() => {
+      return (
+        harness.container.textContent?.includes("Query cancelled.") ?? false
+      );
+    });
+    expect(findButton("Run SQL")).toBeDefined();
+
+    clickButton("Run SQL");
+    await waitFor(() => {
+      return (
+        harness.container.textContent?.includes("1 row(s) returned") ?? false
+      );
+    });
+    expect(callCount).toBe(2);
+    expect(findButton("Cancel")).toBeUndefined();
+    expect(findButton("Run SQL")).toBeDefined();
+
+    harness.cleanup();
+  });
+
+  it("aborts in-flight SQL execution on unmount under React StrictMode", async () => {
+    let executionSignal: AbortSignal | undefined;
+    const pendingExecution =
+      createDeferred<Awaited<ReturnType<Adapter["raw"]>>>();
+    const raw: Adapter["raw"] = (_details, options) => {
+      executionSignal = options?.abortSignal;
+      return pendingExecution.promise;
+    };
+    const { adapter } = createAdapterMock({ raw });
+    useStudioMock.mockReturnValue(createStudioMock(adapter));
+
+    const harness = renderSqlView({ strictMode: true });
+    const runButton = [...harness.container.querySelectorAll("button")].find(
+      (button) => button.textContent?.includes("Run SQL"),
+    );
+
+    if (!runButton) {
+      throw new Error("Expected Run SQL button");
+    }
+
+    act(() => {
+      runButton.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+
+    await waitFor(() => executionSignal !== undefined);
+    expect(executionSignal?.aborted).toBe(false);
+
+    harness.cleanup();
+
+    expect(executionSignal?.aborted).toBe(true);
   });
 });
