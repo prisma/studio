@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 
 import { getSaveConfirmationPrompt } from "./save-confirmation";
+import { upsertStagedCellUpdate } from "./staged-updates";
+
+const items = (count: number) =>
+  Array.from({ length: count }, (_, index) => index);
 
 describe("getSaveConfirmationPrompt", () => {
   it.each([
@@ -15,9 +19,34 @@ describe("getSaveConfirmationPrompt", () => {
   ])(
     "%i inserted and %i updated rows: %s",
     (insertCount, updateCount, prompt) => {
-      expect(getSaveConfirmationPrompt({ insertCount, updateCount })).toBe(
-        prompt,
-      );
+      expect(
+        getSaveConfirmationPrompt({
+          stagedRows: items(insertCount),
+          stagedUpdates: items(updateCount),
+        }),
+      ).toBe(prompt);
     },
   );
+
+  it("counts an existing row once however many of its cells were edited", () => {
+    const row = { email: "alice@example.com", id: "user_1", name: "Alice" };
+    let stagedUpdates = upsertStagedCellUpdate([], {
+      column: undefined,
+      columnName: "email",
+      row,
+      rowId: "row-1",
+      value: "alice+new@example.com",
+    });
+    stagedUpdates = upsertStagedCellUpdate(stagedUpdates, {
+      column: undefined,
+      columnName: "name",
+      row,
+      rowId: "row-1",
+      value: "Alicia",
+    });
+
+    expect(getSaveConfirmationPrompt({ stagedRows: [], stagedUpdates })).toBe(
+      "Update 1 row in the database?",
+    );
+  });
 });

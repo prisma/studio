@@ -70,10 +70,10 @@ async function insertRows(count: number) {
   }
 }
 
-/** Stages an edit to the name of each given existing row. */
-async function editNames(rows: number[]) {
-  for (const row of rows) {
-    await cell(row, "name").dblclick();
+/** Stages an edit to each given cell of an existing row. */
+async function editCells(cells: Array<[row: number, column: string]>) {
+  for (const [row, column] of cells) {
+    await cell(row, column).dblclick();
     const input = page.locator('[data-studio-cell-editor="true"] input');
     await input.waitFor();
     await input.fill(`changed ${row}`);
@@ -81,8 +81,12 @@ async function editNames(rows: number[]) {
     await page.waitForTimeout(300);
   }
 
-  expect(await stagedCellCount()).toBe(rows.length);
+  expect(await stagedCellCount()).toBe(cells.length);
 }
+
+/** Stages an edit to the name of each given existing row. */
+const editNames = (rows: number[]) =>
+  editCells(rows.map((row) => [row, "name"]));
 
 /** Opens the save dialog, reads its question, and backs out without saving. */
 async function readSaveQuestion(saveLabel: string) {
@@ -124,6 +128,18 @@ describe("save confirmation", () => {
 
     await expect(readSaveQuestion("Save 2 rows")).resolves.toMatchObject({
       question: "Update 2 rows in the database?",
+    });
+  });
+
+  it("counts an edited row once however many of its cells changed", async () => {
+    await openTable();
+    await editCells([
+      [2, "name"],
+      [2, "id"],
+    ]);
+
+    await expect(readSaveQuestion("Save 1 row")).resolves.toMatchObject({
+      question: "Update 1 row in the database?",
     });
   });
 

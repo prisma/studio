@@ -509,8 +509,8 @@ export function ActiveTableView(_props: ViewProps) {
   const stagedExistingRowCount = stagedUpdates.length;
   const totalStagedRowCount = stagedRows.length + stagedExistingRowCount;
   const saveConfirmationPrompt = getSaveConfirmationPrompt({
-    insertCount: stagedRows.length,
-    updateCount: stagedExistingRowCount,
+    stagedRows,
+    stagedUpdates,
   });
   const discardWiggleAnimationClassName =
     discardWiggleCount === 0
