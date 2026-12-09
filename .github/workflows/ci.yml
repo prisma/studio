@@ -70,7 +70,7 @@ jobs:
       # only go down: lower LINT_MAX_WARNINGS when you fix some.
       - name: Lint
         env:
-          LINT_MAX_WARNINGS: "176"
+          LINT_MAX_WARNINGS: "173"
         run: pnpm lint --max-warnings "$LINT_MAX_WARNINGS"
 
   test:

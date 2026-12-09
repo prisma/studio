@@ -691,7 +691,7 @@ push to `main`. Each check is a separate job, so a red X names what failed:
 | Check          | Command                                    | Fails on                                  |
 | -------------- | ------------------------------------------ | ----------------------------------------- |
 | `typecheck`    | `pnpm typecheck`                           | any TypeScript error                      |
-| `lint`         | `pnpm lint --max-warnings 176`             | any ESLint error, or more warnings than the cap |
+| `lint`         | `pnpm lint --max-warnings 173`             | any ESLint error, or more warnings than the cap |
 | `test`         | `pnpm test`                                | any failing Vitest test (MySQL tests skip) |
 | `build`        | `pnpm build` then `pnpm check:exports`     | a broken bundle or package export map     |
 | `test (mysql)` | `pnpm test:data:mysql`                     | any failing MySQL data test, run against a Vitess (MySQL 8.0) service container |
