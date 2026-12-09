@@ -124,6 +124,7 @@ import {
   InlineTableFilterAddButton,
   InlineTableFiltersHeaderRow,
 } from "./InlineTableFilters";
+import { getSaveConfirmationPrompt } from "./save-confirmation";
 import {
   upsertStagedCellUpdate,
   upsertStagedRowUpdates,
@@ -507,7 +508,10 @@ export function ActiveTableView(_props: ViewProps) {
   const hasStagedChanges = stagedRows.length > 0 || stagedUpdates.length > 0;
   const stagedExistingRowCount = stagedUpdates.length;
   const totalStagedRowCount = stagedRows.length + stagedExistingRowCount;
-  const saveConfirmationPrompt = getSaveConfirmationPrompt(totalStagedRowCount);
+  const saveConfirmationPrompt = getSaveConfirmationPrompt({
+    insertCount: stagedRows.length,
+    updateCount: stagedExistingRowCount,
+  });
   const discardWiggleAnimationClassName =
     discardWiggleCount === 0
       ? null
@@ -1866,7 +1870,7 @@ export function ActiveTableView(_props: ViewProps) {
         primaryLabel="yes, write to db"
         prompt={saveConfirmationPrompt}
         secondaryLabel="no, keep editing"
-        title="Confirm staged row save"
+        title="Confirm save"
       />
       <BinaryAlertDialog
         onOpenChange={setDiscardDialogOpen}
@@ -2178,10 +2182,6 @@ function getSaveStagedRowsLabel(rowCount: number) {
 
 function getDiscardConfirmationPrompt(cellCount: number) {
   return `Discard edits to ${cellCount} ${cellCount === 1 ? "cell" : "cells"}?`;
-}
-
-function getSaveConfirmationPrompt(rowCount: number) {
-  return `Commit ${rowCount} updated ${rowCount === 1 ? "row" : "rows"} to the database?`;
 }
 
 function getSaveStagedRowsSuccessMessage(rowCount: number) {
