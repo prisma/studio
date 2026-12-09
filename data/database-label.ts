@@ -21,6 +21,9 @@
  *   mistaken for a host or path, so the URL and everything after it are
  *   dropped instead of guessed at. Studio then falls back to the name the
  *   database reports.
+ * - A URL with an `=` in its host or path is dropped too: it carries
+ *   key=value properties there (SQL Server's
+ *   `sqlserver://host;user=sa;password=…`), which may hold a password.
  * - A key=value connection string (ADO.NET `Host=db;Password=…` or libpq
  *   `host=db password=…`) becomes `host:port/database` built from its host,
  *   port and database fields only. Every other field is dropped, and when it
@@ -403,12 +406,13 @@ function formatUrl(token: string): string | null {
     return null;
   }
 
-  if (url.host) {
-    return `${url.host}${path}`;
-  }
-
   // Host-less URLs (`file:./dev.db`) name a file: keep the last segment.
-  return path.split("/").pop() ?? "";
+  const label = url.host ? `${url.host}${path}` : (path.split("/").pop() ?? "");
+
+  // An `=` means the host or path carries key=value properties, as in SQL
+  // Server's `sqlserver://host;user=sa;password=…`. Their values can't be
+  // bounded safely, so the URL is dropped.
+  return label.includes("=") ? null : label;
 }
 
 function formatPlainText(text: string): string {

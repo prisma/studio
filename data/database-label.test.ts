@@ -107,18 +107,32 @@ describe("formatDatabaseLabel", () => {
       "Staging (jdbc:postgresql://db.example.com/app?password=s3cr3t)",
       "Staging (db.example.com/app)",
     ],
-    // SQL Server's `;key=value` form can't be read as a URL, so it is dropped
-    // and Studio shows the name the database reports.
-    [
-      "jdbc:sqlserver://db.example.com:1433;databaseName=app;user=sa;password=s3cr3t",
-      null,
-    ],
   ])("reads a JDBC URL without its `jdbc:` prefix: %s", (input, expected) => {
     const label = formatDatabaseLabel(input);
 
     expect(label).toBe(expected);
     expectNoSecrets(label);
   });
+
+  it.each([
+    // SQL Server puts `;key=value` properties after the host.
+    "sqlserver://db.example.com;databaseName=app;user=sa;password=s3cr3t",
+    "sqlserver://db.example.com:1433;databaseName=app;user=sa;password=s3cr3t",
+    "jdbc:sqlserver://db.example.com;databaseName=app;user=sa;password=s3cr3t",
+    "jdbc:sqlserver://db.example.com:1433;databaseName=app;user=sa;password=s3cr3t",
+    // Properties in the host or path of any other URL.
+    "postgres://db.example.com/app;password=s3cr3t",
+    "postgres://db.example.com/app&password=s3cr3t",
+    "postgres://db.example.com&password=s3cr3t/app",
+    "foo://db.example.com,password=s3cr3t/app",
+    "file:./dev.db;password=s3cr3t",
+  ])(
+    "drops a URL with key=value properties in its host or path: %s",
+    (input) => {
+      expect(formatDatabaseLabel(input)).toBe(null);
+      expect(formatDatabaseLabel(`Prod (${input})`)).toBe("Prod");
+    },
+  );
 
   it("keeps a password with `@` that the URL parser separates cleanly", () => {
     expect(formatDatabaseLabel("postgres://u:p@ss@host/db")).toBe("host/db");
