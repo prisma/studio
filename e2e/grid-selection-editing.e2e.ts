@@ -11,9 +11,6 @@
  *
  * First run on a new machine: `pnpm exec playwright install chromium`.
  */
-import { type ChildProcess, spawn } from "node:child_process";
-import { createServer } from "node:net";
-
 import {
   type Browser,
   type BrowserContext,
@@ -23,63 +20,13 @@ import {
 } from "playwright";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
-const DEMO_START_TIMEOUT_MS = 240_000;
+import { DEMO_START_TIMEOUT_MS, type RunningDemo, startDemo } from "./demo";
 
 let baseUrl = process.env.STUDIO_E2E_URL ?? "";
-let demo: ChildProcess | undefined;
+let demo: RunningDemo | undefined;
 let browser: Browser;
 let context: BrowserContext;
 let page: Page;
-
-function getFreePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const server = createServer();
-    server.once("error", reject);
-    server.listen(0, () => {
-      const address = server.address();
-      server.close(() => {
-        if (address && typeof address === "object") {
-          resolve(address.port);
-        } else {
-          reject(new Error("Could not find a free port"));
-        }
-      });
-    });
-  });
-}
-
-async function startDemo(): Promise<string> {
-  const port = await getFreePort();
-  const child = spawn("pnpm", ["demo:ppg"], {
-    detached: true,
-    env: { ...process.env, STUDIO_DEMO_PORT: String(port) },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  demo = child;
-
-  return await new Promise((resolve, reject) => {
-    let output = "";
-    const timer = setTimeout(() => {
-      reject(new Error(`Demo did not start in time:\n${output}`));
-    }, DEMO_START_TIMEOUT_MS);
-    const onData = (chunk: Buffer) => {
-      output += chunk.toString();
-      const match = /Studio demo running at (http:\/\/\S+)/.exec(output);
-
-      if (match?.[1]) {
-        clearTimeout(timer);
-        resolve(match[1]);
-      }
-    };
-
-    child.stdout?.on("data", onData);
-    child.stderr?.on("data", onData);
-    child.once("exit", (code) => {
-      clearTimeout(timer);
-      reject(new Error(`Demo exited early (${code}):\n${output}`));
-    });
-  });
-}
 
 const cell = (row: number, column: string): Locator =>
   page.locator(
@@ -124,7 +71,8 @@ async function focusCell(row: number, column: string) {
 
 beforeAll(async () => {
   if (!baseUrl) {
-    baseUrl = await startDemo();
+    demo = await startDemo();
+    baseUrl = demo.url;
   }
 
   browser = await chromium.launch();
@@ -133,9 +81,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await browser?.close();
 
-  if (demo?.pid) {
-    process.kill(-demo.pid, "SIGTERM");
-  }
+  demo?.stop();
 });
 
 afterEach(async () => {
