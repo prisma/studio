@@ -406,13 +406,20 @@ function formatUrl(token: string): string | null {
     return null;
   }
 
-  // Host-less URLs (`file:./dev.db`) name a file: keep the last segment.
-  const label = url.host ? `${url.host}${path}` : (path.split("/").pop() ?? "");
-
   // An `=` means the host or path carries key=value properties, as in SQL
   // Server's `sqlserver://host;user=sa;password=…`. Their values can't be
-  // bounded safely, so the URL is dropped.
-  return label.includes("=") ? null : label;
+  // bounded safely (a password may hold `/`), so the URL is dropped. The whole
+  // path is checked, before a file name is taken from it.
+  if (`${url.host}${path}`.includes("=")) {
+    return null;
+  }
+
+  if (url.host) {
+    return `${url.host}${path}`;
+  }
+
+  // Host-less URLs (`file:./dev.db`) name a file: keep the last segment.
+  return path.split("/").pop() ?? "";
 }
 
 function formatPlainText(text: string): string {

@@ -126,6 +126,9 @@ describe("formatDatabaseLabel", () => {
     "postgres://db.example.com&password=s3cr3t/app",
     "foo://db.example.com,password=s3cr3t/app",
     "file:./dev.db;password=s3cr3t",
+    // A `/` in the value must not turn its tail into the file name.
+    "file:./dev.db;password=Zq9/Xw7",
+    "file:/data/dev.db;user=sa;password=Zq9/Xw7/Kp2",
   ])(
     "drops a URL with key=value properties in its host or path: %s",
     (input) => {
