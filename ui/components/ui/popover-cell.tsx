@@ -188,7 +188,13 @@ function shouldSuppressCellOpen(event: MouseEvent<HTMLElement>): boolean {
 }
 
 export function usePopoverActions(actions: {
-  onSave?: () => boolean | void;
+  /**
+   * Stage the current value. Return `true` when a changed value was staged,
+   * `false` when nothing changed, or `"block"` to reject the save: the editor
+   * stays open with focus intact, nothing is staged, and keyboard navigation
+   * does not move off the cell.
+   */
+  onSave?: () => boolean | "block" | void;
   onCancel?: () => void;
   onNavigate?: (direction: "down" | "left" | "right" | "tab" | "up") => void;
 }) {
@@ -229,14 +235,24 @@ export function usePopoverActions(actions: {
 
     isSavingRef.current = true;
 
+    let result: boolean | "block" | void;
+
     try {
-      onSave?.();
+      result = onSave?.();
     } finally {
       isSavingRef.current = false;
     }
 
+    // A rejected save keeps the editor open: nothing was staged, so
+    // dismissing here would silently throw the user's draft away.
+    if (result === "block") {
+      return result;
+    }
+
     blurIfStillActive(editorElement);
     context?.setOpen(false);
+
+    return result;
   }, [context, onSave]);
 
   const handleCancel = useCallback(() => {
@@ -268,13 +284,22 @@ export function usePopoverActions(actions: {
       }
 
       if (event.key === "Tab") {
+        // The save result decides before navigation: a blocked save keeps
+        // the editor open, with or without a navigation callback, so
+        // native focus movement cannot dismiss the draft.
+        if (handleSave() === "block") {
+          event.preventDefault();
+          event.stopPropagation();
+
+          return;
+        }
+
         if (!onNavigate) {
           return;
         }
 
         event.preventDefault();
         event.stopPropagation();
-        handleSave();
         onNavigate("tab");
         return;
       }
@@ -300,7 +325,11 @@ export function usePopoverActions(actions: {
 
       event.preventDefault();
       event.stopPropagation();
-      handleSave();
+
+      if (handleSave() === "block") {
+        return;
+      }
+
       onNavigate(direction);
     },
     [handleCancel, handleSave, onNavigate],
