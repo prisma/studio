@@ -614,3 +614,37 @@ describe("filter syntax validation", () => {
     );
   });
 });
+
+describe("uuid filter validation (PRS-1280)", () => {
+  const table = createTable();
+
+  it.each([
+    ["nil", "00000000-0000-0000-0000-000000000000"],
+    ["max", "ffffffff-ffff-ffff-ffff-ffffffffffff"],
+    ["v4", "3f2504e0-4f89-41d3-9a0c-0305e82c3301"],
+    ["v7", "01932c07-2a4b-7c3e-8f5a-1b2c3d4e5f60"],
+    ["non-rfc version and variant", "12345678-1234-0234-c234-123456789abc"],
+    ["uppercase", "A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11"],
+    ["surrounding spaces", "  00000000-0000-0000-0000-000000000000  "],
+  ])("accepts a %s uuid", (_name, value) => {
+    expect(
+      getEditingFilterSyntaxIssue(makeFilter("id", "=", value), table.columns),
+    ).toBeNull();
+  });
+
+  it.each([
+    ["not a uuid", "not-a-uuid"],
+    ["one character short", "00000000-0000-0000-0000-00000000000"],
+    ["one character long", "00000000-0000-0000-0000-0000000000000"],
+    ["non-hex digits", "g0000000-0000-0000-0000-000000000000"],
+    ["braces", "{00000000-0000-0000-0000-000000000000}"],
+    ["no hyphens", "00000000000000000000000000000000"],
+  ])("rejects %s", (_name, value) => {
+    expect(
+      getEditingFilterSyntaxIssue(makeFilter("id", "=", value), table.columns),
+    ).toEqual({
+      code: "invalid-uuid",
+      message: "UUID filters must use a valid UUID value.",
+    });
+  });
+});
