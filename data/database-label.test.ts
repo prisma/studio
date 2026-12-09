@@ -93,6 +93,33 @@ describe("formatDatabaseLabel", () => {
     },
   );
 
+  it.each([
+    ["jdbc:postgresql://db.example.com:5432/app", "db.example.com:5432/app"],
+    [
+      "jdbc:postgresql://db.example.com:5432/app?user=admin&password=s3cr3t",
+      "db.example.com:5432/app",
+    ],
+    [
+      "JDBC:mysql://admin:s3cr3t@db.example.com:3306/shop",
+      "db.example.com:3306/shop",
+    ],
+    [
+      "Staging (jdbc:postgresql://db.example.com/app?password=s3cr3t)",
+      "Staging (db.example.com/app)",
+    ],
+    // SQL Server's `;key=value` form can't be read as a URL, so it is dropped
+    // and Studio shows the name the database reports.
+    [
+      "jdbc:sqlserver://db.example.com:1433;databaseName=app;user=sa;password=s3cr3t",
+      null,
+    ],
+  ])("reads a JDBC URL without its `jdbc:` prefix: %s", (input, expected) => {
+    const label = formatDatabaseLabel(input);
+
+    expect(label).toBe(expected);
+    expectNoSecrets(label);
+  });
+
   it("keeps a password with `@` that the URL parser separates cleanly", () => {
     expect(formatDatabaseLabel("postgres://u:p@ss@host/db")).toBe("host/db");
     expect(
