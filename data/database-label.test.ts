@@ -93,6 +93,50 @@ describe("formatDatabaseLabel", () => {
     },
   );
 
+  it.each([
+    ["jdbc:postgresql://db.example.com:5432/app", "db.example.com:5432/app"],
+    [
+      "jdbc:postgresql://db.example.com:5432/app?user=admin&password=s3cr3t",
+      "db.example.com:5432/app",
+    ],
+    [
+      "JDBC:mysql://admin:s3cr3t@db.example.com:3306/shop",
+      "db.example.com:3306/shop",
+    ],
+    [
+      "Staging (jdbc:postgresql://db.example.com/app?password=s3cr3t)",
+      "Staging (db.example.com/app)",
+    ],
+  ])("reads a JDBC URL without its `jdbc:` prefix: %s", (input, expected) => {
+    const label = formatDatabaseLabel(input);
+
+    expect(label).toBe(expected);
+    expectNoSecrets(label);
+  });
+
+  it.each([
+    // SQL Server puts `;key=value` properties after the host.
+    "sqlserver://db.example.com;databaseName=app;user=sa;password=s3cr3t",
+    "sqlserver://db.example.com:1433;databaseName=app;user=sa;password=s3cr3t",
+    "jdbc:sqlserver://db.example.com;databaseName=app;user=sa;password=s3cr3t",
+    "jdbc:sqlserver://db.example.com:1433;databaseName=app;user=sa;password=s3cr3t",
+    // Properties in the host or path of any other URL.
+    "postgres://db.example.com/app;password=s3cr3t",
+    "postgres://db.example.com/app&password=s3cr3t",
+    "postgres://db.example.com&password=s3cr3t/app",
+    "foo://db.example.com,password=s3cr3t/app",
+    "file:./dev.db;password=s3cr3t",
+    // A `/` in the value must not turn its tail into the file name.
+    "file:./dev.db;password=Zq9/Xw7",
+    "file:/data/dev.db;user=sa;password=Zq9/Xw7/Kp2",
+  ])(
+    "drops a URL with key=value properties in its host or path: %s",
+    (input) => {
+      expect(formatDatabaseLabel(input)).toBe(null);
+      expect(formatDatabaseLabel(`Prod (${input})`)).toBe("Prod");
+    },
+  );
+
   it("keeps a password with `@` that the URL parser separates cleanly", () => {
     expect(formatDatabaseLabel("postgres://u:p@ss@host/db")).toBe("host/db");
     expect(

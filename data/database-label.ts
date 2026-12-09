@@ -14,12 +14,16 @@
  *   selectors that emoji and some scripts need.
  * - A connection URL becomes `host:port/database` (or the file name for SQLite
  *   and other host-less URLs). User names, passwords, query parameters such
- *   as `api_key`, and fragments are dropped.
+ *   as `api_key`, and fragments are dropped. A JDBC URL
+ *   (`jdbc:postgresql://…`) is read without its `jdbc:` prefix.
  * - A URL is only shown when it reads unambiguously: `new URL` parses it and
  *   no `@` follows its credentials. Otherwise a malformed password could be
  *   mistaken for a host or path, so the URL and everything after it are
  *   dropped instead of guessed at. Studio then falls back to the name the
  *   database reports.
+ * - A URL with an `=` in its host or path is dropped too: it carries
+ *   key=value properties there (SQL Server's
+ *   `sqlserver://host;user=sa;password=…`), which may hold a password.
  * - A key=value connection string (ADO.NET `Host=db;Password=…` or libpq
  *   `host=db password=…`) becomes `host:port/database` built from its host,
  *   port and database fields only. Every other field is dropped, and when it
@@ -151,8 +155,14 @@ const TOKEN_PATTERNS = [
   /\bAKIA[0-9A-Z]{16}\b/,
 ];
 
-/** The start of a `scheme://…` or `file:…` URL. */
-const URL_START_PATTERN = /\b(?:[a-z][a-z0-9+.-]*:\/\/|file:)/i;
+/**
+ * The start of a `scheme://…` or `file:…` URL, with the `jdbc:` prefix that
+ * JDBC puts in front of it (`jdbc:postgresql://…`).
+ */
+const URL_START_PATTERN = /\b(?:jdbc:)?(?:[a-z][a-z0-9+.-]*:\/\/|file:)/i;
+
+/** The `jdbc:` prefix of a JDBC URL. What follows it is an ordinary URL. */
+const JDBC_PREFIX_PATTERN = /^jdbc:/i;
 
 /** Closing punctuation that belongs to the surrounding text, not the URL. */
 const TRAILING_PUNCTUATION_PATTERN = /[)\]}>,.;:'"]+$/;
@@ -269,7 +279,7 @@ function formatText(text: string): string {
   const trailing = TRAILING_PUNCTUATION_PATTERN.exec(token)?.[0] ?? "";
   const url = token.slice(0, token.length - trailing.length);
   const after = rest.slice(token.length);
-  const formatted = formatUrl(url);
+  const formatted = formatUrl(url.replace(JDBC_PREFIX_PATTERN, ""));
 
   // A malformed password can hold spaces, so an `@` later in the text may
   // still belong to this URL's credentials. Neither case can be read safely.
@@ -393,6 +403,14 @@ function formatUrl(token: string): string | null {
   // The parser ends the credentials at the last `@` before the path. An `@`
   // after that means part of a malformed password was read as host or path.
   if (`${path}${url.search}${url.hash}`.includes("@")) {
+    return null;
+  }
+
+  // An `=` means the host or path carries key=value properties, as in SQL
+  // Server's `sqlserver://host;user=sa;password=…`. Their values can't be
+  // bounded safely (a password may hold `/`), so the URL is dropped. The whole
+  // path is checked, before a file name is taken from it.
+  if (`${url.host}${path}`.includes("=")) {
     return null;
   }
 
