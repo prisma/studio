@@ -21,7 +21,6 @@ import {
   useState,
 } from "react";
 import { flushSync } from "react-dom";
-import { isDeepEqual } from "remeda";
 import { toast } from "sonner";
 
 import type { Adapter, Column, FilterGroup } from "../../../../data/adapter";
@@ -75,7 +74,7 @@ import { getCell } from "../../cell/get-cell";
 import { Link, RelationLink } from "../../cell/Link";
 import { WriteableCell } from "../../cell/WriteableCell";
 import { useRegisterCommandPaletteActions } from "../../CommandPalette";
-import { type TableUiState, useStudio } from "../../context";
+import { useStudio } from "../../context";
 import type {
   GridCellCoordinate,
   GridPasteChange,
@@ -125,6 +124,11 @@ import {
   InlineTableFilterAddButton,
   InlineTableFiltersHeaderRow,
 } from "./InlineTableFilters";
+import { getSaveConfirmationPrompt } from "./save-confirmation";
+import {
+  upsertStagedCellUpdate,
+  upsertStagedRowUpdates,
+} from "./staged-updates";
 import { StagedRows } from "./StagedRows";
 import { applyAiTableFilterRequest } from "./table-ai-filter";
 import { useActiveTableRowSearch } from "./use-active-table-row-search";
@@ -504,7 +508,10 @@ export function ActiveTableView(_props: ViewProps) {
   const hasStagedChanges = stagedRows.length > 0 || stagedUpdates.length > 0;
   const stagedExistingRowCount = stagedUpdates.length;
   const totalStagedRowCount = stagedRows.length + stagedExistingRowCount;
-  const saveConfirmationPrompt = getSaveConfirmationPrompt(totalStagedRowCount);
+  const saveConfirmationPrompt = getSaveConfirmationPrompt({
+    stagedRows,
+    stagedUpdates,
+  });
   const discardWiggleAnimationClassName =
     discardWiggleCount === 0
       ? null
@@ -983,6 +990,7 @@ export function ActiveTableView(_props: ViewProps) {
 
     setStagedUpdates((previous) =>
       upsertStagedCellUpdate(previous, {
+        column,
         columnName: column.name,
         row,
         rowId,
@@ -1358,7 +1366,11 @@ export function ActiveTableView(_props: ViewProps) {
     }
 
     setStagedUpdates((previous) =>
-      upsertStagedRowUpdates(previous, [...rowChangesById.values()]),
+      upsertStagedRowUpdates(
+        previous,
+        [...rowChangesById.values()],
+        activeTable.columns,
+      ),
     );
 
     toast.success(
@@ -1858,7 +1870,7 @@ export function ActiveTableView(_props: ViewProps) {
         primaryLabel="yes, write to db"
         prompt={saveConfirmationPrompt}
         secondaryLabel="no, keep editing"
-        title="Confirm staged row save"
+        title="Confirm save"
       />
       <BinaryAlertDialog
         onOpenChange={setDiscardDialogOpen}
@@ -2164,92 +2176,12 @@ function BackRelationHeaderCell(props: { name: string }) {
   );
 }
 
-function upsertStagedCellUpdate(
-  stagedUpdates: NonNullable<TableUiState["stagedUpdates"]>,
-  args: {
-    columnName: string;
-    row: Record<string, unknown>;
-    rowId: string;
-    value: unknown;
-  },
-) {
-  const { columnName, row, rowId, value } = args;
-  const nextStagedUpdates = [...stagedUpdates];
-  const existingIndex = nextStagedUpdates.findIndex(
-    (stagedUpdate) => stagedUpdate.rowId === rowId,
-  );
-  const existing = nextStagedUpdates[existingIndex];
-  const baseRow = existing?.row ?? row;
-  const nextChanges = { ...(existing?.changes ?? {}) };
-
-  if (isDeepEqual(baseRow[columnName], value)) {
-    delete nextChanges[columnName];
-  } else {
-    nextChanges[columnName] = value;
-  }
-
-  if (Object.keys(nextChanges).length === 0) {
-    if (existingIndex !== -1) {
-      nextStagedUpdates.splice(existingIndex, 1);
-    }
-
-    return nextStagedUpdates;
-  }
-
-  const nextStagedUpdate = {
-    changes: nextChanges,
-    row: baseRow,
-    rowId,
-  };
-
-  if (existingIndex === -1) {
-    nextStagedUpdates.push(nextStagedUpdate);
-    return nextStagedUpdates;
-  }
-
-  nextStagedUpdates[existingIndex] = nextStagedUpdate;
-  return nextStagedUpdates;
-}
-
-function upsertStagedRowUpdates(
-  stagedUpdates: NonNullable<TableUiState["stagedUpdates"]>,
-  updates: Array<{
-    changes: Record<string, unknown>;
-    row: Record<string, unknown>;
-  }>,
-) {
-  let nextStagedUpdates = stagedUpdates;
-
-  for (const update of updates) {
-    const rowId = String(update.row.__ps_rowid ?? "");
-
-    if (!rowId) {
-      continue;
-    }
-
-    for (const [columnName, value] of Object.entries(update.changes)) {
-      nextStagedUpdates = upsertStagedCellUpdate(nextStagedUpdates, {
-        columnName,
-        row: update.row,
-        rowId,
-        value,
-      });
-    }
-  }
-
-  return nextStagedUpdates;
-}
-
 function getSaveStagedRowsLabel(rowCount: number) {
   return `Save ${rowCount} ${rowCount === 1 ? "row" : "rows"}`;
 }
 
 function getDiscardConfirmationPrompt(cellCount: number) {
   return `Discard edits to ${cellCount} ${cellCount === 1 ? "cell" : "cells"}?`;
-}
-
-function getSaveConfirmationPrompt(rowCount: number) {
-  return `Commit ${rowCount} updated ${rowCount === 1 ? "row" : "rows"} to the database?`;
 }
 
 function getSaveStagedRowsSuccessMessage(rowCount: number) {
