@@ -523,16 +523,19 @@ describe("createPostgresJSConnectionConfig with uselibpqcompat", () => {
   });
 
   it("never puts the connection string or its password in an error", () => {
-    expect(() =>
+    let message = "";
+
+    try {
       createPostgresJSConnectionConfig(
         "postgres://user:hunter2-secret@db.example.com/mydb?sslmode=verify-fulll&sslrootcert=/certs/ca.pem&uselibpqcompat=true",
         { readFile: createReadFileMock({ "/certs/ca.pem": "CA-PEM" }) },
-      ),
-    ).toThrowError(
-      expect.objectContaining({
-        message: expect.not.stringMatching(/hunter2-secret|db\.example\.com/),
-      }),
-    );
+      );
+    } catch (error: unknown) {
+      message = (error as Error).message;
+    }
+
+    expect(message).toContain('"sslmode"');
+    expect(message).not.toMatch(/hunter2-secret|db\.example\.com/);
   });
 });
 
