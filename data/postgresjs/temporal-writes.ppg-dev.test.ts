@@ -60,7 +60,9 @@ describe("postgresjs saves dates and timestamps exactly as typed (ppg-dev)", () 
           id integer primary key,
           day date,
           starts_at timestamp,
-          starts_at_tz timestamptz
+          starts_at_tz timestamptz,
+          day_list date[],
+          starts_at_list timestamp[]
         );
       `);
 
@@ -181,6 +183,8 @@ describe("postgresjs saves dates and timestamps exactly as typed (ppg-dev)", () 
         expect((await readStored()).day).toBe("2000-01-01");
       });
 
+      // Passes on the old serializer too: a JS Date can't read month 13, so it
+      // was already passed through (PRS-1249). Kept to guard that path.
       it("rejects month 13 instead of rolling it over", async () => {
         expect(await save({ day: "2026-13-01" })).toBeInstanceOf(Error);
         expect((await readStored()).day).toBe("2000-01-01");
@@ -196,6 +200,28 @@ describe("postgresjs saves dates and timestamps exactly as typed (ppg-dev)", () 
           ),
         );
         expect((await readStored()).day).toBe(expectedRow!.expected);
+      });
+
+      it("stores date[] and timestamp[] items as typed, and rejects an impossible one", async () => {
+        expect(
+          await save({
+            day_list: ["2026-03-04"],
+            starts_at_list: ["2026-07-15 10:00:00"],
+          }),
+        ).toBeNull();
+
+        const [stored] = await withFreshClient((sql) =>
+          sql.unsafe<{ day_list: string; starts_at_list: string }[]>(
+            `select day_list::text as day_list, starts_at_list::text as starts_at_list
+             from "public"."events" where id = 1`,
+          ),
+        );
+        expect(stored).toEqual({
+          day_list: "{2026-03-04}",
+          starts_at_list: '{"2026-07-15 10:00:00"}',
+        });
+
+        expect(await save({ day_list: ["2026-02-30"] })).toBeInstanceOf(Error);
       });
 
       it("inserts a new row exactly as typed", async () => {

@@ -172,7 +172,15 @@ export function DateInput(props: DateInputProps) {
   });
 
   const hasTimePrecision = group === "time" || format.includes(":");
-  const reading = readTypedTemporal(inputValue, kind);
+  // Only what the user typed is checked. The stored value came from the
+  // database, which already accepted it, even in a shape Studio would not
+  // accept as input (a MySQL DATE arrives with a time part, PRS-1256).
+  const isUntouched = inputValue === valueAsString;
+  const typedReading = readTypedTemporal(inputValue, kind);
+  const reading =
+    isUntouched && typedReading.status === "blocked"
+      ? ({ status: "empty" } as const)
+      : typedReading;
   const isBlocked = reading.status === "blocked";
   const localTimezoneLabel = getLocalUtcOffsetLabel(selectedDate ?? new Date());
 

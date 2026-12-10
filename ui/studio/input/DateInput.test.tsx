@@ -365,6 +365,24 @@ describe("DateInput reads typed values without guessing (PRS-1212)", () => {
     view.cleanup();
   });
 
+  it("does not block a stored value it would not accept as typed input", () => {
+    // MySQL DATE values currently reach the editor with a time part
+    // (PRS-1256). Opening such a cell must not show an error or lock Save.
+    const onSubmit = vi.fn();
+    const view = renderDateInput(createColumn(DATE), {
+      onSubmit,
+      value: "2026-03-03T22:00:00.000Z",
+    });
+
+    expect(getAlertText(view.container)).toBeNull();
+    expect(getSaveButton(view.container)?.disabled).toBe(false);
+
+    typeAndPressEnter(view.container, "2026-03-05");
+
+    expect(onSubmit).toHaveBeenCalledWith("2026-03-05");
+    view.cleanup();
+  });
+
   it("says a timestamp column stores no timezone instead of claiming local time", () => {
     const view = renderDateInput(createColumn(TIMESTAMP), {
       value: "2026-07-15T10:00:00.000Z",

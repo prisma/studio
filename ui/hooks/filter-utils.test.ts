@@ -515,6 +515,40 @@ describe("filter syntax validation", () => {
     );
   });
 
+  it("accepts only date/time filter values Postgres reads without guessing (PRS-1212)", () => {
+    // Filter values reach Postgres as typed. Postgres reads these forms
+    // differently from JavaScript (`GMT+0100` became 8 March 14:00 UTC) or
+    // not at all, so they are rejected instead of silently misread.
+    for (const value of [
+      "2026-03-04 10:00 GMT+0100",
+      "Wed Mar 04 2026 10:00:00 GMT+0100 (Central European Standard Time)",
+      "Mar 4 2026",
+      "04/03/2026",
+      "2026-02-30",
+    ]) {
+      expect(
+        getEditingFilterSyntaxIssue(
+          makeFilter("created_at", "=", value),
+          table.columns,
+        ),
+      ).toEqual(expect.objectContaining({ code: "invalid-datetime" }));
+    }
+
+    for (const value of [
+      "2026-03-04",
+      "2026-03-04 10:00",
+      "2026-09-01T12:11:00.000Z",
+      "2026-03-04 10:00+02:00",
+    ]) {
+      expect(
+        getEditingFilterSyntaxIssue(
+          makeFilter("created_at", "=", value),
+          table.columns,
+        ),
+      ).toBeNull();
+    }
+  });
+
   it("drops syntactically invalid filters when serializing applied filters with column metadata", () => {
     const validFilter = makeFilter("score", ">", "12.5");
     const invalidFilter = makeFilter("nickname", ">", "acme");

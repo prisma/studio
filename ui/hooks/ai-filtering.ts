@@ -116,6 +116,7 @@ export function buildAiFilterPrompt(args: AiFilterPromptArgs): string {
     "- SQL filters must be a single SQL WHERE clause fragment. A leading WHERE keyword is allowed but not required.",
     "- Prefer ilike for case-insensitive text matching when the user implies partial text search.",
     "- Resolve relative date phrases like today, yesterday, this month, and last year against the current timestamp above.",
+    "- Date/time filter values must be ISO 8601: YYYY-MM-DD, or YYYY-MM-DD HH:mm:ss with an offset such as +02:00 or Z.",
     `User request: ${request}`,
   ].join("\n");
 }

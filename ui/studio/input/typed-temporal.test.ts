@@ -300,3 +300,26 @@ describe("readTypedTemporal: timestamps with a timezone", () => {
     });
   });
 });
+
+describe("readTypedTemporal: review follow-ups", () => {
+  it("never suggests exactly what was typed", () => {
+    for (const text of [
+      "2026-03-04 10:00 UTC",
+      "2026-03-04 10:00 Europe/Berlin",
+      "2026-03-04 10",
+    ]) {
+      const reading = expectBlocked(readTypedTemporal(text, "timestamptz"));
+
+      expect(reading.suggestions).not.toContain(text);
+      expect(reading.message).toBe(
+        "Studio can't read this. Write it as year-month-day, e.g. 2026-03-04 10:00+02:00.",
+      );
+    }
+  });
+
+  it("leaves out the weekday for years beyond what JavaScript can count", () => {
+    expect(expectValid(readTypedTemporal("300000-01-01", "date")).preview).toBe(
+      "1 January 300000",
+    );
+  });
+});

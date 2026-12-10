@@ -25,7 +25,7 @@ postgres.js handles OIDs 1082 (`date`), 1114 (`timestamp`) and 1184 (`timestampt
 ## UI handling
 
 - Cells render temporal strings as text through `getCell`. They need no per-cell error handling, because text never throws.
-- Date/time filter validation MUST accept `infinity` and `-infinity` (case-insensitive) alongside anything `Date.parse` understands. Postgres orders them after and before every finite value, so ordered operators work. Filter values are sent as typed, so one without an offset is read in the database session's zone (filter parsing itself is PRS-1460).
+- Date/time filter validation MUST accept `infinity` and `-infinity` (case-insensitive) and ISO dates and timestamps (see below). Postgres orders the infinities after and before every finite value, so ordered operators work. Filter values are sent as typed, so one without an offset is read in the database session's zone (how filters treat the grid's display is PRS-1460).
 
 ## Typed values in the date cell editor
 
@@ -37,7 +37,9 @@ Studio never guesses what a typed date means (decided 2026-12-10, PRS-1212). `re
 - A `date` column MUST block a typed time, and a `timestamp` column MUST block an explicit offset, because the database would silently drop either. A trailing `Z` on a `timestamp` is allowed, because Studio's own display adds it (PRS-1460).
 - A `timestamptz` without an offset MUST be blocked. The message offers the viewer's own offset on that date (DST-aware) and UTC; a local time in a spring-forward gap offers UTC only, and one in a fall-back overlap offers both offsets.
 - While a draft is blocked, `DateInput` MUST return `"block"` from its save action and disable the Save action; the reason shows under the input with `role="alert"`. A valid draft shows its reading in words under the input.
-- The calendar and time fields MUST follow the parsed wall-clock parts for `date` and `timestamp` columns and the moment for `timestamptz`, never a dayjs parse, so a stored `timestamp` shown with a trailing `Z` opens with its own hours.
+- The calendar and time fields MUST follow the parsed wall-clock parts for `date` and `timestamp` columns and the moment for `timestamptz`, never a dayjs parse, so a stored `timestamp` shown with a trailing `Z` opens with its own hours. Known gap: the fields are built on a local JS `Date`, so a wall-clock time inside the browser's spring-forward gap (02:30 on 29 March in Berlin) opens an hour later in the fields, and editing only the fields writes that later hour. The preview line shows the changed time before saving.
+- Only text the user typed is checked. While the draft still equals the stored value it is never blocked, because the database already accepted it (a MySQL `DATE` currently arrives with a time part, PRS-1256).
+- Date/time filter values are validated with the same reader (any of the three kinds), because they reach the database as typed: `Date.parse` forms such as `2026-03-04 10:00 GMT+0100` are read differently by Postgres. AI-generated filters are asked for ISO 8601 values.
 - Change detection MUST compare `readTypedTemporal` keys: the same date, wall-clock time or moment typed two ways is unchanged, and a `timestamp` is compared without the browser's timezone. Text Studio can't read is compared as typed, so switching between `infinity` and `-infinity` is a real change.
 - These rules apply to every database whose date columns use `DateInput` (Postgres and MySQL). SQLite date-like columns are edited as text.
 

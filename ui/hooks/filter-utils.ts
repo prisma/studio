@@ -13,6 +13,7 @@ import {
   normalizeSqlWhereClause,
 } from "../../lib/sql-filter";
 import short from "../lib/short-uuid";
+import { readTypedTemporal } from "../studio/input/typed-temporal";
 
 export type EditingFilterOperator = FilterOperator | "";
 
@@ -527,17 +528,17 @@ function isBooleanLiteral(value: string): boolean {
   return normalizedValue === "true" || normalizedValue === "false";
 }
 
+/**
+ * Filter values reach the database as typed (PRS-1212), so only forms Studio
+ * can read without guessing are accepted: ISO dates and timestamps, with or
+ * without an offset, and `infinity` / `-infinity`. `Date.parse` also accepts
+ * forms that Postgres reads differently or rejects, such as
+ * `2026-03-04 10:00 GMT+0100`, `Mar 4 2026` and `04/03/2026`.
+ */
 function isValidDateTimeLiteral(value: string): boolean {
-  if (value.length === 0) {
-    return false;
-  }
-
-  // Postgres's special `infinity` / `-infinity` date and timestamp inputs.
-  if (/^-?infinity$/i.test(value)) {
-    return true;
-  }
-
-  return !Number.isNaN(Date.parse(value));
+  return (["date", "timestamp", "timestamptz"] as const).some(
+    (kind) => readTypedTemporal(value, kind).status === "valid",
+  );
 }
 
 function isValidJsonArrayLiteral(value: string): boolean {

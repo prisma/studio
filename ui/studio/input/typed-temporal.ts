@@ -139,9 +139,22 @@ export function readTypedTemporal(
   const otherMatch = OTHER_NUMERIC_DATE_PATTERN.exec(value);
 
   if (otherMatch) {
-    return readOtherNumericDate(otherMatch, kind);
+    const otherReading = readOtherNumericDate(otherMatch, kind);
+
+    // A suggestion equal to the input means the rest of it (a zone name, a
+    // bare hour) is what Studio can't read, so suggesting it again is no help.
+    if (
+      otherReading.status !== "blocked" ||
+      !otherReading.suggestions.includes(value)
+    ) {
+      return otherReading;
+    }
   }
 
+  return blockUnreadable(kind);
+}
+
+function blockUnreadable(kind: TypedTemporalKind): TypedTemporalReading {
   return blocked(
     `Studio can't read this. Write it as year-month-day, e.g. ${getExample(kind)}.`,
   );
@@ -494,15 +507,18 @@ function pad2(value: number): string {
   return String(value).padStart(2, "0");
 }
 
-function getWeekday(date: DateParts): string {
+/** `null` for dates a JS Date cannot hold (beyond year 275760). */
+function getWeekday(date: DateParts): string | null {
   const utc = new Date(0);
   utc.setUTCFullYear(getAstronomicalYear(date), date.month - 1, date.day);
 
-  return WEEKDAY_NAMES[utc.getUTCDay()]!;
+  return WEEKDAY_NAMES[utc.getUTCDay()] ?? null;
 }
 
 function formatDateWords(date: DateParts): string {
-  return `${getWeekday(date)} ${date.day} ${MONTH_NAMES[date.month - 1]} ${formatYear(date)}`;
+  const weekday = getWeekday(date);
+
+  return `${weekday ? `${weekday} ` : ""}${date.day} ${MONTH_NAMES[date.month - 1]} ${formatYear(date)}`;
 }
 
 function formatShortDateWords(isoDate: string): string {

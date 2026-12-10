@@ -100,9 +100,11 @@ describeMysql("mysql saves dates and datetimes exactly as typed", () => {
         expect((await readStored()).starts_at).toBe("2026-07-15 10:00:00");
       });
 
-      it("does not roll 30 February over to March", async () => {
-        await save({ day: "2026-02-30" });
-        expect((await readStored()).day).not.toBe("2026-03-02");
+      it("rejects 30 February instead of storing another date", async () => {
+        // MySQL's default strict mode rejects it. A non-strict server would
+        // store 0000-00-00; the date editor blocks the value before that.
+        expect(await save({ day: "2026-02-30" })).toBeInstanceOf(Error);
+        expect((await readStored()).day).toBe("2000-01-01");
       });
     },
   );
