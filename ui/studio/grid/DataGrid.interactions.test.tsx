@@ -17,6 +17,7 @@ import {
   dispatchCopyEvent,
   dispatchKeyboard,
   dispatchMouse,
+  dispatchPasteEvent,
   type GridColumnDef,
   type GridRow,
 } from "./test-utils";
@@ -24,6 +25,35 @@ import {
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true;
+
+/**
+ * Puts keyboard focus inside the grid, as clicking a cell does in a browser,
+ * and gives elements an on-screen box so the focused cell counts as visible
+ * (happy-dom has no layout): everything shares one 100px box, except that
+ * the sticky header and pinned cells take no space, so they cover nothing.
+ * `afterEach` restores the boxes.
+ */
+function focusGrid(container: HTMLElement) {
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+    function (this: HTMLElement) {
+      const isOverlay =
+        this.tagName === "TH" ||
+        this.style.left !== "" ||
+        this.style.right !== "";
+
+      return DOMRect.fromRect(
+        isOverlay
+          ? { height: 0, width: 0, x: 0, y: 0 }
+          : { height: 100, width: 100, x: 0, y: 0 },
+      );
+    },
+  );
+  act(() => {
+    container
+      .querySelector<HTMLElement>('[data-grid-scroll-container="true"]')
+      ?.focus();
+  });
+}
 
 function EditableCell(props: {
   cellProps: Omit<CellProps, "children" | "ref">;
@@ -70,7 +100,11 @@ function createEditableColumns(): GridColumnDef[] {
   ];
 }
 
+/** Cleanups for grids from renderGrid, run after every test. */
+const pendingGridCleanups: Array<() => void> = [];
+
 function renderGrid(args?: {
+  canWriteToCell?: (params: { columnId: string; row: GridRow }) => boolean;
   columnDefs?: GridColumnDef[];
   focusRowIndexOffset?: number;
   focusScrollContainerKey?: number;
@@ -130,6 +164,7 @@ function renderGrid(args?: {
               Record<string, unknown>
             >[]
           }
+          canWriteToCell={args?.canWriteToCell}
           focusRowIndexOffset={args?.focusRowIndexOffset}
           focusScrollContainerKey={args?.focusScrollContainerKey}
           focusedCell={manageFocusedCell ? focusedCell : args?.focusedCell}
@@ -191,12 +226,23 @@ function renderGrid(args?: {
     return Number(host.dataset.selectedRowCount ?? "0");
   }
 
+  let isUnmounted = false;
+
   function cleanup() {
+    if (isUnmounted) {
+      return;
+    }
+
+    isUnmounted = true;
     act(() => {
       root.unmount();
     });
     container.remove();
   }
+
+  // A test that fails before its own cleanup() still unmounts here, so its
+  // window paste and copy listeners can't leak into later tests.
+  pendingGridCleanups.push(cleanup);
 
   return {
     cleanup,
@@ -355,6 +401,9 @@ async function flushMicrotasks() {
 }
 
 afterEach(() => {
+  for (const cleanup of pendingGridCleanups.splice(0)) {
+    cleanup();
+  }
   vi.restoreAllMocks();
   document.body.innerHTML = "";
   delete document.body.dataset.studioSuppressCellOpenUntil;
@@ -2129,6 +2178,136 @@ describe("DataGrid interactions", () => {
     cleanup();
   });
 
+  it("pastes into the focused cell when no cells are selected", () => {
+    createSelection({ isCollapsed: true });
+
+    const onPasteSelection = vi.fn();
+    const { cleanup, container } = renderGrid({
+      focusedCell: { columnId: "name", rowIndex: 1 },
+      onPasteSelection,
+    });
+    focusGrid(container);
+
+    const pasteEvent = dispatchPasteEvent("PASTED");
+
+    expect(pasteEvent.defaultPrevented).toBe(true);
+    expect(onPasteSelection).toHaveBeenCalledWith([
+      { columnId: "name", rowIndex: 1, value: "PASTED" },
+    ]);
+
+    cleanup();
+  });
+
+  it("does not paste into the focused cell while keyboard focus is outside the grid", () => {
+    createSelection({ isCollapsed: true });
+
+    const onPasteSelection = vi.fn();
+    const { cleanup } = renderGrid({
+      focusedCell: { columnId: "name", rowIndex: 1 },
+      onPasteSelection,
+    });
+    const outside = document.createElement("button");
+    document.body.appendChild(outside);
+    outside.focus();
+
+    const pasteEvent = dispatchPasteEvent("PASTED");
+
+    expect(pasteEvent.defaultPrevented).toBe(false);
+    expect(onPasteSelection).not.toHaveBeenCalled();
+
+    outside.remove();
+    cleanup();
+  });
+
+  it("does not paste into the focused cell when it is scrolled out of view", () => {
+    createSelection({ isCollapsed: true });
+
+    const onPasteSelection = vi.fn();
+    const { cleanup, container, getCell } = renderGrid({
+      focusedCell: { columnId: "name", rowIndex: 1 },
+      onPasteSelection,
+    });
+    focusGrid(container);
+    // Scrolled away: the focused cell's box sits far below the grid's box.
+    // An own property, because spying on the cell would reuse the
+    // prototype-wide spy from focusGrid and move the grid's box too.
+    getCell(1, "name").getBoundingClientRect = () =>
+      DOMRect.fromRect({ height: 20, width: 100, x: 0, y: 10_000 });
+
+    const pasteEvent = dispatchPasteEvent("PASTED");
+
+    expect(pasteEvent.defaultPrevented).toBe(false);
+    expect(onPasteSelection).not.toHaveBeenCalled();
+
+    cleanup();
+  });
+
+  it.each([
+    ["several lines", "line one\nline two"],
+    ["several columns", "left\tright"],
+  ])(
+    "does not spread a paste of %s from the focused cell into other cells",
+    (_label, text) => {
+      createSelection({ isCollapsed: true });
+
+      const onPasteSelection = vi.fn();
+      const { cleanup, container } = renderGrid({
+        focusedCell: { columnId: "name", rowIndex: 1 },
+        onPasteSelection,
+      });
+      focusGrid(container);
+
+      const pasteEvent = dispatchPasteEvent(text);
+
+      expect(pasteEvent.defaultPrevented).toBe(false);
+      expect(onPasteSelection).not.toHaveBeenCalled();
+
+      cleanup();
+    },
+  );
+
+  it("does not paste into the focused cell while rows are selected", () => {
+    createSelection({ isCollapsed: true });
+
+    const onPasteSelection = vi.fn();
+    const { cleanup, container, getCell, getSelectedRowCount } = renderGrid({
+      columnDefs: createReadOnlyColumns({ includeRowSelector: true }),
+      focusedCell: { columnId: "name", rowIndex: 1 },
+      onPasteSelection,
+    });
+
+    dispatchMouse(getCell(0, "__ps_select"), "mousedown", { button: 0 });
+    dispatchMouse(window, "mouseup");
+    expect(getSelectedRowCount()).toBe(1);
+    focusGrid(container);
+
+    const pasteEvent = dispatchPasteEvent("PASTED");
+
+    expect(pasteEvent.defaultPrevented).toBe(false);
+    expect(onPasteSelection).not.toHaveBeenCalled();
+
+    cleanup();
+  });
+
+  it("does not paste into the focused cell when that cell is not writable", () => {
+    createSelection({ isCollapsed: true });
+
+    const onPasteSelection = vi.fn();
+    const { cleanup, container } = renderGrid({
+      canWriteToCell: (params) => params.columnId !== "id",
+      focusedCell: { columnId: "id", rowIndex: 1 },
+      onPasteSelection,
+    });
+    focusGrid(container);
+
+    const pasteEvent = dispatchPasteEvent("PASTED");
+
+    expect(pasteEvent.defaultPrevented).toBe(false);
+    expect(onPasteSelection).not.toHaveBeenCalled();
+
+    cleanup();
+  });
+
   it("keeps the last row bottom border styling enabled", () => {
     createSelection({ isCollapsed: true });
 
@@ -2579,6 +2758,64 @@ describe("DataGrid cell ranges with a pinned column", () => {
       { columnId: "plan", rowIndex: 0, value: "enterprise" },
       { columnId: "id", rowIndex: 0, value: "org_new" },
     ]);
+
+    cleanup();
+  });
+
+  it("a plain click outside the range clears it even when the click event never fires", () => {
+    createSelection({ isCollapsed: true });
+    const { cleanup, container, getCell } = renderPinnedGrid();
+
+    dispatchMouse(getCell(0, "plan"), "mousedown", { button: 0 });
+    dispatchMouse(getCell(0, "id"), "mouseover", { button: 0 });
+    dispatchMouse(window, "mouseup");
+    expect(getSelectedCells(container)).toEqual(["0:id", "0:plan"]);
+
+    // clickCell fires mousedown and mouseup but no click event, as a real
+    // browser does when a drag swallows the click (PRS-1263). The range must
+    // still go, and the clicked cell is only focused, not selected.
+    clickCell(getCell(1, "name"));
+
+    expect(getSelectedCells(container)).toEqual([]);
+    expect(getCell(1, "name").dataset.focused).toBe("true");
+
+    cleanup();
+  });
+
+  it("a paste after that lost click lands in the clicked cell, not the old range", () => {
+    createSelection({ isCollapsed: true });
+    const onPasteSelection = vi.fn();
+    const { cleanup, container, getCell } = renderPinnedGrid({
+      onPasteSelection,
+    });
+
+    dispatchMouse(getCell(0, "plan"), "mousedown", { button: 0 });
+    dispatchMouse(getCell(0, "id"), "mouseover", { button: 0 });
+    dispatchMouse(window, "mouseup");
+
+    clickCell(getCell(1, "name"));
+    focusGrid(container);
+    dispatchPasteEvent("PASTED");
+
+    expect(onPasteSelection).toHaveBeenCalledTimes(1);
+    expect(onPasteSelection).toHaveBeenCalledWith([
+      { columnId: "name", rowIndex: 1, value: "PASTED" },
+    ]);
+
+    cleanup();
+  });
+
+  it("a plain click inside the range keeps the range", () => {
+    createSelection({ isCollapsed: true });
+    const { cleanup, container, getCell } = renderPinnedGrid();
+
+    dispatchMouse(getCell(0, "plan"), "mousedown", { button: 0 });
+    dispatchMouse(getCell(0, "id"), "mouseover", { button: 0 });
+    dispatchMouse(window, "mouseup");
+
+    clickCell(getCell(0, "id"));
+
+    expect(getSelectedCells(container)).toEqual(["0:id", "0:plan"]);
 
     cleanup();
   });

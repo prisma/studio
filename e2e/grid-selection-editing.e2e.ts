@@ -468,6 +468,86 @@ describe("cell ranges", () => {
       block([1, 2, 3, 4]),
     );
   });
+
+  it("a plain click after a drag clears the range, so a paste lands in the clicked cell", async () => {
+    await newPage();
+    await openTable();
+
+    // Drag-select rows 0-2 of the name column.
+    const startBox = await cell(0, "name").boundingBox();
+    const endBox = await cell(2, "name").boundingBox();
+    await page.mouse.move(
+      startBox!.x + startBox!.width / 2,
+      startBox!.y + startBox!.height / 2,
+    );
+    await page.mouse.down();
+    await page.mouse.move(
+      endBox!.x + endBox!.width / 2,
+      endBox!.y + endBox!.height / 2,
+      { steps: 8 },
+    );
+    await page.mouse.up();
+    await expect(selectedCellCoordinates()).resolves.toEqual([
+      "0:name",
+      "1:name",
+      "2:name",
+    ]);
+
+    // Plain click on a cell in a different row, then paste at human speed,
+    // with no settle wait. The click clears the range and only focuses the
+    // clicked cell, so the paste lands there.
+    await cell(4, "name").click();
+    await expect(selectedCellCoordinates()).resolves.toEqual([]);
+    await page.evaluate(() => navigator.clipboard.writeText("PASTED"));
+    await page.keyboard.press("ControlOrMeta+v");
+    await cell(4, "name").and(page.locator(".ps-staged-cell")).waitFor();
+    await expect(cell(4, "name").textContent()).resolves.toContain("PASTED");
+
+    // The paste must never land in the cells the user stopped looking at.
+    expect(await stagedCellCount()).toBe(1);
+  });
+
+  it("a paste does nothing once the focused cell has scrolled under the sticky header", async () => {
+    await newPage({ height: 400, width: 900 });
+    await openTable();
+
+    await focusCell(0, "name");
+    // Scroll row 0 fully underneath the sticky header row.
+    await page
+      .locator('[data-grid-scroll-container="true"]')
+      .evaluate((container) => {
+        const header = container.querySelector("thead th");
+        const row = container.querySelector(
+          'td[data-grid-row-index="0"][data-grid-column-id="name"]',
+        );
+        container.scrollTop =
+          (row?.getBoundingClientRect().bottom ?? 0) -
+          (header?.getBoundingClientRect().bottom ?? 0) +
+          2;
+      });
+    await page.evaluate(() => navigator.clipboard.writeText("PASTED"));
+    await page.keyboard.press("ControlOrMeta+v");
+    await page.waitForTimeout(500);
+
+    expect(await stagedCellCount()).toBe(0);
+  });
+
+  it("a paste after moving focus with the arrow keys lands in the focused cell", async () => {
+    await newPage();
+    await openTable();
+
+    await focusCell(2, "name");
+    await page.keyboard.press("ArrowDown");
+    await expect(cell(3, "name").getAttribute("data-focused")).resolves.toBe(
+      "true",
+    );
+    await page.evaluate(() => navigator.clipboard.writeText("PASTED"));
+    await page.keyboard.press("ControlOrMeta+v");
+    await cell(3, "name").and(page.locator(".ps-staged-cell")).waitFor();
+    await expect(cell(3, "name").textContent()).resolves.toContain("PASTED");
+
+    expect(await stagedCellCount()).toBe(1);
+  });
 });
 
 describe("row selection", () => {
