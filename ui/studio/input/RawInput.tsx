@@ -1,10 +1,16 @@
-import { type FocusEvent, useRef } from "react";
+import { type FocusEvent, useLayoutEffect, useRef } from "react";
 
 import type { Column } from "../../../data/adapter";
 import { Input } from "../../components/ui/input";
 import { usePopoverActions } from "../../components/ui/popover-cell";
+import { Textarea } from "../../components/ui/textarea";
 import type { CellEditNavigationDirection } from "./get-input";
 import { InputActions } from "./InputActions";
+import {
+  hasLineBreak,
+  normalizeLineBreaks,
+  restoreLineBreaks,
+} from "./line-breaks";
 import { useInput } from "./use-input";
 
 export interface RawInputProps {
@@ -18,6 +24,9 @@ export interface RawInputProps {
   value: unknown;
 }
 
+const FIELD_CLASS_NAME =
+  "border-none shadow-none focus-visible:ring-0 px-(--studio-cell-spacing)";
+
 export function RawInput(props: RawInputProps) {
   const {
     column,
@@ -29,9 +38,12 @@ export function RawInput(props: RawInputProps) {
     showSaveAction,
     value,
   } = props;
-  const { defaultValue, isRequired, nullable } = column;
+  const { datatype, defaultValue, isRequired, nullable } = column;
 
   const valueAsString = value == null ? "" : String(value);
+  // A browser reports a textarea's line breaks as `\n`, so the draft is kept
+  // that way and compared against the value written the same way.
+  const normalizedValue = normalizeLineBreaks(valueAsString);
   const emptyValue =
     context === "insert" && defaultValue != null
       ? undefined
@@ -39,30 +51,61 @@ export function RawInput(props: RawInputProps) {
         ? null
         : "";
 
+  // Text edits in a multi-line box. Other types (uuid, inet, ...) keep a
+  // single-line input unless their value already has a line break, which a
+  // single-line input would silently drop. Decided once, when the editor
+  // opens, so the field never swaps (and loses focus) mid-edit.
+  const isMultilineRef = useRef(
+    datatype.group === "string" || hasLineBreak(valueAsString),
+  );
+  const isMultiline = isMultilineRef.current;
+
   const { handleOnChange, value: inputValue } = useInput({
-    initialValue: initialDraft ?? valueAsString,
+    initialValue: initialDraft ?? normalizedValue,
   });
   // A typed first character opens the editor; keep the caret after it so
   // the next keystrokes add to it instead of replacing the selected text.
-  const keepCaretAfterDraftRef = useRef(initialDraft !== undefined);
-  const handleFocus = (event: FocusEvent<HTMLInputElement>) => {
-    if (!keepCaretAfterDraftRef.current) {
+  // The multi-line box always opens with the caret at the end, so a stray
+  // keystroke can't replace a whole note.
+  const moveCaretToEndRef = useRef(initialDraft !== undefined || isMultiline);
+  const handleFocus = (
+    event: FocusEvent<HTMLInputElement | HTMLTextAreaElement>,
+  ) => {
+    if (!moveCaretToEndRef.current) {
       return;
     }
 
-    keepCaretAfterDraftRef.current = false;
-    const input = event.currentTarget;
+    moveCaretToEndRef.current = false;
+    const field = event.currentTarget;
     requestAnimationFrame(() => {
-      const end = input.value.length;
-      input.setSelectionRange(end, end);
+      const end = field.value.length;
+      field.setSelectionRange(end, end);
     });
   };
+
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    const textarea = textareaRef.current;
+
+    if (!textarea) {
+      return;
+    }
+
+    // Grow with the content; the max height in the class name caps it, and
+    // the rest scrolls.
+    textarea.style.height = "auto";
+    textarea.style.height = `${textarea.scrollHeight}px`;
+  }, [inputValue]);
 
   const { handleSave, handleCancel, handleKeyDown } = usePopoverActions({
     onNavigate,
     onSave: () => {
-      if (inputValue !== valueAsString) {
-        onSubmit(!inputValue ? emptyValue : inputValue);
+      if (inputValue !== normalizedValue) {
+        onSubmit(
+          !inputValue
+            ? emptyValue
+            : restoreLineBreaks(valueAsString, inputValue),
+        );
 
         return true;
       }
@@ -74,16 +117,30 @@ export function RawInput(props: RawInputProps) {
   return (
     // eslint-disable-next-line jsx-a11y/no-static-element-interactions
     <div onKeyDown={handleKeyDown}>
-      <Input
-        aria-required={isRequired}
-        className="cell-input-leading border-none shadow-none focus-visible:ring-0 resize-none px-(--studio-cell-spacing)"
-        disabled={readonly}
-        onChange={handleOnChange}
-        required={isRequired}
-        onFocus={handleFocus}
-        type="text"
-        value={inputValue}
-      />
+      {isMultiline ? (
+        <Textarea
+          aria-required={isRequired}
+          className={`${FIELD_CLASS_NAME} cell-input-base block min-h-(--studio-cell-height) max-h-64 min-w-72 resize-none overflow-y-auto rounded-none`}
+          disabled={readonly}
+          onChange={handleOnChange}
+          onFocus={handleFocus}
+          ref={textareaRef}
+          required={isRequired}
+          rows={1}
+          value={inputValue}
+        />
+      ) : (
+        <Input
+          aria-required={isRequired}
+          className={`${FIELD_CLASS_NAME} cell-input-leading`}
+          disabled={readonly}
+          onChange={handleOnChange}
+          onFocus={handleFocus}
+          required={isRequired}
+          type="text"
+          value={inputValue}
+        />
+      )}
       <InputActions
         disabled={readonly}
         onCancel={handleCancel}

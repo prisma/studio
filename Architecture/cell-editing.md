@@ -74,6 +74,13 @@ Selection rules MUST remain centralized here:
 
 Do not duplicate datatype branching in callers.
 
+`RawInput` picks its field once, when the editor opens, so the field never swaps (and drops focus) mid-edit:
+
+- `string`-group columns (and any other value that already contains a line break, such as a PostgreSQL `xml` value or an untyped SQLite column) MUST edit in the ShadCN `Textarea`. A single-line `<input>` silently strips line breaks from its value, so it MUST NOT be used for a value that has one (PRS-1239).
+- Other raw types (`uuid`, `inet`, ...) keep the single-line `Input`, where a line break is never valid.
+- The textarea grows with its content (height set from `scrollHeight` in a layout effect, which works in every browser, unlike CSS `field-sizing`) up to `max-h-64`, then scrolls, and opens with the caret at the end instead of the whole value selected, so a stray keystroke can't replace a multi-line value.
+- A browser reports a textarea's line breaks as `\n` (it reads `\r\n` and `\r` as `\n`). The draft is kept in that form and compared with the stored value written the same way, so an unchanged value is never staged. A changed draft is staged through `restoreLineBreaks` (`ui/studio/input/line-breaks.ts`), which writes every line break in the unedited prefix and suffix back exactly as stored and uses the stored value's style for new ones.
+
 Every dispatched input MUST be wrapped by `ColumnTypeLabel` so the DB column type Studio believes the column has is surfaced inside the editor popover (see `Architecture/introspection.md` → "Cell Editor Type Label"). This makes schema drift visible instead of producing a silently wrong widget.
 
 ## Readonly And Writeability Rules
@@ -91,7 +98,8 @@ All inputs MUST expose save/cancel through `InputActions` + `usePopoverActions`.
 
 Required semantics:
 
-- Enter/Return (without shift) stages the current value.
+- Enter/Return (without shift) stages the current value. Shift+Enter is left to the field, so a textarea (text, JSON) inserts a line break.
+- While an input method is composing (`isComposing`, or `keyCode` 229, which Safari still reports on the Enter that ends a composition), `usePopoverActions` MUST ignore the key: Enter confirms the composition and Escape abandons it, and neither may save, cancel or navigate the edit.
 - Tab stages the current value and opens the next editable cell to the right. At the end of a row, it MUST wrap to the left-most editable cell on the next row when one exists.
 - Shift+Tab MUST stage the current value exactly like Tab (a blocked save keeps the editor open) and open the previous editable cell. At the first editable cell of a row, it MUST wrap to the last editable cell on the previous row when one exists (the insert rows sit above the table rows); at the very first cell it stages and closes the editor, leaving focus on that cell, as Tab does at the very last cell. `usePopoverActions` reports it as the `"shift-tab"` navigation direction. Tab and Shift+Tab walk the editable columns in editing order (primary key first, then by name), which matches the on-screen order until columns are pinned or reordered.
 - Tab, Shift+Tab and `Cmd`+arrow navigation MUST move the grid's focused cell along with the editor. The grid only scrolls its focused cell into view, so an editor opened on a column scrolled out of the rendered range (a wrap to the far end of a wide row) would otherwise never appear, and the grid would ignore the keyboard while it is open.

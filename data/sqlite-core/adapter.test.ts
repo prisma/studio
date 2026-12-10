@@ -995,6 +995,44 @@ describe("sqlite-core/adapter", () => {
         database.exec('DELETE FROM "animals" WHERE "id" = 201');
       }
     });
+
+    it("stores multi-line text with its line breaks exactly", async () => {
+      // PRS-1239: the cell editor now submits line breaks (including CRLF)
+      // as typed; SQLite must store them byte for byte.
+      const multiLine = "line one\r\nline two\nline three\r\n";
+
+      database.exec('DELETE FROM "animals" WHERE "id" = 202');
+      database.exec(
+        `INSERT INTO "animals" ("id", "name") VALUES (202, 'capybara')`,
+      );
+
+      const [introspectionError, introspection] = await adapter.introspect({});
+
+      expect(introspectionError).toBeNull();
+
+      const table = introspection?.schemas.main?.tables?.animals;
+
+      if (!table) {
+        throw new Error("Expected main.animals table in introspection");
+      }
+
+      try {
+        const [error] = await adapter.update(
+          { changes: { name: multiLine }, row: { id: 202 }, table },
+          {},
+        );
+
+        expect(error).toBeNull();
+
+        const stored = database
+          .prepare('SELECT "name" FROM "animals" WHERE "id" = 202')
+          .get() as { name: string };
+
+        expect(stored.name).toBe(multiLine);
+      } finally {
+        database.exec('DELETE FROM "animals" WHERE "id" = 202');
+      }
+    });
   });
 
   describe("updateMany", () => {
