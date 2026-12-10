@@ -1,6 +1,6 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Column } from "@/data/adapter";
 
@@ -214,6 +214,166 @@ describe("DateInput", () => {
     });
 
     expect(draftInput.value).toBe("2025-02-24");
+    view.cleanup();
+  });
+});
+
+describe("DateInput reads typed values without guessing (PRS-1212)", () => {
+  const originalTimezone = process.env.TZ;
+  const DATE = { format: "YYYY-MM-DD", group: "datetime" } as const;
+  const TIMESTAMP = {
+    format: "YYYY-MM-DD HH:mm:ss.SSS",
+    group: "datetime",
+  } as const;
+  const TIMESTAMPTZ = {
+    format: "YYYY-MM-DD HH:mm:ss.SSSZZ",
+    group: "datetime",
+  } as const;
+
+  beforeEach(() => {
+    process.env.TZ = "Europe/Berlin";
+  });
+
+  afterEach(() => {
+    process.env.TZ = originalTimezone;
+  });
+
+  function getAlertText(container: HTMLElement) {
+    return container.querySelector('[role="alert"]')?.textContent ?? null;
+  }
+
+  function getSaveButton(container: HTMLElement) {
+    return [...container.querySelectorAll("button")].find((button) =>
+      button.textContent?.includes("Save changes"),
+    );
+  }
+
+  it("blocks 30 February with a plain reason and keeps Save disabled", () => {
+    const onSubmit = vi.fn();
+    const view = renderDateInput(createColumn(DATE), {
+      onSubmit,
+      value: "2026-03-04",
+    });
+
+    typeAndPressEnter(view.container, "2026-02-30");
+
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(getAlertText(view.container)).toBe("February 2026 has 28 days.");
+    expect(getSaveButton(view.container)?.disabled).toBe(true);
+    view.cleanup();
+  });
+
+  it("blocks a day/month date and shows both ISO spellings", () => {
+    const onSubmit = vi.fn();
+    const view = renderDateInput(createColumn(DATE), {
+      onSubmit,
+      value: "2026-01-01",
+    });
+
+    typeAndPressEnter(view.container, "04/03/2026");
+
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(getAlertText(view.container)).toBe(
+      "Studio doesn't guess whether day or month comes first. Write it as year-month-day: 2026-03-04 for 4 March, or 2026-04-03 for 3 April.",
+    );
+    view.cleanup();
+  });
+
+  it("shows a valid date in words and saves it exactly as typed", () => {
+    const onSubmit = vi.fn();
+    const view = renderDateInput(createColumn(DATE), {
+      onSubmit,
+      value: "2026-01-01",
+    });
+
+    typeAndPressEnter(view.container, "2026-03-04");
+
+    expect(view.container.textContent).toContain("Wednesday 4 March 2026");
+    expect(onSubmit).toHaveBeenCalledWith("2026-03-04");
+    view.cleanup();
+  });
+
+  it("blocks a timestamptz without an offset and offers the viewer's offset for that date", () => {
+    const onSubmit = vi.fn();
+    const view = renderDateInput(createColumn(TIMESTAMPTZ), { onSubmit });
+
+    typeAndPressEnter(view.container, "2026-07-15 10:00");
+
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(getAlertText(view.container)).toBe(
+      "Add a timezone so the moment is clear: 2026-07-15 10:00+02:00 (your time) or 2026-07-15 10:00Z (UTC).",
+    );
+    view.cleanup();
+  });
+
+  it("saves a timestamptz with an offset exactly as typed", () => {
+    const onSubmit = vi.fn();
+    const view = renderDateInput(createColumn(TIMESTAMPTZ), { onSubmit });
+
+    typeAndPressEnter(view.container, "2026-07-15 10:00+02:00");
+
+    expect(onSubmit).toHaveBeenCalledWith("2026-07-15 10:00+02:00");
+    view.cleanup();
+  });
+
+  it("saves a typed timestamp that only differs from the stored one by the viewer's offset", () => {
+    // Studio shows a stored `timestamp` 10:00 as "…T10:00:00.000Z". Comparing
+    // through the browser's zone (UTC+02:00 in July) made 12:00 look unchanged.
+    const onSubmit = vi.fn();
+    const view = renderDateInput(createColumn(TIMESTAMP), {
+      onSubmit,
+      value: "2026-07-15T10:00:00.000Z",
+    });
+
+    typeAndPressEnter(view.container, "2026-07-15 12:00:00");
+
+    expect(onSubmit).toHaveBeenCalledWith("2026-07-15 12:00:00");
+    view.cleanup();
+  });
+
+  it("keeps a timestamp's stored hour when only the minutes are changed", () => {
+    const onSubmit = vi.fn();
+    const view = renderDateInput(createColumn(TIMESTAMP), {
+      onSubmit,
+      value: "2026-07-15T10:00:00.000Z",
+    });
+    const minuteInput = view.container.querySelector<HTMLInputElement>(
+      'input[placeholder="mm"]',
+    );
+    const hourInput = view.container.querySelector<HTMLInputElement>(
+      'input[placeholder="HH"]',
+    );
+
+    if (!minuteInput || !hourInput) {
+      throw new Error("Time fields not rendered");
+    }
+
+    expect(hourInput.value).toBe("10");
+
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        "value",
+      )?.set?.call(minuteInput, "30");
+      minuteInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+
+    const draft =
+      view.container.querySelector<HTMLInputElement>('input[type="text"]');
+
+    expect(draft?.value).toBe("2026-07-15 10:30:00.000");
+    view.cleanup();
+  });
+
+  it("says a timestamp column stores no timezone instead of claiming local time", () => {
+    const view = renderDateInput(createColumn(TIMESTAMP), {
+      value: "2026-07-15T10:00:00.000Z",
+    });
+
+    expect(view.container.textContent).not.toContain("Editing in local time");
+    expect(view.container.textContent).toContain(
+      "Wednesday 15 July 2026, 10:00 (no timezone)",
+    );
     view.cleanup();
   });
 });
