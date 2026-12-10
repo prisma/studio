@@ -501,6 +501,7 @@ describe("cell ranges", () => {
     await page.evaluate(() => navigator.clipboard.writeText("PASTED"));
     await page.keyboard.press("ControlOrMeta+v");
     await cell(4, "name").and(page.locator(".ps-staged-cell")).waitFor();
+    await expect(cell(4, "name").textContent()).resolves.toContain("PASTED");
 
     // The paste must never land in the cells the user stopped looking at.
     expect(await stagedCellCount()).toBe(1);
@@ -518,6 +519,7 @@ describe("cell ranges", () => {
     await page.evaluate(() => navigator.clipboard.writeText("PASTED"));
     await page.keyboard.press("ControlOrMeta+v");
     await cell(3, "name").and(page.locator(".ps-staged-cell")).waitFor();
+    await expect(cell(3, "name").textContent()).resolves.toContain("PASTED");
 
     expect(await stagedCellCount()).toBe(1);
   });

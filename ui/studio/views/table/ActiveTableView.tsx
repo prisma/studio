@@ -86,6 +86,8 @@ import {
   clampFocusedCell,
   focusedCellsAreEqual,
   type GridFocusedCell,
+  isFocusedCellInView,
+  isKeyboardFocusInGrid,
   moveFocusedCell,
 } from "../../grid/focused-cell";
 import { getSelectionExportColumnIds } from "../../grid/selection-export";
@@ -1899,45 +1901,8 @@ export function ActiveTableView(_props: ViewProps) {
   );
 }
 
-/** Typing only edits a cell while keyboard focus is inside the grid. */
-function isKeyboardFocusInGrid(): boolean {
-  return (
-    document.activeElement?.closest('[data-grid-scroll-container="true"]') !=
-    null
-  );
-}
-
 /** Typing within this long after focus enters the grid does not edit a cell. */
 const TYPE_TO_EDIT_FOCUS_GRACE_MS = 300;
-
-function isFocusedCellInView(focusedCell: GridFocusedCell): boolean {
-  const cell = document.querySelector<HTMLElement>(
-    `td[data-grid-visual-row-index="${focusedCell.rowIndex}"][data-grid-column-id="${CSS.escape(focusedCell.columnId)}"]`,
-  );
-  const scrollContainer = cell?.closest<HTMLElement>(
-    '[data-grid-scroll-container="true"]',
-  );
-
-  if (!cell) {
-    return false;
-  }
-
-  const cellRect = cell.getBoundingClientRect();
-  // The grid's own scroll area, or the window when there is none.
-  const viewRect = scrollContainer?.getBoundingClientRect() ?? {
-    bottom: window.innerHeight,
-    left: 0,
-    right: window.innerWidth,
-    top: 0,
-  };
-
-  return (
-    cellRect.bottom > viewRect.top &&
-    cellRect.top < viewRect.bottom &&
-    cellRect.right > viewRect.left &&
-    cellRect.left < viewRect.right
-  );
-}
 
 function getDeleteSelectionLabel(selectedRowCount: number) {
   return `Delete ${selectedRowCount} ${selectedRowCount === 1 ? "row" : "rows"}`;

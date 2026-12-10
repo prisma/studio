@@ -157,3 +157,44 @@ export function focusedCellsAreEqual(
 function clamp(value: number, min: number, max: number): number {
   return Math.min(Math.max(value, min), max);
 }
+
+/**
+ * Whether keyboard focus is inside a grid's scroll container. Typing to edit
+ * and pasting into the focused cell only act while it is.
+ */
+export function isKeyboardFocusInGrid(): boolean {
+  return (
+    document.activeElement?.closest('[data-grid-scroll-container="true"]') !=
+    null
+  );
+}
+
+/** Whether the focused cell (by visual row index) is visible in its grid. */
+export function isFocusedCellInView(focusedCell: GridFocusedCell): boolean {
+  const cell = document.querySelector<HTMLElement>(
+    `td[data-grid-visual-row-index="${focusedCell.rowIndex}"][data-grid-column-id="${CSS.escape(focusedCell.columnId)}"]`,
+  );
+  const scrollContainer = cell?.closest<HTMLElement>(
+    '[data-grid-scroll-container="true"]',
+  );
+
+  if (!cell) {
+    return false;
+  }
+
+  const cellRect = cell.getBoundingClientRect();
+  // The grid's own scroll area, or the window when there is none.
+  const viewRect = scrollContainer?.getBoundingClientRect() ?? {
+    bottom: window.innerHeight,
+    left: 0,
+    right: window.innerWidth,
+    top: 0,
+  };
+
+  return (
+    cellRect.bottom > viewRect.top &&
+    cellRect.top < viewRect.bottom &&
+    cellRect.right > viewRect.left &&
+    cellRect.left < viewRect.right
+  );
+}

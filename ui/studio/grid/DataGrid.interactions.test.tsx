@@ -26,8 +26,15 @@ import {
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true;
 
-/** Puts keyboard focus inside the grid, as clicking a cell does in a browser. */
+/**
+ * Puts keyboard focus inside the grid, as clicking a cell does in a browser,
+ * and gives every element the same on-screen box so the focused cell counts
+ * as visible (happy-dom has no layout). `afterEach` restores the box.
+ */
 function focusGrid(container: HTMLElement) {
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
+    DOMRect.fromRect({ height: 100, width: 100, x: 0, y: 0 }),
+  );
   act(() => {
     container
       .querySelector<HTMLElement>('[data-grid-scroll-container="true"]')
@@ -79,6 +86,9 @@ function createEditableColumns(): GridColumnDef[] {
     },
   ];
 }
+
+/** Cleanups for grids from renderGrid, run after every test. */
+const pendingGridCleanups: Array<() => void> = [];
 
 function renderGrid(args?: {
   canWriteToCell?: (params: { columnId: string; row: GridRow }) => boolean;
@@ -203,12 +213,23 @@ function renderGrid(args?: {
     return Number(host.dataset.selectedRowCount ?? "0");
   }
 
+  let isUnmounted = false;
+
   function cleanup() {
+    if (isUnmounted) {
+      return;
+    }
+
+    isUnmounted = true;
     act(() => {
       root.unmount();
     });
     container.remove();
   }
+
+  // A test that fails before its own cleanup() still unmounts here, so its
+  // window paste and copy listeners can't leak into later tests.
+  pendingGridCleanups.push(cleanup);
 
   return {
     cleanup,
@@ -367,6 +388,9 @@ async function flushMicrotasks() {
 }
 
 afterEach(() => {
+  for (const cleanup of pendingGridCleanups.splice(0)) {
+    cleanup();
+  }
   vi.restoreAllMocks();
   document.body.innerHTML = "";
   delete document.body.dataset.studioSuppressCellOpenUntil;
@@ -2182,6 +2206,53 @@ describe("DataGrid interactions", () => {
     cleanup();
   });
 
+  it("does not paste into the focused cell when it is scrolled out of view", () => {
+    createSelection({ isCollapsed: true });
+
+    const onPasteSelection = vi.fn();
+    const { cleanup, container, getCell } = renderGrid({
+      focusedCell: { columnId: "name", rowIndex: 1 },
+      onPasteSelection,
+    });
+    focusGrid(container);
+    // Scrolled away: the focused cell's box sits far below the grid's box.
+    // An own property, because spying on the cell would reuse the
+    // prototype-wide spy from focusGrid and move the grid's box too.
+    getCell(1, "name").getBoundingClientRect = () =>
+      DOMRect.fromRect({ height: 20, width: 100, x: 0, y: 10_000 });
+
+    const pasteEvent = dispatchPasteEvent("PASTED");
+
+    expect(pasteEvent.defaultPrevented).toBe(false);
+    expect(onPasteSelection).not.toHaveBeenCalled();
+
+    cleanup();
+  });
+
+  it.each([
+    ["several lines", "line one\nline two"],
+    ["several columns", "left\tright"],
+  ])(
+    "does not spread a paste of %s from the focused cell into other cells",
+    (_label, text) => {
+      createSelection({ isCollapsed: true });
+
+      const onPasteSelection = vi.fn();
+      const { cleanup, container } = renderGrid({
+        focusedCell: { columnId: "name", rowIndex: 1 },
+        onPasteSelection,
+      });
+      focusGrid(container);
+
+      const pasteEvent = dispatchPasteEvent(text);
+
+      expect(pasteEvent.defaultPrevented).toBe(false);
+      expect(onPasteSelection).not.toHaveBeenCalled();
+
+      cleanup();
+    },
+  );
+
   it("does not paste into the focused cell while rows are selected", () => {
     createSelection({ isCollapsed: true });
 
@@ -2216,8 +2287,7 @@ describe("DataGrid interactions", () => {
     });
     focusGrid(container);
 
-    // A two-column paste must not spill into the writable neighbour either.
-    const pasteEvent = dispatchPasteEvent("ignored\tPASTED");
+    const pasteEvent = dispatchPasteEvent("PASTED");
 
     expect(pasteEvent.defaultPrevented).toBe(false);
     expect(onPasteSelection).not.toHaveBeenCalled();
