@@ -523,7 +523,7 @@ describe("cell ranges", () => {
     );
   });
 
-  it("a plain click after a drag replaces the range, so a paste lands in the clicked cell", async () => {
+  it("a plain click after a drag clears the range, so a paste lands in the clicked cell", async () => {
     await newPage();
     await openTable();
 
@@ -547,30 +547,33 @@ describe("cell ranges", () => {
       "2:name",
     ]);
 
-    // Plain click on a cell in a different row, then paste at human speed —
-    // no settle wait, which is how the bug report arrived. The click
-    // replaces the range, so the paste lands in the clicked cell.
+    // Plain click on a cell in a different row, then paste at human speed,
+    // with no settle wait. The click clears the range and only focuses the
+    // clicked cell, so the paste lands there.
     await cell(4, "name").click();
+    await expect(selectedCellCoordinates()).resolves.toEqual([]);
     await page.evaluate(() => navigator.clipboard.writeText("PASTED"));
     await page.keyboard.press("ControlOrMeta+v");
-    const stagedInClickedCell = await page
-      .locator(
-        'td[data-grid-row-index="4"][data-grid-column-id="name"].ps-staged-cell',
-      )
-      .count();
-    expect(stagedInClickedCell).toBe(1);
+    await cell(4, "name").and(page.locator(".ps-staged-cell")).waitFor();
 
     // The paste must never land in the cells the user stopped looking at.
-    const staleStaged = await page
-      .locator(
-        [
-          'td.ps-staged-cell[data-grid-row-index="0"]',
-          'td.ps-staged-cell[data-grid-row-index="1"]',
-          'td.ps-staged-cell[data-grid-row-index="2"]',
-        ].join(", "),
-      )
-      .count();
-    expect(staleStaged).toBe(0);
+    expect(await stagedCellCount()).toBe(1);
+  });
+
+  it("a paste after moving focus with the arrow keys lands in the focused cell", async () => {
+    await newPage();
+    await openTable();
+
+    await focusCell(2, "name");
+    await page.keyboard.press("ArrowDown");
+    await expect(cell(3, "name").getAttribute("data-focused")).resolves.toBe(
+      "true",
+    );
+    await page.evaluate(() => navigator.clipboard.writeText("PASTED"));
+    await page.keyboard.press("ControlOrMeta+v");
+    await cell(3, "name").and(page.locator(".ps-staged-cell")).waitFor();
+
+    expect(await stagedCellCount()).toBe(1);
   });
 });
 

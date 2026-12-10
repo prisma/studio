@@ -339,7 +339,7 @@ Screen readers hear the same state: each row's first cell reads "Selected" or "N
 ## Clipboard and Context Menu Workflows
 
 Studio supports copy for individual cells, row-level selections, and rectangular cell ranges using tabular clipboard formats.
-Paste operations map matrix values into selected writable cells, enabling spreadsheet-style bulk update workflows.
+Paste operations map matrix values into selected writable cells, enabling spreadsheet-style bulk update workflows. With no range selected, a paste goes into the focused cell, as long as keyboard focus is in the grid and that cell is writable, so pasting after clicking or arrowing to a cell works like a spreadsheet. A plain click outside a range clears the range as the mouse button goes down, so a paste never lands in cells you have already clicked away from.
 
 ## Selection Export Formats
 

@@ -145,6 +145,8 @@ Because `useUiState` is backed by a TanStack DB local collection (`uiLocalStateC
 - Shift-click on a cell selects the block from the active cell to the clicked cell: the start of the current cell range, or else the focused cell. Focus stays on the starting cell, like a spreadsheet.
 - Cmd/Ctrl+A selects every cell on the loaded page once the grid is in use (a cell has focus or something is selected); otherwise the browser keeps the shortcut. It selects cells, not rows, so it can be copied but never enables row actions such as delete.
 - Cmd/Ctrl+Shift+Arrow extends the cell range to the edge of the loaded rows or columns in that direction and moves focus there so it stays in view.
+- A plain click (no Shift) outside the current cell range clears the range at mousedown (`cell.clear`), not in the cell's `click` handler, because a browser can drop the `click` after a drag and leave a stale range for the next paste. The clicked cell is only focused, keeping focused-cell state separate from selection mode. A plain click inside the range keeps it.
+- Paste targets the cell range. With no range and no row selection, it targets the focused cell, but only while keyboard focus is inside the grid's scroll container and `canWriteToCell` allows that cell; otherwise paste does nothing.
 - Pasting into a selection that would change more than `LARGE_PASTE_CELL_COUNT` (20) writable cells asks for confirmation first (`usePasteConfirmation` in the table view), because a single copied value fills the whole selection.
 
 ## Row Selector Column

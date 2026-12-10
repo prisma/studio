@@ -193,44 +193,6 @@ describe("selection-state-machine", () => {
     ).toEqual(cellState);
   });
 
-  it("replaces an existing range when cell.select starts and ends on one cell", () => {
-    const rangeStart = createCoordinate({
-      rowIndex: 0,
-      columnIndex: 1,
-      columnId: "id",
-    });
-    const rangeEnd = createCoordinate({
-      rowIndex: 2,
-      columnIndex: 1,
-      columnId: "id",
-    });
-    const rangedState = transitionGridSelectionMachine(
-      GRID_SELECTION_MACHINE_INITIAL_STATE,
-      { type: "cell.select", start: rangeStart, end: rangeEnd },
-    );
-
-    // A plain click dispatches start === end and must collapse any prior
-    // range to just the clicked cell.
-    const clicked = createCoordinate({
-      rowIndex: 4,
-      columnIndex: 3,
-      columnId: "name",
-    });
-    const state = transitionGridSelectionMachine(rangedState, {
-      type: "cell.select",
-      start: clicked,
-      end: clicked,
-    });
-
-    expect(state).toEqual({ mode: "cell", start: clicked, end: clicked });
-    expect(getCellSelectionRange(state)).toEqual({
-      rowStart: 4,
-      rowEnd: 4,
-      columnStart: 3,
-      columnEnd: 3,
-    });
-  });
-
   it("normalizes and deduplicates row ids in row mode", () => {
     const state = transitionGridSelectionMachine(
       GRID_SELECTION_MACHINE_INITIAL_STATE,

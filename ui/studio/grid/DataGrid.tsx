@@ -78,6 +78,7 @@ import {
   getRangeCellCount,
   type GridCellCoordinate,
   type GridPasteChange,
+  type GridSelectionRange,
   isCellInRange,
   parseClipboardMatrix,
 } from "./cell-selection";
@@ -1706,12 +1707,42 @@ export function DataGrid(props: DataGridProps) {
       );
     };
 
+    const getWritableFocusedCellRange = (): GridSelectionRange | null => {
+      if (!focusedCellCopyTarget) {
+        return null;
+      }
+
+      const row = rows[focusedCellCopyTarget.rowIndex];
+      const columnId = selectableColumnIds[focusedCellCopyTarget.columnIndex];
+
+      if (!row || !columnId || canWriteToCell?.({ columnId, row }) === false) {
+        return null;
+      }
+
+      return {
+        columnEnd: focusedCellCopyTarget.columnIndex,
+        columnStart: focusedCellCopyTarget.columnIndex,
+        rowEnd: focusedCellCopyTarget.rowIndex,
+        rowStart: focusedCellCopyTarget.rowIndex,
+      };
+    };
+
     const handlePaste = (event: ClipboardEvent) => {
       if (!onPasteSelection) {
         return;
       }
 
-      if (!selectionRange) {
+      // With no cell range, the focused cell is the paste target, the same
+      // way copy falls back to it. That fallback needs keyboard focus inside
+      // the grid (like typing to edit) and a writable cell, so a paste from
+      // elsewhere on the page, or into a read-only cell, does nothing.
+      const range =
+        selectionRange ??
+        (hasRowSelection || !isKeyboardFocusInGrid()
+          ? null
+          : getWritableFocusedCellRange());
+
+      if (!range) {
         return;
       }
 
@@ -1746,7 +1777,7 @@ export function DataGrid(props: DataGridProps) {
         },
         columnIds: selectableColumnIds,
         matrix,
-        range: selectionRange,
+        range,
         rowCount: rows.length,
       });
 
@@ -2690,29 +2721,26 @@ export function DataGrid(props: DataGridProps) {
       return;
     }
 
+    // A plain click outside the current range clears the range, so the
+    // clicked cell is only focused again. Clearing here, not in the cell's
+    // click handler, keeps the old range from surviving when the browser never
+    // fires that click (PRS-1263), which made a paste land in cells the user
+    // had already clicked away from. A click inside the range keeps it.
+    const columnIndex = columnIndexById.get(columnId);
+
+    if (
+      selectionRange != null &&
+      (columnIndex == null ||
+        !isCellInRange({ columnIndex, range: selectionRange, rowIndex }))
+    ) {
+      clearCellSelectionState();
+    }
+
     pointerSelectionRef.current = {
       anchor: coordinate,
       base: coordinate,
       cellSelectionMode: false,
     };
-
-    // Like Excel, a plain click replaces the range with the clicked cell.
-    // Doing it at mousedown keeps the selection honest even when the click
-    // event never fires (e.g. a drag or native DnD swallowing it), which is
-    // what let a paste land in a range the user had already clicked away
-    // from. Clicks inside the current range keep it, so pasting still
-    // targets the whole range.
-    const columnIndex = columnIndexById.get(columnId);
-
-    if (
-      selectionRange != null &&
-      columnIndex != null &&
-      isCellInRange({ columnIndex, range: selectionRange, rowIndex })
-    ) {
-      return;
-    }
-
-    setCellSelection(coordinate, coordinate);
   }
 
   const updateSelectionFromPointer = useCallback(
@@ -3437,6 +3465,14 @@ function isEditableElement(target: EventTarget | null): boolean {
   }
 
   return target.isContentEditable;
+}
+
+/** Whether keyboard focus is inside a grid's scroll container. */
+function isKeyboardFocusInGrid(): boolean {
+  return (
+    document.activeElement?.closest('[data-grid-scroll-container="true"]') !=
+    null
+  );
 }
 
 function hasNativeTextSelection(): boolean {
