@@ -46,7 +46,22 @@ describeMysql("mysql saves dates and datetimes exactly as typed", () => {
       (candidate) => candidate.tables.studio_temporal_writes,
     );
 
-    table = schema!.tables.studio_temporal_writes!;
+    // Vitess introspects the keyspace under its physical name (vt_studio_0)
+    // but only accepts the logical one in queries, so write to the database
+    // the connection URL names. On MySQL the two are the same.
+    const databaseName = new URL(MYSQL_TEST_URL!).pathname.slice(1);
+    const introspected = schema!.tables.studio_temporal_writes!;
+
+    table = {
+      ...introspected,
+      columns: Object.fromEntries(
+        Object.entries(introspected.columns).map(([name, column]) => [
+          name,
+          { ...column, schema: databaseName },
+        ]),
+      ),
+      schema: databaseName,
+    };
   });
 
   afterAll(async () => {
