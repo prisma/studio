@@ -93,6 +93,7 @@ Required semantics:
 
 - Enter/Return (without shift) stages the current value.
 - Tab stages the current value and opens the next editable cell to the right. At the end of a row, it MUST wrap to the left-most editable cell on the next row when one exists.
+- Shift+Tab MUST stage the current value exactly like Tab (a blocked save keeps the editor open) and open the previous editable cell to the left. At the start of a row, it MUST wrap to the right-most editable cell on the previous row when one exists; at the very first cell it stages and closes the editor, leaving focus on that cell, as Tab does at the very last cell. `usePopoverActions` reports it as the `"shift-tab"` navigation direction.
 - `Cmd/Ctrl` + arrow keys stage the current value and move editing into the adjacent editable cell in that direction when one exists.
 - Pointer/focus dismissal outside the editor MUST stage the current value before the popover closes when the input changed.
 - Escape triggers cancel.

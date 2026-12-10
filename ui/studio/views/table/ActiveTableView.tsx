@@ -2020,7 +2020,7 @@ function buildEditorRows(args: {
   ];
 }
 
-function getAdjacentEditorTarget(args: {
+export function getAdjacentEditorTarget(args: {
   columnId: string;
   direction: CellEditNavigationDirection;
   editableColumnIds: string[];
@@ -2060,6 +2060,30 @@ function getAdjacentEditorTarget(args: {
       columnId: editableColumnIds[0]!,
       rowKey: nextRow.rowKey,
       rowKind: nextRow.rowKind,
+    };
+  }
+
+  if (direction === "shift-tab") {
+    const previousColumnIndex = columnIndex - 1;
+
+    if (previousColumnIndex >= 0) {
+      return {
+        columnId: editableColumnIds[previousColumnIndex]!,
+        rowKey,
+        rowKind,
+      };
+    }
+
+    const previousRow = rows[rowIndex - 1];
+
+    if (!previousRow) {
+      return null;
+    }
+
+    return {
+      columnId: editableColumnIds[editableColumnIds.length - 1]!,
+      rowKey: previousRow.rowKey,
+      rowKind: previousRow.rowKind,
     };
   }
 
