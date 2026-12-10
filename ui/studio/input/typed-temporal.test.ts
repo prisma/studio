@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
+  getTypedTemporalExample,
+  getTypedTemporalHint,
   getTypedTemporalKind,
   readTypedTemporal,
   type TypedTemporalReading,
@@ -71,7 +73,7 @@ describe("readTypedTemporal: dates", () => {
       "There is no day 0.",
     );
     expect(expectBlocked(readTypedTemporal("0000-01-01", "date")).message).toBe(
-      "There is no year 0. Year 1 BC comes just before year 1.",
+      "There is no year 0.",
     );
   });
 
@@ -79,7 +81,7 @@ describe("readTypedTemporal: dates", () => {
     const reading = expectBlocked(readTypedTemporal("04/03/2026", "date"));
 
     expect(reading.message).toBe(
-      "Studio doesn't guess whether day or month comes first. Write it as year-month-day: 2026-03-04 for 4 March, or 2026-04-03 for 3 April.",
+      "Day or month first? Write 2026-03-04 for 4 March or 2026-04-03 for 3 April.",
     );
     expect(reading.suggestions).toEqual(["2026-03-04", "2026-04-03"]);
 
@@ -106,23 +108,21 @@ describe("readTypedTemporal: dates", () => {
 
   it("asks for the full year instead of guessing the century", () => {
     expect(expectBlocked(readTypedTemporal("04/03/26", "date")).message).toBe(
-      "Write it as year-month-day with the full year, e.g. 2026-03-04.",
+      "Write the full year, like 2026-03-04.",
     );
   });
 
   it("blocks text it can't read", () => {
     expect(
       expectBlocked(readTypedTemporal("March 4 2026", "date")).message,
-    ).toBe(
-      "Studio can't read this. Write it as year-month-day, e.g. 2026-03-04.",
-    );
+    ).toBe("Not a date Studio can read. Write it like 2026-03-04.");
   });
 
   it("blocks a time in a date column instead of letting it be dropped", () => {
     expect(
       expectBlocked(readTypedTemporal("2026-03-04 10:00", "date")),
     ).toEqual({
-      message: "This column stores only a date. Remove the time: 2026-03-04.",
+      message: "This column has no time. Remove it: 2026-03-04.",
       status: "blocked",
       suggestions: ["2026-03-04"],
     });
@@ -172,8 +172,7 @@ describe("readTypedTemporal: timestamps without a timezone", () => {
     expect(
       expectBlocked(readTypedTemporal("2026-07-15 10:00+02:00", "timestamp")),
     ).toEqual({
-      message:
-        "This column stores no timezone, so the +02:00 would be dropped. Remove it: 2026-07-15 10:00.",
+      message: "This column has no timezone. Remove +02:00: 2026-07-15 10:00.",
       status: "blocked",
       suggestions: ["2026-07-15 10:00"],
     });
@@ -194,7 +193,7 @@ describe("readTypedTemporal: timestamps without a timezone", () => {
       expectBlocked(
         readTypedTemporal("2026-07-15 10:00:00.1234567", "timestamp"),
       ).message,
-    ).toBe("Use at most 6 decimal places for seconds.");
+    ).toBe("Seconds take at most 6 decimal places.");
     expect(readTypedTemporal("2026-07-15 24:00:00", "timestamp").status).toBe(
       "valid",
     );
@@ -251,7 +250,7 @@ describe("readTypedTemporal: timestamps with a timezone", () => {
       expectBlocked(readTypedTemporal("2026-07-15 10:00", "timestamptz")),
     ).toEqual({
       message:
-        "Add a timezone so the moment is clear: 2026-07-15 10:00+02:00 (your time) or 2026-07-15 10:00Z (UTC).",
+        "Add a timezone: 2026-07-15 10:00+02:00 (yours) or 2026-07-15 10:00Z (UTC).",
       status: "blocked",
       suggestions: ["2026-07-15 10:00+02:00", "2026-07-15 10:00Z"],
     });
@@ -267,7 +266,7 @@ describe("readTypedTemporal: timestamps with a timezone", () => {
       expectBlocked(readTypedTemporal("2026-03-29 02:30", "timestamptz")),
     ).toEqual({
       message:
-        "02:30 doesn't exist on Sunday 29 March 2026 in your timezone, because the clocks go forward. Add a timezone, e.g. 2026-03-29 02:30Z (UTC).",
+        "02:30 doesn't exist here on 29 March 2026 (clocks go forward). Try 2026-03-29 02:30Z.",
       status: "blocked",
       suggestions: ["2026-03-29 02:30Z"],
     });
@@ -284,7 +283,7 @@ describe("readTypedTemporal: timestamps with a timezone", () => {
     expect(
       expectBlocked(readTypedTemporal("2026-07-15 10:00+16:00", "timestamptz"))
         .message,
-    ).toBe("Timezone offsets go from -15:59 to +15:59.");
+    ).toBe("Offsets go from -15:59 to +15:59.");
   });
 
   it("offers a single suggestion when the viewer is on UTC", () => {
@@ -293,8 +292,7 @@ describe("readTypedTemporal: timestamps with a timezone", () => {
     expect(
       expectBlocked(readTypedTemporal("2026-07-15 10:00", "timestamptz")),
     ).toEqual({
-      message:
-        "Add a timezone so the moment is clear, e.g. 2026-07-15 10:00Z (UTC, your time).",
+      message: "Add a timezone, like 2026-07-15 10:00Z.",
       status: "blocked",
       suggestions: ["2026-07-15 10:00Z"],
     });
@@ -312,7 +310,7 @@ describe("readTypedTemporal: review follow-ups", () => {
 
       expect(reading.suggestions).not.toContain(text);
       expect(reading.message).toBe(
-        "Studio can't read this. Write it as year-month-day, e.g. 2026-03-04 10:00+02:00.",
+        "Not a date Studio can read. Write it like 2026-03-04 10:00+02:00.",
       );
     }
   });
@@ -320,6 +318,34 @@ describe("readTypedTemporal: review follow-ups", () => {
   it("leaves out the weekday for years beyond what JavaScript can count", () => {
     expect(expectValid(readTypedTemporal("300000-01-01", "date")).preview).toBe(
       "1 January 300000",
+    );
+  });
+});
+
+describe("readTypedTemporal: examples and hints", () => {
+  it("uses the cell's stored value as the example in messages", () => {
+    expect(
+      expectBlocked(
+        readTypedTemporal("sdf", "date", {
+          example: getTypedTemporalExample("2026-02-03", "date"),
+        }),
+      ).message,
+    ).toBe("Not a date Studio can read. Write it like 2026-02-03.");
+    expect(
+      getTypedTemporalExample("2026-07-15T10:00:00.000Z", "timestamptz"),
+    ).toBe("2026-07-15 10:00Z");
+    expect(
+      getTypedTemporalExample("2026-07-15T10:00:00.000Z", "timestamp"),
+    ).toBe("2026-07-15 10:00");
+    expect(getTypedTemporalExample("infinity", "date")).toBeUndefined();
+  });
+
+  it("gives a quiet format hint for each kind", () => {
+    expect(getTypedTemporalHint("date", "2026-02-03")).toBe(
+      "Year-month-day, like 2026-02-03",
+    );
+    expect(getTypedTemporalHint("timestamptz")).toBe(
+      "Year-month-day and a timezone, like 2026-03-04 10:00+02:00",
     );
   });
 });

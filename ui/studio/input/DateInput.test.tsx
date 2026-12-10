@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Column } from "@/data/adapter";
 
-import { DateInput } from "./DateInput";
+import { DATE_INPUT_PROBLEM_DELAY_MS, DateInput } from "./DateInput";
 
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -274,7 +274,7 @@ describe("DateInput reads typed values without guessing (PRS-1212)", () => {
 
     expect(onSubmit).not.toHaveBeenCalled();
     expect(getAlertText(view.container)).toBe(
-      "Studio doesn't guess whether day or month comes first. Write it as year-month-day: 2026-03-04 for 4 March, or 2026-04-03 for 3 April.",
+      "Day or month first? Write 2026-03-04 for 4 March or 2026-04-03 for 3 April.",
     );
     view.cleanup();
   });
@@ -301,7 +301,7 @@ describe("DateInput reads typed values without guessing (PRS-1212)", () => {
 
     expect(onSubmit).not.toHaveBeenCalled();
     expect(getAlertText(view.container)).toBe(
-      "Add a timezone so the moment is clear: 2026-07-15 10:00+02:00 (your time) or 2026-07-15 10:00Z (UTC).",
+      "Add a timezone: 2026-07-15 10:00+02:00 (yours) or 2026-07-15 10:00Z (UTC).",
     );
     view.cleanup();
   });
@@ -363,6 +363,62 @@ describe("DateInput reads typed values without guessing (PRS-1212)", () => {
 
     expect(draft?.value).toBe("2026-07-15 10:30:00.000");
     view.cleanup();
+  });
+
+  it("shows a quiet hint while typing and the reason only after a pause or Enter", () => {
+    vi.useFakeTimers();
+
+    try {
+      const onSubmit = vi.fn();
+      const view = renderDateInput(createColumn(DATE), {
+        onSubmit,
+        value: "2026-02-03",
+      });
+      const input =
+        view.container.querySelector<HTMLInputElement>('input[type="text"]')!;
+      const type = (text: string) =>
+        act(() => {
+          Object.getOwnPropertyDescriptor(
+            HTMLInputElement.prototype,
+            "value",
+          )?.set?.call(input, text);
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+
+      type("2026-0");
+
+      expect(getAlertText(view.container)).toBeNull();
+      expect(
+        view.container.querySelector('[data-testid="date-input-reading"]')
+          ?.textContent,
+      ).toBe("Year-month-day, like 2026-02-03");
+      // Save is still unavailable while the draft can't be saved.
+      expect(getSaveButton(view.container)?.disabled).toBe(true);
+
+      act(() => {
+        vi.advanceTimersByTime(DATE_INPUT_PROBLEM_DELAY_MS);
+      });
+
+      expect(getAlertText(view.container)).toBe(
+        "Not a date Studio can read. Write it like 2026-02-03.",
+      );
+
+      // Typing again hides it until the next pause.
+      type("2026-03-0");
+      expect(getAlertText(view.container)).toBeNull();
+
+      act(() => {
+        input.dispatchEvent(
+          new KeyboardEvent("keydown", { bubbles: true, key: "Enter" }),
+        );
+      });
+
+      expect(getAlertText(view.container)).toBe("There is no day 0.");
+      expect(onSubmit).not.toHaveBeenCalled();
+      view.cleanup();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("does not block a stored value it would not accept as typed input", () => {

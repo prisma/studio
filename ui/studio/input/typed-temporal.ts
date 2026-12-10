@@ -102,11 +102,18 @@ export function getTypedTemporalKind(format: string): TypedTemporalKind {
   return format.includes(":") ? "timestamp" : "date";
 }
 
+export interface ReadTypedTemporalOptions {
+  /** The example the messages show, e.g. the cell's stored value. */
+  example?: string;
+}
+
 export function readTypedTemporal(
   text: string,
   kind: TypedTemporalKind,
+  options: ReadTypedTemporalOptions = {},
 ): TypedTemporalReading {
   const value = text.trim();
+  const example = options.example ?? getDefaultExample(kind);
 
   if (value === "") {
     return { status: "empty" };
@@ -139,7 +146,7 @@ export function readTypedTemporal(
   const otherMatch = OTHER_NUMERIC_DATE_PATTERN.exec(value);
 
   if (otherMatch) {
-    const otherReading = readOtherNumericDate(otherMatch, kind);
+    const otherReading = readOtherNumericDate(otherMatch, kind, example);
 
     // A suggestion equal to the input means the rest of it (a zone name, a
     // bare hour) is what Studio can't read, so suggesting it again is no help.
@@ -151,13 +158,11 @@ export function readTypedTemporal(
     }
   }
 
-  return blockUnreadable(kind);
+  return blockUnreadable(example);
 }
 
-function blockUnreadable(kind: TypedTemporalKind): TypedTemporalReading {
-  return blocked(
-    `Studio can't read this. Write it as year-month-day, e.g. ${getExample(kind)}.`,
-  );
+function blockUnreadable(example: string): TypedTemporalReading {
+  return blocked(`Not a date Studio can read. Write it like ${example}.`);
 }
 
 function readIsoMatch(
@@ -196,7 +201,7 @@ function readIsoMatch(
   if (kind === "date") {
     if (hourText !== undefined) {
       return blocked(
-        `This column stores only a date. Remove the time: ${formatIsoDate(date)}.`,
+        `This column has no time. Remove it: ${formatIsoDate(date)}.`,
         [formatIsoDate(date)],
       );
     }
@@ -233,7 +238,7 @@ function readIsoMatch(
       const withoutOffset = removeOffset(value, offsetText);
 
       return blocked(
-        `This column stores no timezone, so the ${offsetText} would be dropped. Remove it: ${withoutOffset}.`,
+        `This column has no timezone. Remove ${offsetText}: ${withoutOffset}.`,
         [withoutOffset],
       );
     }
@@ -247,14 +252,20 @@ function readIsoMatch(
   }
 
   if (!offsetText) {
-    return blockMissingOffset(value, date, time, dateWords, timeWords);
+    return blockMissingOffset(
+      value,
+      date,
+      time,
+      formatDayMonthYear(date),
+      timeWords,
+    );
   }
 
   const offsetMinutes = parseOffsetMinutes(offsetText);
 
   if (offsetMinutes === null) {
     return blocked(
-      `Timezone offsets go from -${MAX_OFFSET_HOURS}:59 to +${MAX_OFFSET_HOURS}:59.`,
+      `Offsets go from -${MAX_OFFSET_HOURS}:59 to +${MAX_OFFSET_HOURS}:59.`,
     );
   }
 
@@ -280,6 +291,7 @@ function readIsoMatch(
 function readOtherNumericDate(
   match: RegExpExecArray,
   kind: TypedTemporalKind,
+  example: string,
 ): TypedTemporalReading {
   const [, first, second, third, rest] = match;
   const timeText = rest?.trim() ?? "";
@@ -294,15 +306,11 @@ function readOtherNumericDate(
       ? blocked(`Write it as year-month-day: ${withTime(candidate)}.`, [
           withTime(candidate),
         ])
-      : blocked(
-          `Studio can't read this. Write it as year-month-day, e.g. ${getExample(kind)}.`,
-        );
+      : blockUnreadable(example);
   }
 
   if (third!.length !== 4) {
-    return blocked(
-      `Write it as year-month-day with the full year, e.g. ${getExample(kind)}.`,
-    );
+    return blocked(`Write the full year, like ${example}.`);
   }
 
   const dayFirst = toIsoCandidate(third!, second!, first!);
@@ -312,9 +320,7 @@ function readOtherNumericDate(
   );
 
   if (candidates.length === 0) {
-    return blocked(
-      `Studio can't read this. Write it as year-month-day, e.g. ${getExample(kind)}.`,
-    );
+    return blockUnreadable(example);
   }
 
   if (candidates.length === 1) {
@@ -329,7 +335,7 @@ function readOtherNumericDate(
   );
 
   return blocked(
-    `Studio doesn't guess whether day or month comes first. Write it as year-month-day: ${described.join(", or ")}.`,
+    `Day or month first? Write ${described.join(" or ")}.`,
     candidates.map(withTime),
   );
 }
@@ -345,15 +351,14 @@ function blockMissingOffset(
   const localOffsets = getLocalOffsets(date, time);
 
   if (localOffsets === null) {
-    return blocked(
-      `Add a timezone so the moment is clear, e.g. ${utcSuggestion} (UTC).`,
-      [utcSuggestion],
-    );
+    return blocked(`Add a timezone, like ${utcSuggestion} (UTC).`, [
+      utcSuggestion,
+    ]);
   }
 
   if (localOffsets.length === 0) {
     return blocked(
-      `${timeWords} doesn't exist on ${dateWords} in your timezone, because the clocks go forward. Add a timezone, e.g. ${utcSuggestion} (UTC).`,
+      `${timeWords} doesn't exist here on ${dateWords} (clocks go forward). Try ${utcSuggestion}.`,
       [utcSuggestion],
     );
   }
@@ -364,7 +369,7 @@ function blockMissingOffset(
     );
 
     return blocked(
-      `${timeWords} happens twice on ${dateWords} in your timezone, because the clocks go back. Add a timezone: ${earlier} (the first time) or ${later} (the second time).`,
+      `${timeWords} happens twice here on ${dateWords}. Write ${earlier} or ${later}.`,
       [earlier!, later!],
     );
   }
@@ -372,14 +377,11 @@ function blockMissingOffset(
   const localSuggestion = addOffset(value, formatOffset(localOffsets[0]!));
 
   if (localOffsets[0] === 0) {
-    return blocked(
-      `Add a timezone so the moment is clear, e.g. ${utcSuggestion} (UTC, your time).`,
-      [utcSuggestion],
-    );
+    return blocked(`Add a timezone, like ${utcSuggestion}.`, [utcSuggestion]);
   }
 
   return blocked(
-    `Add a timezone so the moment is clear: ${localSuggestion} (your time) or ${utcSuggestion} (UTC).`,
+    `Add a timezone: ${localSuggestion} (yours) or ${utcSuggestion} (UTC).`,
     [localSuggestion, utcSuggestion],
   );
 }
@@ -391,7 +393,7 @@ function blocked(
   return { message, status: "blocked", suggestions };
 }
 
-function getExample(kind: TypedTemporalKind): string {
+function getDefaultExample(kind: TypedTemporalKind): string {
   if (kind === "date") {
     return "2026-03-04";
   }
@@ -401,7 +403,7 @@ function getExample(kind: TypedTemporalKind): string {
 
 function getDateProblem(date: DateParts): string | null {
   if (date.year === 0) {
-    return "There is no year 0. Year 1 BC comes just before year 1.";
+    return "There is no year 0.";
   }
 
   if (date.month < 1 || date.month > 12) {
@@ -445,7 +447,7 @@ function getTimeProblem(time: TimeParts): string | null {
   }
 
   if (time.fraction.length > MAX_FRACTION_DIGITS) {
-    return `Use at most ${MAX_FRACTION_DIGITS} decimal places for seconds.`;
+    return `Seconds take at most ${MAX_FRACTION_DIGITS} decimal places.`;
   }
 
   return null;
@@ -519,6 +521,11 @@ function formatDateWords(date: DateParts): string {
   const weekday = getWeekday(date);
 
   return `${weekday ? `${weekday} ` : ""}${date.day} ${MONTH_NAMES[date.month - 1]} ${formatYear(date)}`;
+}
+
+/** "29 March 2026", without the weekday. */
+function formatDayMonthYear(date: DateParts): string {
+  return `${date.day} ${MONTH_NAMES[date.month - 1]} ${formatYear(date)}`;
 }
 
 function formatShortDateWords(isoDate: string): string {
@@ -690,4 +697,42 @@ function toUtcMoment(date: DateParts, time: TimeParts): Date | null {
   );
 
   return result;
+}
+
+/**
+ * An example to show in messages, built from the cell's stored value so it is
+ * a value the person may actually want, e.g. "2026-02-03" or
+ * "2026-07-15 10:00Z". `undefined` when the stored value gives none.
+ */
+export function getTypedTemporalExample(
+  storedValue: string,
+  kind: TypedTemporalKind,
+): string | undefined {
+  const reading = readTypedTemporal(storedValue, kind);
+
+  if (reading.status !== "valid" || !/^\d{4}-/.test(reading.key)) {
+    return undefined;
+  }
+
+  if (reading.key.endsWith(" BC")) {
+    return undefined;
+  }
+
+  if (kind === "date") {
+    return reading.key;
+  }
+
+  const minutes = reading.key.slice(0, 16);
+
+  return kind === "timestamptz" ? `${minutes}Z` : minutes;
+}
+
+/** The quiet format hint shown while a value is being typed. */
+export function getTypedTemporalHint(
+  kind: TypedTemporalKind,
+  example = getDefaultExample(kind),
+): string {
+  return kind === "timestamptz"
+    ? `Year-month-day and a timezone, like ${example}`
+    : `Year-month-day, like ${example}`;
 }

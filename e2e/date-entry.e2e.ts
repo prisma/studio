@@ -174,7 +174,7 @@ describe.each(["en-GB", "en-US"])("typed dates with a %s browser", (locale) => {
     await expect
       .poll(() => editor().getByRole("alert").textContent())
       .toBe(
-        "Studio doesn't guess whether day or month comes first. Write it as year-month-day: 2026-03-04 for 4 March, or 2026-04-03 for 3 April.",
+        "Day or month first? Write 2026-03-04 for 4 March or 2026-04-03 for 3 April.",
       );
 
     await page.keyboard.press("Enter");
@@ -196,6 +196,74 @@ describe.each(["en-GB", "en-US"])("typed dates with a %s browser", (locale) => {
     await page.waitForTimeout(300);
 
     expect(await stagedCellCount()).toBe(0);
+  });
+});
+
+describe("the date editor while typing", () => {
+  async function editorSize() {
+    const box = await editor().boundingBox();
+
+    return (
+      box && { height: Math.round(box.height), width: Math.round(box.width) }
+    );
+  }
+
+  /** Whether the reading slot's text is cut off. */
+  async function isReadingClipped() {
+    return await editor()
+      .getByTestId("date-input-reading")
+      .evaluate((slot) =>
+        [...slot.children].some(
+          (child) => child.scrollHeight > child.clientHeight + 1,
+        ),
+      );
+  }
+
+  it("shows no error while a valid date is typed key by key, and never resizes", async () => {
+    await openTable("en-GB");
+    await cell(0, "day").dblclick();
+    await editorInput().waitFor();
+    const openedSize = await editorSize();
+    await editorInput().selectText();
+
+    for (const key of "2026-03-04") {
+      await page.keyboard.type(key);
+      await page.waitForTimeout(80);
+
+      expect(await editor().getByRole("alert").count()).toBe(0);
+      expect(await editorSize()).toEqual(openedSize);
+    }
+
+    await expect
+      .poll(() => editor().getByTestId("date-input-preview").textContent())
+      .toBe("Wednesday 4 March 2026");
+    expect(await editorSize()).toEqual(openedSize);
+  });
+
+  it("shows the reason after a pause without resizing the editor or cutting the text off", async () => {
+    await openTable("en-GB");
+
+    for (const [column, text] of [
+      ["day", "04/03/2026"],
+      ["starts_at_tz", "2026-07-15 10:00"],
+      ["starts_at_tz", "2026-10-25 02:30"],
+    ] as const) {
+      await cell(0, column).dblclick();
+      await editorInput().waitFor();
+      const openedSize = await editorSize();
+      await editorInput().selectText();
+      await page.keyboard.type(text);
+
+      // Not straight away: only once typing pauses.
+      expect(await editor().getByRole("alert").count()).toBe(0);
+      await editor().getByRole("alert").waitFor();
+
+      expect(await editorSize()).toEqual(openedSize);
+      expect(await isReadingClipped()).toBe(false);
+
+      await page.keyboard.press("Escape");
+      await editor().waitFor({ state: "hidden" });
+    }
   });
 });
 
@@ -238,7 +306,7 @@ describe("saving typed dates and timestamps", () => {
     await expect
       .poll(() => editor().getByRole("alert").textContent())
       .toBe(
-        "Add a timezone so the moment is clear: 2026-07-15 10:00+02:00 (your time) or 2026-07-15 10:00Z (UTC).",
+        "Add a timezone: 2026-07-15 10:00+02:00 (yours) or 2026-07-15 10:00Z (UTC).",
       );
 
     await page.keyboard.press("Enter");

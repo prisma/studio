@@ -1,6 +1,6 @@
 import dayjs from "dayjs";
 import localeData from "dayjs/plugin/localeData";
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import type { Column } from "../../../data/adapter";
 import { getDate0 } from "../../../data/defaults";
@@ -18,6 +18,8 @@ import { useStableUiStateKey, useUiState } from "../../hooks/use-ui-state";
 import type { CellEditNavigationDirection } from "./get-input";
 import { InputActions } from "./InputActions";
 import {
+  getTypedTemporalExample,
+  getTypedTemporalHint,
   getTypedTemporalKind,
   readTypedTemporal,
   type TypedTemporalKind,
@@ -42,6 +44,12 @@ export interface DateInputProps {
 }
 
 const MONTHS = dayjs.months();
+
+/**
+ * How long typing must pause before a reason a draft can't be saved appears.
+ * While typing, a half-written date is not an error; Enter shows it at once.
+ */
+export const DATE_INPUT_PROBLEM_DELAY_MS = 1000;
 
 const MIN_JS_DATE = new Date(0);
 // this is smaller than `Number.MAX_SAFE_INTEGER`, which produces 'invalid date'.
@@ -176,16 +184,22 @@ export function DateInput(props: DateInputProps) {
   // database, which already accepted it, even in a shape Studio would not
   // accept as input (a MySQL DATE arrives with a time part, PRS-1256).
   const isUntouched = inputValue === valueAsString;
-  const typedReading = readTypedTemporal(inputValue, kind);
+  const example = useMemo(
+    () => getTypedTemporalExample(valueAsString, kind),
+    [kind, valueAsString],
+  );
+  const typedReading = readTypedTemporal(inputValue, kind, { example });
   const reading =
     isUntouched && typedReading.status === "blocked"
       ? ({ status: "empty" } as const)
       : typedReading;
   const isBlocked = reading.status === "blocked";
+  const [isProblemVisible, setIsProblemVisible] = useState(false);
   const localTimezoneLabel = getLocalUtcOffsetLabel(selectedDate ?? new Date());
 
   const handleOnChange = (event: React.ChangeEvent<HTMLInputElement>) => {
     baseHandleOnChange(event);
+    setIsProblemVisible(false);
 
     try {
       // Only a value Studio can read moves the calendar, so it never jumps to
@@ -251,6 +265,8 @@ export function DateInput(props: DateInputProps) {
       // An impossible, ambiguous or offset-less value is never staged: the
       // editor stays open and the reason is shown under the input.
       if (inputValue && isBlocked) {
+        setIsProblemVisible(true);
+
         return "block";
       }
 
@@ -411,6 +427,20 @@ export function DateInput(props: DateInputProps) {
     }
   };
 
+  // The reason a draft is blocked appears once typing pauses.
+  useEffect(() => {
+    if (!isBlocked || isProblemVisible) {
+      return;
+    }
+
+    const timer = window.setTimeout(
+      () => setIsProblemVisible(true),
+      DATE_INPUT_PROBLEM_DELAY_MS,
+    );
+
+    return () => window.clearTimeout(timer);
+  }, [inputValue, isBlocked, isProblemVisible]);
+
   useEffect(() => {
     if (!selectedDate) {
       return;
@@ -440,9 +470,7 @@ export function DateInput(props: DateInputProps) {
     <div onKeyDown={handleKeyDown}>
       <div className="flex items-center pr-(--studio-cell-spacing)">
         <Input
-          aria-describedby={
-            reading.status === "empty" ? undefined : "date-input-reading"
-          }
+          aria-describedby="date-input-reading"
           aria-invalid={isBlocked ? true : undefined}
           aria-required={isRequired}
           className="cell-input-leading border-none shadow-none focus-visible:ring-0 resize-none px-(--studio-cell-spacing)"
@@ -453,24 +481,33 @@ export function DateInput(props: DateInputProps) {
           value={inputValue}
         />
       </div>
-      {reading.status === "blocked" && (
-        <p
-          className="px-(--studio-cell-spacing) pb-2 text-xs text-destructive"
-          id="date-input-reading"
-          role="alert"
-        >
-          {reading.message}
-        </p>
-      )}
-      {reading.status === "valid" && (
-        <p
-          className="px-(--studio-cell-spacing) pb-2 text-xs text-muted-foreground"
-          data-testid="date-input-preview"
-          id="date-input-reading"
-        >
-          {reading.preview}
-        </p>
-      )}
+      {/*
+        One fixed slot for the preview, the format hint or the reason a draft
+        can't be saved, so the editor never changes size as you type. Zero
+        width plus full minimum width keeps long text from widening it.
+      */}
+      <div
+        className="h-14 w-0 min-w-full overflow-hidden px-(--studio-cell-spacing) pb-2 text-xs leading-4"
+        data-testid="date-input-reading"
+        id="date-input-reading"
+      >
+        {reading.status === "valid" ? (
+          <p
+            className="line-clamp-3 text-muted-foreground"
+            data-testid="date-input-preview"
+          >
+            {reading.preview}
+          </p>
+        ) : reading.status === "blocked" && isProblemVisible ? (
+          <p className="line-clamp-3 text-destructive" role="alert">
+            {reading.message}
+          </p>
+        ) : (
+          <p className="line-clamp-3 text-muted-foreground">
+            {getTypedTemporalHint(kind, example)}
+          </p>
+        )}
+      </div>
       <div className="flex flex-col gap-2 border-t border-border-weak px-3 pt-2 pb-3">
         <div className="flex items-center justify-between gap-2">
           <Select
@@ -505,6 +542,9 @@ export function DateInput(props: DateInputProps) {
           className="w-full"
           disabled={readonly}
           endMonth={MAX_JS_DATE}
+          // Always six week rows, so the editor keeps its size when a typed
+          // date moves the calendar to a month with fewer weeks.
+          fixedWeeks
           mode="single"
           month={currentMonth}
           onMonthChange={setCurrentMonth}
