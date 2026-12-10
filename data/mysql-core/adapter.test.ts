@@ -414,13 +414,24 @@ describeMysql("mysql-core/adapter", () => {
 
         expect(introspectionError).toBeNull();
 
-        const table = Object.values(introspection?.schemas ?? {}).find(
-          (schema) => schema.tables.animals,
-        )?.tables.animals;
+        const introspectedTable = Object.values(
+          introspection?.schemas ?? {},
+        ).find((schema) => schema.tables.animals)?.tables.animals;
 
-        if (!table) {
+        if (!introspectedTable) {
           throw new Error("Expected the animals table in introspection");
         }
+
+        // The Vitess test server reports its shard database (`vt_studio_0`)
+        // in introspection, but only accepts the logical database name in
+        // queries, so write through the connection's own database.
+        const [[connection]] = await pool.query<RowDataPacket[]>(
+          "SELECT DATABASE() AS name",
+        );
+        const table = {
+          ...introspectedTable,
+          schema: String(connection?.name),
+        };
 
         const [error] = await adapter.update(
           { changes: { name: multiLine }, row: { id }, table },
