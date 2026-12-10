@@ -223,7 +223,7 @@ describeTls("uselibpqcompat with TLS against a real PostgreSQL server", () => {
     expect(rows).toEqual([{ ssl: true }]);
   });
 
-  it("does not read sslmode from the fragment", async () => {
+  it("parses sslmode with the URL parser postgres.js uses", async () => {
     const { error } = await connectAndQuery(
       `${withQuery(TLS_URL!, "sslmode=verify-full&uselibpqcompat=true")}#&sslmode=require`,
       sslInUse,

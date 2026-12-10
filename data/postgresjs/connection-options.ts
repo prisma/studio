@@ -135,11 +135,10 @@ export function createPostgresJSConnectionConfig(
   const readFile =
     dependencies.readFile ?? ((path: string) => readFileSync(path, "utf8"));
 
-  // postgres.js parses the string with `new URL`, where everything from the
-  // first `#` on is the fragment, not the query. Read the query the same way.
-  const fragmentIndex = connectionString.indexOf("#");
-  const queryEnd =
-    fragmentIndex === -1 ? connectionString.length : fragmentIndex;
+  // Match postgres.js, which parses connection strings with `new URL`.
+  const queryEnd = connectionString.includes("#")
+    ? connectionString.indexOf("#")
+    : connectionString.length;
   const questionMarkIndex = connectionString.indexOf("?");
 
   if (questionMarkIndex === -1 || questionMarkIndex > queryEnd) {
@@ -147,7 +146,7 @@ export function createPostgresJSConnectionConfig(
   }
 
   const base = connectionString.slice(0, questionMarkIndex);
-  const fragment = connectionString.slice(queryEnd);
+  const suffix = connectionString.slice(queryEnd);
   const parameters = new URLSearchParams(
     connectionString.slice(questionMarkIndex + 1, queryEnd),
   );
@@ -182,7 +181,7 @@ export function createPostgresJSConnectionConfig(
     const remainingQuery = parameters.toString();
 
     return {
-      connectionString: `${remainingQuery ? `${base}?${remainingQuery}` : base}${fragment}`,
+      connectionString: `${remainingQuery ? `${base}?${remainingQuery}` : base}${suffix}`,
       options: {},
     };
   }
@@ -217,7 +216,7 @@ export function createPostgresJSConnectionConfig(
   const remainingQuery = parameters.toString();
   const strippedConnectionString = `${
     remainingQuery ? `${base}?${remainingQuery}` : base
-  }${fragment}`;
+  }${suffix}`;
 
   if (sslMode === "disable") {
     return {
@@ -273,14 +272,13 @@ export function createPostgresJSConnectionConfig(
     // libpq forces verify-full when sslrootcert=system.
     ssl.rejectUnauthorized = true;
   } else if (ssl.ca !== undefined) {
-    // sslmode=verify-ca, or sslmode=require upgraded to verify-ca by a root
-    // certificate (matching libpq): verify the chain against that root
-    // certificate but not the host name.
+    // Verify the certificate chain but not the host name. Providing a root
+    // certificate upgrades sslmode=require to verify-ca, matching libpq.
     ssl.rejectUnauthorized = true;
     ssl.checkServerIdentity = () => undefined;
   } else if (sslMode === "verify-ca") {
-    // No root certificate, so the system trust store is used: check the host
-    // name too, as postgres.js does for sslmode=verify-ca on its own.
+    // Match postgres.js, which verifies sslmode=verify-ca against the system
+    // trust store when no root certificate is given.
     ssl.rejectUnauthorized = true;
   } else {
     // sslmode=require (or no sslmode): encrypt without verification.

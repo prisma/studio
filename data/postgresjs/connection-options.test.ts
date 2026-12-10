@@ -539,11 +539,8 @@ describe("createPostgresJSConnectionConfig with uselibpqcompat", () => {
   });
 });
 
-describe("createPostgresJSConnectionConfig with sslmode=verify-ca", () => {
-  it("checks the host name when a client certificate is given without sslrootcert", () => {
-    // Without a root certificate the system trust store is used, as for
-    // sslmode=verify-ca without any file parameters, so the host name is
-    // checked too.
+describe("createPostgresJSConnectionConfig with client certificates", () => {
+  it("verify-ca with a client certificate and no root certificate verifies the server certificate", () => {
     const readFile = createReadFileMock({
       "/certs/client-cert.pem": "CERT-PEM",
       "/certs/client-key.pem": "KEY-PEM",
@@ -645,10 +642,9 @@ describe("createPostgresJSConnectionConfig with uselibpqcompat set to anything b
   });
 });
 
-describe("createPostgresJSConnectionConfig with a fragment", () => {
-  // postgres.js parses the string with `new URL`, which ignores everything
-  // after `#`. The helper must read the query the same way.
-  it("does not read parameters from the fragment", () => {
+describe("createPostgresJSConnectionConfig URL parsing", () => {
+  // Match postgres.js, which parses connection strings with `new URL`.
+  it("parses connection options with the URL parser postgres.js uses", () => {
     const readFile = createReadFileMock({ "/certs/ca.pem": "CA-PEM" });
 
     for (const url of [
@@ -673,7 +669,7 @@ describe("createPostgresJSConnectionConfig with a fragment", () => {
     ).toBeUndefined();
   });
 
-  it("keeps parameter values intact when a fragment follows", () => {
+  it("reads parameter values the way postgres.js does", () => {
     const config = createPostgresJSConnectionConfig(
       "postgres://user@db.example.com/mydb?application_name=a#frag&uselibpqcompat=true",
       { readFile: createReadFileMock({}) },
@@ -681,13 +677,11 @@ describe("createPostgresJSConnectionConfig with a fragment", () => {
 
     const resolved = resolvePostgresJSOptions(config);
 
-    // `uselibpqcompat` is part of the fragment here, so postgres.js never
-    // sees it and the string is left as it is.
     expect(resolved.connection.application_name).toBe("a");
     expect(resolved.connection.uselibpqcompat).toBeUndefined();
   });
 
-  it("ignores a ? that only appears inside the fragment", () => {
+  it("returns a connection string unchanged when postgres.js reads no query from it", () => {
     const url =
       "postgres://user@db.example.com/mydb#x?uselibpqcompat=true&sslrootcert=/certs/ca.pem";
     const readFile = createReadFileMock({});
