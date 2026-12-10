@@ -1014,6 +1014,23 @@ export function ActiveTableView(_props: ViewProps) {
       rows: editorRows,
     });
 
+    // The grid only scrolls its focused cell into view, and an editor whose
+    // cell is scrolled out of the rendered columns never appears. Wrapping
+    // to the far end of a wide row (Shift+Tab from the first column, Tab
+    // from the last) would otherwise open an editor the user cannot see.
+    if (nextTarget) {
+      const targetRowIndex = editorRows.findIndex(
+        (row) =>
+          row.rowKey === nextTarget.rowKey &&
+          row.rowKind === nextTarget.rowKind,
+      );
+
+      handleFocusedCellChange({
+        columnId: nextTarget.columnId,
+        rowIndex: targetRowIndex,
+      });
+    }
+
     setActiveEditorCellKey(
       nextTarget
         ? createEditorCellKey({

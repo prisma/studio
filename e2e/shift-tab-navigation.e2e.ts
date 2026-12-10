@@ -40,19 +40,43 @@ const editor = (): Locator => page.locator('[data-studio-cell-editor="true"]');
 const stagedCellCount = () => page.locator("td.ps-staged-cell").count();
 
 /**
- * The cell whose editor is open, as `row:column`. Insert-row cells have no
+ * The cells whose editor is open, as `row:column`. Insert-row cells have no
  * persisted row index, so they read as `insert:column`.
  */
-async function openEditorCell() {
-  await editor().waitFor({ timeout: 3000 });
-
-  return await page.locator('td[aria-expanded="true"]').evaluateAll((cells) =>
+const openEditorCells = () =>
+  page.locator('td[aria-expanded="true"]').evaluateAll((cells) =>
     cells.map((cell) => {
       const { gridColumnId, gridRowIndex } = (cell as HTMLElement).dataset;
 
       return `${gridRowIndex ?? "insert"}:${gridColumnId}`;
     }),
   );
+
+/** Waits for the editor to open on `expected` (e.g. `3:name`), or fails. */
+async function expectEditorOn(expected: string) {
+  const deadline = Date.now() + 3000;
+  let cells = await openEditorCells();
+
+  while (
+    (cells.length !== 1 || cells[0] !== expected) &&
+    Date.now() < deadline
+  ) {
+    await page.waitForTimeout(100);
+    cells = await openEditorCells();
+  }
+
+  expect(cells).toEqual([expected]);
+  await editor().waitFor({ timeout: 3000 });
+}
+
+async function expectEditorInViewport() {
+  const box = await editor().boundingBox();
+  const viewport = page.viewportSize();
+
+  expect(box).not.toBeNull();
+  expect(box!.x).toBeGreaterThanOrEqual(0);
+  // The editor is 1px wider than its cell, so allow a sliver at the edge.
+  expect(box!.x + box!.width).toBeLessThanOrEqual(viewport!.width + 2);
 }
 
 async function pressAndSettle(key: string) {
@@ -100,7 +124,7 @@ describe("Shift+Tab in a cell editor", () => {
     await editor().locator("input").fill("Shift Tab Edit");
     await pressAndSettle("Shift+Tab");
 
-    expect(await openEditorCell()).toEqual(["3:created_at"]);
+    await expectEditorOn("3:created_at");
     expect(await stagedCellCount()).toBe(1);
     await expect(cell(3, "name").textContent()).resolves.toBe("Shift Tab Edit");
 
@@ -114,21 +138,21 @@ describe("Shift+Tab in a cell editor", () => {
     await openOrganizations();
 
     await cell(3, "id").dblclick();
-    expect(await openEditorCell()).toEqual(["3:id"]);
+    await expectEditorOn("3:id");
 
     // Text, then the JSON, array and date editors, each with their own markup.
     await pressAndSettle("Shift+Tab");
-    expect(await openEditorCell()).toEqual(["2:tier"]);
+    await expectEditorOn("2:tier");
     await pressAndSettle("Shift+Tab");
-    expect(await openEditorCell()).toEqual(["2:settings"]);
+    await expectEditorOn("2:settings");
     await pressAndSettle("Shift+Tab");
-    expect(await openEditorCell()).toEqual(["2:regions"]);
+    await expectEditorOn("2:regions");
     await pressAndSettle("Shift+Tab");
-    expect(await openEditorCell()).toEqual(["2:name"]);
+    await expectEditorOn("2:name");
     await pressAndSettle("Shift+Tab");
-    expect(await openEditorCell()).toEqual(["2:created_at"]);
+    await expectEditorOn("2:created_at");
     await pressAndSettle("Shift+Tab");
-    expect(await openEditorCell()).toEqual(["2:id"]);
+    await expectEditorOn("2:id");
 
     // Nothing was changed, so nothing is staged.
     expect(await stagedCellCount()).toBe(0);
@@ -165,7 +189,7 @@ describe("Shift+Tab in a cell editor", () => {
     await editor().locator("input").fill("abc");
     await pressAndSettle("Shift+Tab");
 
-    expect(await openEditorCell()).toEqual(["0:rollout"]);
+    await expectEditorOn("0:rollout");
     expect(await stagedCellCount()).toBe(0);
     await expect(editor().locator("input").inputValue()).resolves.toBe("abc");
     await expect(
@@ -177,19 +201,60 @@ describe("Shift+Tab in a cell editor", () => {
     await pressAndSettle("Escape");
   });
 
-  it("moves back within the insert row", async () => {
+  it("moves back within the insert row and between it and the table rows", async () => {
     await newPage();
     await openOrganizations();
 
     await page.getByRole("button", { name: /Insert row/ }).click();
     await page.keyboard.type("org-new");
-    expect(await openEditorCell()).toEqual(["insert:id"]);
+    await expectEditorOn("insert:id");
     await pressAndSettle("Tab");
     await pressAndSettle("Tab");
-    expect(await openEditorCell()).toEqual(["insert:name"]);
+    await expectEditorOn("insert:name");
 
     await pressAndSettle("Shift+Tab");
-    expect(await openEditorCell()).toEqual(["insert:created_at"]);
+    await expectEditorOn("insert:created_at");
+    await pressAndSettle("Escape");
+
+    // The insert row sits above the first table row, so Shift+Tab from the
+    // first table row's first cell wraps up into it, and Tab comes back.
+    await cell(0, "id").dblclick();
+    await expectEditorOn("0:id");
+    await pressAndSettle("Shift+Tab");
+    await expectEditorOn("insert:tier");
+    await pressAndSettle("Tab");
+    await expectEditorOn("0:id");
+    await pressAndSettle("Escape");
+  });
+  it("on a table wider than the screen, scrolls the wrapped-to editor into view and keeps the keyboard working", async () => {
+    await newPage();
+    await page.goto(
+      `${baseUrl}/#table=all_data_types&schema=public&view=table`,
+    );
+    await cell(1, "id").waitFor();
+
+    // id is the first column and xml_col the last; the grid starts scrolled
+    // to the left, so the last column is off screen.
+    await cell(1, "id").dblclick();
+    await pressAndSettle("Shift+Tab");
+    await expectEditorOn("0:xml_col");
+    await expectEditorInViewport();
+
+    // The grid follows the editor, so the arrow keys work from there.
+    await pressAndSettle("Escape");
+    await pressAndSettle("ArrowDown");
+    await expect(cell(1, "xml_col").getAttribute("data-focused")).resolves.toBe(
+      "true",
+    );
+
+    // Tab wraps the other way, back to the first column, also into view.
+    await pressAndSettle("Enter");
+    await expectEditorOn("1:xml_col");
+    await pressAndSettle("Tab");
+    await expectEditorOn("2:id");
+    await expectEditorInViewport();
+
+    expect(await stagedCellCount()).toBe(0);
     await pressAndSettle("Escape");
   });
 });
@@ -201,12 +266,12 @@ describe("Tab in a cell editor", () => {
 
     await cell(3, "name").dblclick();
     await pressAndSettle("Tab");
-    expect(await openEditorCell()).toEqual(["3:regions"]);
+    await expectEditorOn("3:regions");
 
     await cell(3, "tier").dblclick();
-    expect(await openEditorCell()).toEqual(["3:tier"]);
+    await expectEditorOn("3:tier");
     await pressAndSettle("Tab");
-    expect(await openEditorCell()).toEqual(["4:id"]);
+    await expectEditorOn("4:id");
 
     expect(await stagedCellCount()).toBe(0);
     await pressAndSettle("Escape");
