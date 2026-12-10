@@ -346,6 +346,7 @@ Screen readers hear the same state: each row's first cell reads "Selected" or "N
 ## Clipboard and Context Menu Workflows
 
 Studio supports copy for individual cells, row-level selections, and rectangular cell ranges using tabular clipboard formats.
+Like a spreadsheet, copying an empty or NULL cell puts an empty value on the clipboard instead of leaving the previous content there, so the next paste never uses a stale value. In multi-cell copies, empty and NULL cells become empty fields, so columns and rows stay lined up when pasted into a spreadsheet.
 Paste operations map matrix values into selected writable cells, enabling spreadsheet-style bulk update workflows.
 
 ## Selection Export Formats

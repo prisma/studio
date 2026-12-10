@@ -88,13 +88,15 @@ export function SelectionExportMenu(props: SelectionExportMenuProps) {
     return null;
   }
 
+  // `null` means there is nothing to export. An empty string is a real
+  // export, for example one NULL cell as csv without the header.
   function buildSerializedSelectionExport(
     format: SelectionExportFormat,
-  ): string {
+  ): string | null {
     const table = buildSelectionExportTable();
 
     if (!table) {
-      return "";
+      return null;
     }
 
     return serializeSelectionExport({
@@ -109,7 +111,10 @@ export function SelectionExportMenu(props: SelectionExportMenuProps) {
 
     setOpen(false);
 
-    if (!content || typeof navigator.clipboard?.writeText !== "function") {
+    if (
+      content == null ||
+      typeof navigator.clipboard?.writeText !== "function"
+    ) {
       return;
     }
 
@@ -123,7 +128,7 @@ export function SelectionExportMenu(props: SelectionExportMenuProps) {
 
     setOpen(false);
 
-    if (!content) {
+    if (content == null) {
       return;
     }
 
