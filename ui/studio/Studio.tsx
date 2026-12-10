@@ -1,0 +1,276 @@
+import { AnimatePresence, motion } from "motion/react";
+import { JSX } from "react";
+
+import type { Adapter, AdapterError, Query } from "../../data";
+import type { StudioLlm } from "../../data/llm";
+import { useDatabaseDocumentTitle } from "../hooks/use-database-identity";
+import type { IntrospectionErrorState } from "../hooks/use-introspection";
+import { useIntrospection } from "../hooks/use-introspection";
+import { useNavigation } from "../hooks/use-navigation";
+import { CustomTheme } from "../hooks/use-theme";
+import { cn } from "../lib/utils";
+import { StudioCommandPaletteProvider } from "./CommandPalette";
+import {
+  StudioContextProvider,
+  type StudioThemeMode,
+  useStudio,
+} from "./context";
+import { IntrospectionStatusNotice } from "./IntrospectionStatusNotice";
+import { Navigation } from "./Navigation";
+import { StudioHeader } from "./StudioHeader";
+import { ConsoleView } from "./views/console/ConsoleView";
+import { MigrationsView } from "./views/migrations/MigrationsView";
+import { QueriesView } from "./views/queries/QueriesView";
+import { SchemaView } from "./views/schema/SchemaView";
+import { SqlView } from "./views/sql/SqlView";
+import { StreamView } from "./views/stream/StreamView";
+import { ActiveTableView } from "./views/table/ActiveTableView";
+import { BasicView, ViewProps } from "./views/View";
+
+export type StudioLaunchedEventBase = {
+  name: "studio_launched";
+  payload: {
+    embeddingType?: string;
+    vendorId?: string;
+    tableCount: number;
+  };
+};
+
+export type StudioOperationErrorEventBase = {
+  name: "studio_operation_error";
+  payload: {
+    operation: string;
+    query: Query<unknown> | undefined;
+    error: AdapterError;
+  };
+};
+
+export type StudioOperationSuccessEventBase = {
+  name: "studio_operation_success";
+  payload: {
+    operation: string;
+    query: Query<unknown>;
+    error: undefined;
+  };
+};
+
+export type StudioOperationEventBase =
+  StudioOperationSuccessEventBase | StudioOperationErrorEventBase;
+export type StudioOperationEvent = StudioOperationEventBase & {
+  eventId: string;
+  timestamp: string;
+};
+
+export type StudioEventBase =
+  StudioLaunchedEventBase | StudioOperationEventBase;
+export type StudioEvent = StudioEventBase & {
+  eventId: string;
+  timestamp: string;
+};
+
+export interface StudioProps {
+  adapter: Adapter;
+  /**
+   * Names the database this Studio is connected to, e.g. `Acme / production`
+   * or a connection URL. Shown in the sidebar instead of the name the
+   * database reports. Credentials and query parameters are always stripped;
+   * still, prefer passing `formatDatabaseLabel(url)` from the server so the
+   * raw URL never reaches the browser.
+   */
+  databaseLabel?: string;
+  /**
+   * Put the database label in the browser tab title. Off by default because
+   * many embedders own `document.title`.
+   */
+  documentTitle?: boolean;
+  hasDatabase?: boolean;
+  llm?: StudioLlm;
+  onEvent?: (error: StudioEvent) => void;
+  /**
+   * Called when the user picks a theme mode inside Studio while `themeMode` is
+   * set. Without it, Studio hides its appearance controls.
+   */
+  onThemeModeChange?: (themeMode: StudioThemeMode) => void;
+  streamsUrl?: string;
+  /**
+   * Custom theme configuration or CSS string from shadcn
+   * Supports both parsed theme object and raw CSS string
+   */
+  theme?: CustomTheme | string;
+  /**
+   * Theme mode selected in the host. It takes precedence over the preference
+   * stored in Studio; `system` follows the operating system.
+   */
+  themeMode?: StudioThemeMode;
+}
+
+/**
+ * Main Studio component that provides database visualization and management
+ */
+export function Studio(props: StudioProps) {
+  const {
+    adapter,
+    databaseLabel,
+    documentTitle,
+    hasDatabase = true,
+    llm,
+    onEvent,
+    onThemeModeChange,
+    streamsUrl,
+    theme,
+    themeMode,
+  } = props;
+
+  if (!adapter) {
+    console.error("No adapter provided to Studio component");
+    return <div>Error: No adapter provided</div>;
+  }
+
+  return (
+    <StudioContextProvider
+      adapter={adapter}
+      databaseLabel={databaseLabel}
+      documentTitle={documentTitle}
+      hasDatabase={hasDatabase}
+      llm={llm}
+      onEvent={onEvent}
+      onThemeModeChange={onThemeModeChange}
+      streamsUrl={streamsUrl}
+      theme={theme}
+      themeMode={themeMode}
+    >
+      <StudioContent />
+    </StudioContextProvider>
+  );
+}
+
+const views: Record<string, (props: ViewProps) => JSX.Element | null> = {
+  schema: SchemaView,
+  table: ActiveTableView,
+  queries: QueriesView,
+  stream: StreamView,
+  console: ConsoleView,
+  sql: SqlView,
+  migrations: MigrationsView,
+  default: BasicView,
+};
+
+function StudioContent() {
+  const { hasDatabase, isNavigationOpen, streamsUrl } = useStudio();
+  const {
+    metadata: { activeTable },
+    viewParam,
+  } = useNavigation();
+  const { errorState, hasResolvedIntrospection, isRefetching, refetch } =
+    useIntrospection();
+  useDatabaseDocumentTitle();
+
+  const containerClasses = cn(
+    "flex min-w-0 max-w-full flex-col w-full h-full min-h-0 overflow-hidden font-sans",
+  );
+
+  const View = views[viewParam ?? "default"] ?? BasicView;
+  const shouldShowStartupIntrospectionRecovery =
+    hasDatabase &&
+    viewParam === "table" &&
+    activeTable == null &&
+    errorState != null &&
+    !hasResolvedIntrospection;
+  const shouldShowDatabaseUnavailableView =
+    !hasDatabase && viewParam !== "stream";
+
+  return (
+    <div
+      className="ps min-h-0 min-w-0 max-w-full overflow-hidden"
+      data-testid="studio-root"
+      style={{ width: "100%", height: "100%" }}
+    >
+      <StudioCommandPaletteProvider>
+        <div className={containerClasses}>
+          <div
+            className="relative flex h-full min-h-0 w-full min-w-0 gap-0 overflow-hidden rounded-lg bg-sidebar"
+            data-testid="studio-shell"
+          >
+            <AnimatePresence mode="wait">
+              {isNavigationOpen && (
+                <motion.div
+                  // Clip while animating so the sidebar never slides under the page.
+                  className="shrink-0 overflow-hidden"
+                  initial={{ width: 0, opacity: 0 }}
+                  animate={{ width: "auto", opacity: 1 }}
+                  exit={{ width: 0, opacity: 0 }}
+                  transition={{ duration: 0.14 }}
+                >
+                  <Navigation />
+                </motion.div>
+              )}
+            </AnimatePresence>
+
+            <motion.div
+              // Desk and sheet: the page is a white card on the frame, inset so it
+              // never butts against the sidebar.
+              className="m-1.5 flex min-h-0 min-w-0 flex-1 flex-col self-stretch overflow-hidden rounded-lg border border-border bg-background shadow-xs"
+              data-testid="studio-main-pane"
+              transition={{ duration: 0.14 }}
+            >
+              {shouldShowStartupIntrospectionRecovery ? (
+                <StartupIntrospectionRecoveryView
+                  errorState={errorState}
+                  isRetrying={isRefetching}
+                  onRetry={() => void refetch()}
+                />
+              ) : shouldShowDatabaseUnavailableView ? (
+                <DatabaseUnavailableView
+                  hasStreamsServer={typeof streamsUrl === "string"}
+                />
+              ) : (
+                <View />
+              )}
+            </motion.div>
+          </div>
+        </div>
+      </StudioCommandPaletteProvider>
+    </div>
+  );
+}
+
+function DatabaseUnavailableView(props: { hasStreamsServer: boolean }) {
+  const description = props.hasStreamsServer
+    ? "This Studio session was started without a database URL. Select a stream from the sidebar to browse stream data."
+    : "This Studio session was started without a database URL.";
+
+  return (
+    <div className="flex h-full min-h-0 flex-col bg-background">
+      <StudioHeader />
+      <div className="flex flex-1 items-center justify-center px-6 py-10 text-sm text-muted-foreground">
+        {description}
+      </div>
+    </div>
+  );
+}
+
+function StartupIntrospectionRecoveryView(props: {
+  errorState: IntrospectionErrorState;
+  isRetrying: boolean;
+  onRetry: () => void;
+}) {
+  const { errorState, isRetrying, onRetry } = props;
+
+  return (
+    <div className="flex h-full min-h-0 flex-col bg-background">
+      <StudioHeader />
+      <div className="flex flex-1 items-center justify-center p-6">
+        <IntrospectionStatusNotice
+          className="w-full max-w-2xl"
+          description="Studio could not load schema and table metadata. Retry after checking database permissions or connectivity."
+          isRetrying={isRetrying}
+          message={errorState.message}
+          onRetry={onRetry}
+          queryPreview={errorState.queryPreview}
+          source={errorState.adapterSource}
+          title="Could not load schema metadata"
+        />
+      </div>
+    </div>
+  );
+}
