@@ -364,6 +364,12 @@ PostgreSQL user-defined enum arrays also persist through that same staged-edit f
 SQLite columns with date-like declared types (`date`, `datetime`, `timestamp`) are edited as text and stored as-is despite their NUMERIC affinity, matching how SQLite itself stores date strings.
 Numeric editing never writes `NaN`: input is only coerced to a number when it actually parses as one, and non-numeric text is passed through so SQLite NUMERIC-affinity columns keep it as text while stricter databases reject it with a clear error.
 
+## Dates Saved Exactly as Typed
+
+Typing a date or timestamp into a cell saves exactly what you typed: Studio never shifts it by any timezone or rolls an impossible date over, so a booking at 10:00 stays 10:00 wherever Studio runs.
+Studio doesn't guess either. Dates are written year-month-day (`2026-03-04`); an ambiguous `04/03/2026` is blocked with both possible spellings shown, and a `timestamptz` needs an offset, with your own offset for that date suggested.
+Impossible values get a short reason before saving ("February 2026 has 28 days"), and a valid value is spelled out under the input ("Wednesday 4 March 2026") so a typo is visible before you save.
+
 ## Staged Multi-Cell Editing
 
 Existing rows can stage edits across multiple cells and rows before anything is written to the database.
