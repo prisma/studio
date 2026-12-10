@@ -367,8 +367,8 @@ Numeric editing never writes `NaN`: input is only coerced to a number when it ac
 ## Dates Saved Exactly as Typed
 
 Typing a date or timestamp into a cell saves exactly what you typed: Studio never shifts it by any timezone or rolls an impossible date over, so a booking at 10:00 stays 10:00 wherever Studio runs.
-Studio doesn't guess either. Dates are written year-month-day (`2026-03-04`); an ambiguous `04/03/2026` is blocked with both possible spellings shown, and a `timestamptz` needs an offset, with your own offset for that date suggested.
-Impossible values get a short reason before saving ("February 2026 has 28 days"), and a valid value is spelled out under the input ("Wednesday 4 March 2026") so a typo is visible before you save. A half-typed date is not treated as an error: the reason appears only when you press Enter or pause, and the editor never changes size while you type.
+Studio doesn't guess either. Dates are written year-month-day (`2026-03-04`); an ambiguous `04/03/2026` is refused with both possible spellings, and a `timestamptz` needs an offset, with your own offset for that date suggested.
+The editor stays quiet while you type and never changes size; a one-line reason ("February 2026 has 28 days.") appears only if you try to save a value that can't be saved.
 
 ## Staged Multi-Cell Editing
 

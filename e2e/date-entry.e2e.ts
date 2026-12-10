@@ -167,34 +167,29 @@ async function waitForStored<T>(read: () => Promise<T>, expected: T) {
 }
 
 describe.each(["en-GB", "en-US"])("typed dates with a %s browser", (locale) => {
-  it("blocks 04/03/2026 and shows both ISO spellings instead of guessing", async () => {
+  it("blocks 04/03/2026 on Enter and shows both ISO spellings instead of guessing", async () => {
     await openTable(locale);
     await typeIntoCell(0, "day", "04/03/2026");
 
+    // Nothing while typing; the reason only when saving is tried.
+    expect(await editor().getByRole("alert").count()).toBe(0);
+    await page.keyboard.press("Enter");
+
     await expect
       .poll(() => editor().getByRole("alert").textContent())
-      .toBe(
-        "Day or month first? Write 2026-03-04 for 4 March or 2026-04-03 for 3 April.",
-      );
-
-    await page.keyboard.press("Enter");
-    await page.waitForTimeout(300);
-
+      .toBe("Day or month? 2026-03-04 or 2026-04-03");
     expect(await editor().isVisible()).toBe(true);
     expect(await stagedCellCount()).toBe(0);
   });
 
-  it("blocks 30 February with a plain reason", async () => {
+  it("blocks 30 February on Enter with a plain reason", async () => {
     await openTable(locale);
     await typeIntoCell(0, "day", "2026-02-30");
+    await page.keyboard.press("Enter");
 
     await expect
       .poll(() => editor().getByRole("alert").textContent())
       .toBe("February 2026 has 28 days.");
-
-    await page.keyboard.press("Enter");
-    await page.waitForTimeout(300);
-
     expect(await stagedCellCount()).toBe(0);
   });
 });
@@ -208,18 +203,14 @@ describe("the date editor while typing", () => {
     );
   }
 
-  /** Whether the reading slot's text is cut off. */
-  async function isReadingClipped() {
+  /** Whether the reason is cut off (it is kept to one line). */
+  async function isReasonCutOff() {
     return await editor()
-      .getByTestId("date-input-reading")
-      .evaluate((slot) =>
-        [...slot.children].some(
-          (child) => child.scrollHeight > child.clientHeight + 1,
-        ),
-      );
+      .getByRole("alert")
+      .evaluate((reason) => reason.scrollWidth > reason.clientWidth + 1);
   }
 
-  it("shows no error while a valid date is typed key by key, and never resizes", async () => {
+  it("shows nothing under the input while a date is typed key by key, and never resizes", async () => {
     await openTable("en-GB");
     await cell(0, "day").dblclick();
     await editorInput().waitFor();
@@ -230,23 +221,22 @@ describe("the date editor while typing", () => {
       await page.keyboard.type(key);
       await page.waitForTimeout(80);
 
-      expect(await editor().getByRole("alert").count()).toBe(0);
+      expect(
+        await editor().getByTestId("date-input-reading").textContent(),
+      ).toBe("");
       expect(await editorSize()).toEqual(openedSize);
     }
-
-    await expect
-      .poll(() => editor().getByTestId("date-input-preview").textContent())
-      .toBe("Wednesday 4 March 2026");
-    expect(await editorSize()).toEqual(openedSize);
   });
 
-  it("shows the reason after a pause without resizing the editor or cutting the text off", async () => {
+  it("shows the reason only on Enter, without resizing the editor or cutting it off", async () => {
     await openTable("en-GB");
 
     for (const [column, text] of [
       ["day", "04/03/2026"],
+      ["day", "sdf"],
       ["starts_at_tz", "2026-07-15 10:00"],
       ["starts_at_tz", "2026-10-25 02:30"],
+      ["starts_at_tz", "2026-03-04 10:00 Europe/Berlin"],
     ] as const) {
       await cell(0, column).dblclick();
       await editorInput().waitFor();
@@ -254,12 +244,15 @@ describe("the date editor while typing", () => {
       await editorInput().selectText();
       await page.keyboard.type(text);
 
-      // Not straight away: only once typing pauses.
+      // A pause is not an attempt to save: still nothing.
+      await page.waitForTimeout(1500);
       expect(await editor().getByRole("alert").count()).toBe(0);
+
+      await page.keyboard.press("Enter");
       await editor().getByRole("alert").waitFor();
 
       expect(await editorSize()).toEqual(openedSize);
-      expect(await isReadingClipped()).toBe(false);
+      expect(await isReasonCutOff()).toBe(false);
 
       await page.keyboard.press("Escape");
       await editor().waitFor({ state: "hidden" });
@@ -268,14 +261,9 @@ describe("the date editor while typing", () => {
 });
 
 describe("saving typed dates and timestamps", () => {
-  it("shows an ISO date in words and stores it as typed", async () => {
+  it("stores an ISO date as typed", async () => {
     await openTable("en-GB");
     await typeIntoCell(0, "day", "2026-03-04");
-
-    await expect
-      .poll(() => editor().getByTestId("date-input-preview").textContent())
-      .toBe("Wednesday 4 March 2026");
-
     await page.keyboard.press("Enter");
     await saveAndConfirm();
 
@@ -285,11 +273,6 @@ describe("saving typed dates and timestamps", () => {
   it("stores a summer-time timestamp without shifting it by any timezone", async () => {
     await openTable("en-GB");
     await typeIntoCell(0, "starts_at", "2026-07-15 10:00:00");
-
-    await expect
-      .poll(() => editor().getByTestId("date-input-preview").textContent())
-      .toBe("Wednesday 15 July 2026, 10:00 (no timezone)");
-
     await page.keyboard.press("Enter");
     await saveAndConfirm();
 
@@ -302,21 +285,16 @@ describe("saving typed dates and timestamps", () => {
   it("asks for a timezone on a timestamptz, then stores the moment typed", async () => {
     await openTable("en-GB");
     await typeIntoCell(0, "starts_at_tz", "2026-07-15 10:00");
+    await page.keyboard.press("Enter");
 
     await expect
       .poll(() => editor().getByRole("alert").textContent())
-      .toBe(
-        "Add a timezone: 2026-07-15 10:00+02:00 (yours) or 2026-07-15 10:00Z (UTC).",
-      );
-
-    await page.keyboard.press("Enter");
-    await page.waitForTimeout(300);
+      .toBe("Add a timezone, e.g. +02:00 or Z.");
     expect(await stagedCellCount()).toBe(0);
 
     await page.keyboard.type("+02:00");
-    await expect
-      .poll(() => editor().getByTestId("date-input-preview").textContent())
-      .toBe("Wednesday 15 July 2026, 10:00 at UTC+02:00 (08:00 UTC)");
+    // Typing again clears the reason.
+    expect(await editor().getByRole("alert").count()).toBe(0);
 
     await page.keyboard.press("Enter");
     await saveAndConfirm();

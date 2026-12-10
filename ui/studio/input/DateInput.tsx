@@ -18,8 +18,6 @@ import { useStableUiStateKey, useUiState } from "../../hooks/use-ui-state";
 import type { CellEditNavigationDirection } from "./get-input";
 import { InputActions } from "./InputActions";
 import {
-  getTypedTemporalExample,
-  getTypedTemporalHint,
   getTypedTemporalKind,
   readTypedTemporal,
   type TypedTemporalKind,
@@ -44,12 +42,6 @@ export interface DateInputProps {
 }
 
 const MONTHS = dayjs.months();
-
-/**
- * How long typing must pause before a reason a draft can't be saved appears.
- * While typing, a half-written date is not an error; Enter shows it at once.
- */
-export const DATE_INPUT_PROBLEM_DELAY_MS = 1000;
 
 const MIN_JS_DATE = new Date(0);
 // this is smaller than `Number.MAX_SAFE_INTEGER`, which produces 'invalid date'.
@@ -184,11 +176,7 @@ export function DateInput(props: DateInputProps) {
   // database, which already accepted it, even in a shape Studio would not
   // accept as input (a MySQL DATE arrives with a time part, PRS-1256).
   const isUntouched = inputValue === valueAsString;
-  const example = useMemo(
-    () => getTypedTemporalExample(valueAsString, kind),
-    [kind, valueAsString],
-  );
-  const typedReading = readTypedTemporal(inputValue, kind, { example });
+  const typedReading = readTypedTemporal(inputValue, kind);
   const reading =
     isUntouched && typedReading.status === "blocked"
       ? ({ status: "empty" } as const)
@@ -427,20 +415,6 @@ export function DateInput(props: DateInputProps) {
     }
   };
 
-  // The reason a draft is blocked appears once typing pauses.
-  useEffect(() => {
-    if (!isBlocked || isProblemVisible) {
-      return;
-    }
-
-    const timer = window.setTimeout(
-      () => setIsProblemVisible(true),
-      DATE_INPUT_PROBLEM_DELAY_MS,
-    );
-
-    return () => window.clearTimeout(timer);
-  }, [inputValue, isBlocked, isProblemVisible]);
-
   useEffect(() => {
     if (!selectedDate) {
       return;
@@ -482,29 +456,21 @@ export function DateInput(props: DateInputProps) {
         />
       </div>
       {/*
-        One fixed slot for the preview, the format hint or the reason a draft
-        can't be saved, so the editor never changes size as you type. Zero
-        width plus full minimum width keeps long text from widening it.
+        The reason a draft can't be saved, shown only after trying to save
+        it. The line is always reserved, so the editor never changes size.
       */}
       <div
-        className="h-14 w-0 min-w-full overflow-hidden px-(--studio-cell-spacing) pb-2 text-xs leading-4"
+        className="h-5 w-0 min-w-full px-(--studio-cell-spacing) text-xs leading-4"
         data-testid="date-input-reading"
         id="date-input-reading"
       >
-        {reading.status === "valid" ? (
+        {reading.status === "blocked" && isProblemVisible && (
           <p
-            className="line-clamp-3 text-muted-foreground"
-            data-testid="date-input-preview"
+            className="truncate text-destructive"
+            role="alert"
+            title={reading.message}
           >
-            {reading.preview}
-          </p>
-        ) : reading.status === "blocked" && isProblemVisible ? (
-          <p className="line-clamp-3 text-destructive" role="alert">
             {reading.message}
-          </p>
-        ) : (
-          <p className="line-clamp-3 text-muted-foreground">
-            {getTypedTemporalHint(kind, example)}
           </p>
         )}
       </div>

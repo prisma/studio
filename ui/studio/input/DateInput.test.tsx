@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Column } from "@/data/adapter";
 
-import { DATE_INPUT_PROBLEM_DELAY_MS, DateInput } from "./DateInput";
+import { DateInput } from "./DateInput";
 
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -274,12 +274,12 @@ describe("DateInput reads typed values without guessing (PRS-1212)", () => {
 
     expect(onSubmit).not.toHaveBeenCalled();
     expect(getAlertText(view.container)).toBe(
-      "Day or month first? Write 2026-03-04 for 4 March or 2026-04-03 for 3 April.",
+      "Day or month? 2026-03-04 or 2026-04-03",
     );
     view.cleanup();
   });
 
-  it("shows a valid date in words and saves it exactly as typed", () => {
+  it("saves a valid date exactly as typed, with nothing shown under the input", () => {
     const onSubmit = vi.fn();
     const view = renderDateInput(createColumn(DATE), {
       onSubmit,
@@ -288,7 +288,10 @@ describe("DateInput reads typed values without guessing (PRS-1212)", () => {
 
     typeAndPressEnter(view.container, "2026-03-04");
 
-    expect(view.container.textContent).toContain("Wednesday 4 March 2026");
+    expect(
+      view.container.querySelector('[data-testid="date-input-reading"]')
+        ?.textContent,
+    ).toBe("");
     expect(onSubmit).toHaveBeenCalledWith("2026-03-04");
     view.cleanup();
   });
@@ -301,7 +304,7 @@ describe("DateInput reads typed values without guessing (PRS-1212)", () => {
 
     expect(onSubmit).not.toHaveBeenCalled();
     expect(getAlertText(view.container)).toBe(
-      "Add a timezone: 2026-07-15 10:00+02:00 (yours) or 2026-07-15 10:00Z (UTC).",
+      "Add a timezone, e.g. +02:00 or Z.",
     );
     view.cleanup();
   });
@@ -365,7 +368,7 @@ describe("DateInput reads typed values without guessing (PRS-1212)", () => {
     view.cleanup();
   });
 
-  it("shows a quiet hint while typing and the reason only after a pause or Enter", () => {
+  it("shows nothing while typing and the reason only when saving is tried", () => {
     vi.useFakeTimers();
 
     try {
@@ -384,37 +387,36 @@ describe("DateInput reads typed values without guessing (PRS-1212)", () => {
           )?.set?.call(input, text);
           input.dispatchEvent(new Event("input", { bubbles: true }));
         });
+      const pressEnter = () =>
+        act(() => {
+          input.dispatchEvent(
+            new KeyboardEvent("keydown", { bubbles: true, key: "Enter" }),
+          );
+        });
 
-      type("2026-0");
+      type("2026-02-30");
 
-      expect(getAlertText(view.container)).toBeNull();
       expect(
         view.container.querySelector('[data-testid="date-input-reading"]')
           ?.textContent,
-      ).toBe("Year-month-day, like 2026-02-03");
+      ).toBe("");
       // Save is still unavailable while the draft can't be saved.
       expect(getSaveButton(view.container)?.disabled).toBe(true);
 
+      // Pausing doesn't show it; only Enter does.
       act(() => {
-        vi.advanceTimersByTime(DATE_INPUT_PROBLEM_DELAY_MS);
+        vi.advanceTimersByTime(5000);
       });
-
-      expect(getAlertText(view.container)).toBe(
-        "Not a date Studio can read. Write it like 2026-02-03.",
-      );
-
-      // Typing again hides it until the next pause.
-      type("2026-03-0");
       expect(getAlertText(view.container)).toBeNull();
 
-      act(() => {
-        input.dispatchEvent(
-          new KeyboardEvent("keydown", { bubbles: true, key: "Enter" }),
-        );
-      });
+      pressEnter();
 
-      expect(getAlertText(view.container)).toBe("There is no day 0.");
+      expect(getAlertText(view.container)).toBe("February 2026 has 28 days.");
       expect(onSubmit).not.toHaveBeenCalled();
+
+      // Typing again clears it until the next attempt to save.
+      type("2026-02-3");
+      expect(getAlertText(view.container)).toBeNull();
       view.cleanup();
     } finally {
       vi.useRealTimers();
@@ -439,15 +441,12 @@ describe("DateInput reads typed values without guessing (PRS-1212)", () => {
     view.cleanup();
   });
 
-  it("says a timestamp column stores no timezone instead of claiming local time", () => {
+  it("does not claim a timestamp column is edited in local time", () => {
     const view = renderDateInput(createColumn(TIMESTAMP), {
       value: "2026-07-15T10:00:00.000Z",
     });
 
     expect(view.container.textContent).not.toContain("Editing in local time");
-    expect(view.container.textContent).toContain(
-      "Wednesday 15 July 2026, 10:00 (no timezone)",
-    );
     view.cleanup();
   });
 });
