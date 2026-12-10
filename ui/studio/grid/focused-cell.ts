@@ -220,6 +220,11 @@ export function isFocusedCellInView(focusedCell: GridFocusedCell): boolean {
     }
   }
 
+  // Pinned columns or the header can cover the whole scroll area.
+  if (left >= right || top >= bottom) {
+    return false;
+  }
+
   return (
     cellRect.bottom > top &&
     cellRect.top < bottom &&

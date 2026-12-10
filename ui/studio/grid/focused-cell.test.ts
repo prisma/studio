@@ -141,7 +141,10 @@ describe("isFocusedCellInView", () => {
   // header and one row holding a left-pinned id cell, the focused name cell
   // and a right-pinned actions cell. Boxes are set per element because
   // happy-dom has no layout.
-  function renderRow(args: { nameBox: { x: number; y: number } }) {
+  function renderRow(args: {
+    idWidth?: number;
+    nameBox: { x: number; y: number };
+  }) {
     document.body.innerHTML = `
       <div data-grid-scroll-container="true">
         <table>
@@ -182,7 +185,7 @@ describe("isFocusedCellInView", () => {
     // Pinned cells stay stuck at the edges of the scroll area.
     setBox('td[data-grid-column-id="id"]', {
       height: 30,
-      width: 80,
+      width: args.idWidth ?? 80,
       x: 0,
       y: args.nameBox.y,
     });
@@ -231,6 +234,14 @@ describe("isFocusedCellInView", () => {
 
   it("is false for a cell scrolled fully behind a right-pinned column", () => {
     renderRow({ nameBox: { x: 345, y: 100 } });
+
+    expect(isFocusedCellInView(name)).toBe(false);
+  });
+
+  it("is false when pinned columns cover the whole width of the grid", () => {
+    // The left-pinned column reaches past the right-pinned one, so no
+    // unpinned area is left, even though the cell box crosses both edges.
+    renderRow({ idWidth: 350, nameBox: { x: 300, y: 100 } });
 
     expect(isFocusedCellInView(name)).toBe(false);
   });
