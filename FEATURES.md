@@ -25,10 +25,16 @@ The local `ppg-dev` demo can be packaged into a Compute-ready artifact instead o
 The deploy builder precompiles the browser JS/CSS, injects those assets into the bundled server, copies Prisma Dev's PGlite runtime assets into the bundle with stable filenames, and bundles the Prisma Streams worker into `touch/` so the Compute artifact can boot and keep WAL-to-stream syncing alive outside the repo checkout.
 The same demo entrypoint can also run against external development infrastructure through `pnpm demo:ppg -- --database-url <postgres-url> --streams-server-url <streams-url>`, or in streams-only mode through `pnpm demo:ppg -- --streams-server-url <streams-url>`. In those modes, Studio keeps serving the local shell and `/api/streams` proxy, but skips local Prisma Dev startup, local Streams startup, WAL wiring, and local seeding so you can point the demo at an already-running backend stack.
 
+## Nodecode Demo AI Provider
+
+The `ppg-dev` demo can route all Studio AI flows (table filtering, SQL generation, SQL result visualization, and Query Insights recommendations) through [Nodecode Cyber v1](https://nodecode.ai/docs/cyber)'s OpenAI-compatible endpoint (`https://api.nodecode.ai/v1/chat/completions`, model `nodecode-cyber-v1`) by setting `NODECODE_API_KEY`.
+Nodecode is operated by Foresight Labs (EU-based, GDPR, memory-only zero data retention), and when multiple demo provider keys are set the demo resolves them in order: `ORCAROUTER_API_KEY`, then `NODECODE_API_KEY`, then `ANTHROPIC_API_KEY`.
+The shared `llm` hook contract is unchanged, so the rest of the demo and the embeddable Studio surface are unaffected.
+
 ## OrcaRouter Demo AI Provider
 
 The `ppg-dev` demo can route all Studio AI flows (table filtering, SQL generation, SQL result visualization, and Query Insights recommendations) through OrcaRouter's OpenAI-compatible endpoint by setting `ORCAROUTER_API_KEY`.
-OrcaRouter exposes a provider/model namespace across many models behind one endpoint, and when both `ANTHROPIC_API_KEY` and `ORCAROUTER_API_KEY` are present the demo prefers OrcaRouter.
+OrcaRouter exposes a provider/model namespace across many models behind one endpoint, and when multiple demo provider keys are present the demo prefers `ORCAROUTER_API_KEY`, then `NODECODE_API_KEY`, then `ANTHROPIC_API_KEY`.
 The shared `llm` hook contract is unchanged, so the rest of the demo and the embeddable Studio surface are unaffected.
 
 ## Streams-Only Studio Shell
