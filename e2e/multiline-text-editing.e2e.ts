@@ -137,10 +137,8 @@ async function resetTable() {
   );
 }
 
-async function openTable() {
-  context = await browser.newContext({
-    viewport: { height: 900, width: 1440 },
-  });
+async function openTable(viewport = { height: 900, width: 1440 }) {
+  context = await browser.newContext({ viewport });
   page = await context.newPage();
   await page.goto(`${baseUrl}/#table=${TABLE}&schema=public&view=table`);
   await cell(0, "body").waitFor();
@@ -306,12 +304,74 @@ describe("editing multi-line text", () => {
     await openTable();
     await openEditor(2);
 
-    await page.keyboard.press("ControlOrMeta+A");
+    // Single-line text opens fully selected, as before, so typing replaces it.
     await page.keyboard.type("Still one line");
     await pressAndSettle("Enter");
     await saveStagedRows("Save 1 row");
 
     await expectStoredBody(3, "Still one line");
+  });
+
+  it("opens multi-line text with the caret at the end, and single-line text selected", async () => {
+    await openTable();
+    const selection = () =>
+      field().evaluate((element: HTMLTextAreaElement) => [
+        element.selectionStart,
+        element.selectionEnd,
+        element.value.length,
+      ]);
+
+    // A stray keystroke must not replace a whole multi-line note.
+    await openEditor(0);
+    await page.waitForTimeout(100);
+    await expect(selection()).resolves.toEqual([
+      THREE_LINES.length,
+      THREE_LINES.length,
+      THREE_LINES.length,
+    ]);
+    await pressAndSettle("Escape");
+
+    // Single-line text keeps the old behaviour: the whole value is selected.
+    await openEditor(2);
+    await page.waitForTimeout(100);
+    await expect(selection()).resolves.toEqual([
+      0,
+      SINGLE_LINE.length,
+      SINGLE_LINE.length,
+    ]);
+    await pressAndSettle("Escape");
+  });
+
+  it("keeps a long editor inside a short window", async () => {
+    await runSql(`update public.${TABLE} set body = ${sqlText(LONG_TEXT)}`);
+
+    for (const height of [420, 520]) {
+      await openTable({ height, width: 1440 });
+
+      for (const { id } of ROWS) {
+        await openEditor(id - 1);
+        await page.waitForTimeout(200);
+
+        const box = await editor().boundingBox();
+
+        expect(box).not.toBeNull();
+        expect([height, id, Math.round(box!.y)]).toEqual([
+          height,
+          id,
+          expect.toSatisfy((top: number) => top >= 0),
+        ]);
+        expect(box!.y + box!.height).toBeLessThanOrEqual(height);
+        // The rest of the text scrolls inside the smaller box.
+        await expect(
+          field().evaluate(
+            (element) => element.scrollHeight > element.clientHeight,
+          ),
+        ).resolves.toBe(true);
+        await pressAndSettle("Escape");
+      }
+
+      await context.close();
+    }
   });
 
   it("shows long text in a box that grows, then scrolls", async () => {
@@ -430,6 +490,18 @@ describe("editing multi-line text", () => {
       selectionStart: 3,
       text: "にほん",
     });
+    // Escape during a composition belongs to the input method and must
+    // not cancel the edit.
+    await cdp.send("Input.dispatchKeyEvent", {
+      code: "Escape",
+      key: "Escape",
+      nativeVirtualKeyCode: 229,
+      type: "rawKeyDown",
+      windowsVirtualKeyCode: 229,
+    });
+    await page.waitForTimeout(200);
+    expect(await editor().count()).toBe(1);
+
     await cdp.send("Input.dispatchKeyEvent", {
       code: "Enter",
       key: "Enter",

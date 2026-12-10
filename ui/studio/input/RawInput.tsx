@@ -24,6 +24,12 @@ export interface RawInputProps {
   value: unknown;
 }
 
+// The multi-line box grows to 16rem, or less when the window is short: the
+// popover's available height minus room for the type label and the actions
+// above and below the box, but never below one cell.
+const MULTILINE_MAX_HEIGHT =
+  "max-h-[max(var(--studio-cell-height),min(16rem,calc(var(--radix-popover-content-available-height,100vh)-5rem)))]";
+
 const FIELD_CLASS_NAME =
   "border-none shadow-none focus-visible:ring-0 px-(--studio-cell-spacing)";
 
@@ -63,21 +69,35 @@ export function RawInput(props: RawInputProps) {
   const { handleOnChange, value: inputValue } = useInput({
     initialValue: initialDraft ?? normalizedValue,
   });
-  // A typed first character opens the editor; keep the caret after it so
-  // the next keystrokes add to it instead of replacing the selected text.
-  // The multi-line box always opens with the caret at the end, so a stray
-  // keystroke can't replace a whole note.
-  const moveCaretToEndRef = useRef(initialDraft !== undefined || isMultiline);
+  // Where the caret goes when the editor opens. After a typed first
+  // character, at the end, so the next keystrokes add to it. In a value that
+  // has line breaks, also at the end, so a stray keystroke can't replace a
+  // whole note. Otherwise the whole value is selected, so typing replaces it:
+  // Radix does that itself for an input, but not for a textarea.
+  const openSelectionRef = useRef<"all" | "end" | null>(
+    initialDraft !== undefined || hasLineBreak(valueAsString)
+      ? "end"
+      : isMultiline
+        ? "all"
+        : null,
+  );
   const handleFocus = (
     event: FocusEvent<HTMLInputElement | HTMLTextAreaElement>,
   ) => {
-    if (!moveCaretToEndRef.current) {
+    const openSelection = openSelectionRef.current;
+
+    if (!openSelection) {
       return;
     }
 
-    moveCaretToEndRef.current = false;
+    openSelectionRef.current = null;
     const field = event.currentTarget;
     requestAnimationFrame(() => {
+      if (openSelection === "all") {
+        field.select();
+        return;
+      }
+
       const end = field.value.length;
       field.setSelectionRange(end, end);
     });
@@ -91,8 +111,8 @@ export function RawInput(props: RawInputProps) {
       return;
     }
 
-    // Grow with the content; the max height in the class name caps it, and
-    // the rest scrolls.
+    // Grow with the content; the max height in the class name caps it (see
+    // MULTILINE_MAX_HEIGHT), and the rest scrolls.
     textarea.style.height = "auto";
     textarea.style.height = `${textarea.scrollHeight}px`;
   }, [inputValue]);
@@ -120,7 +140,7 @@ export function RawInput(props: RawInputProps) {
       {isMultiline ? (
         <Textarea
           aria-required={isRequired}
-          className={`${FIELD_CLASS_NAME} cell-input-base block min-h-(--studio-cell-height) max-h-64 min-w-72 resize-none overflow-y-auto rounded-none`}
+          className={`${FIELD_CLASS_NAME} cell-input-base block min-h-(--studio-cell-height) ${MULTILINE_MAX_HEIGHT} min-w-72 resize-none overflow-y-auto rounded-none`}
           disabled={readonly}
           onChange={handleOnChange}
           onFocus={handleFocus}
