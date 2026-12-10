@@ -56,14 +56,35 @@ export function isDemoStrictModeRequested(search: string): boolean {
   );
 }
 
+export type DemoAiProvider = "anthropic" | "nodecode" | "orcarouter";
+
+export function resolveDemoAiProvider(args: {
+  anthropicApiKey?: string;
+  nodecodeApiKey?: string;
+  orcaRouterApiKey?: string;
+}): DemoAiProvider | null {
+  if ((args.orcaRouterApiKey?.trim().length ?? 0) > 0) {
+    return "orcarouter";
+  }
+
+  if ((args.nodecodeApiKey?.trim().length ?? 0) > 0) {
+    return "nodecode";
+  }
+
+  if ((args.anthropicApiKey?.trim().length ?? 0) > 0) {
+    return "anthropic";
+  }
+
+  return null;
+}
+
 export function resolveDemoAiEnabled(args: {
   anthropicApiKey?: string;
   envValue?: string;
+  nodecodeApiKey?: string;
   orcaRouterApiKey?: string;
 }): boolean {
-  const hasConfiguredProvider =
-    (args.anthropicApiKey?.trim().length ?? 0) > 0 ||
-    (args.orcaRouterApiKey?.trim().length ?? 0) > 0;
+  const hasConfiguredProvider = resolveDemoAiProvider(args) !== null;
 
   if (!hasConfiguredProvider) {
     return false;

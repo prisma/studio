@@ -602,7 +602,7 @@ pnpm demo:ppg
 
 Then open [http://localhost:4310](http://localhost:4310).
 
-To enable the demo's AI flows, copy `.env.example` to `.env` and set `ANTHROPIC_API_KEY` or `ORCAROUTER_API_KEY` (when both are set, the demo prefers OrcaRouter).
+To enable the demo's AI flows, copy `.env.example` to `.env` and set `ANTHROPIC_API_KEY`, `NODECODE_API_KEY` ([Nodecode Cyber v1](https://nodecode.ai/docs/cyber)), or `ORCAROUTER_API_KEY` (precedence: OrcaRouter, then Nodecode, then Anthropic).
 The demo reads the key server-side and calls the chosen provider directly over HTTP through one shared `llm` hook used by table filtering, SQL generation, SQL result visualization, and Query Insights recommendations. Set `STUDIO_DEMO_AI_ENABLED=false` to hide all AI affordances without removing the key. `STUDIO_DEMO_AI_FILTERING_ENABLED` is still accepted as a legacy alias. `.env` and `.env.local` are gitignored.
 
 The demo names its database in the sidebar and the browser tab title. To try what an embedding host would pass, set `STUDIO_DEMO_DATABASE_LABEL` to any label (the server cleans it with `formatDatabaseLabel`, so a URL with a password shows as `host:port/database`), or set it to an empty string to pass no label, so Studio shows the name the database reports. Set `STUDIO_DEMO_DOCUMENT_TITLE=0` to leave the tab title alone, as an embedding host such as Console would.

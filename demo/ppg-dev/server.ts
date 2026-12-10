@@ -18,9 +18,11 @@ import { AnthropicOutputLimitError, runAnthropicLlmRequest } from "./anthropic";
 import {
   buildDemoConfig,
   resolveDemoAiEnabled,
+  resolveDemoAiProvider,
   resolveDemoDatabaseLabel,
   resolveDemoDocumentTitle,
 } from "./config";
+import { NodecodeOutputLimitError, runNodecodeLlmRequest } from "./nodecode";
 import {
   OrcaRouterOutputLimitError,
   runOrcaRouterLlmRequest,
@@ -107,12 +109,19 @@ const DOCUMENT_TITLE_ENABLED = resolveDemoDocumentTitle(
   process.env.STUDIO_DEMO_DOCUMENT_TITLE,
 );
 const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY ?? "";
+const NODECODE_API_KEY = process.env.NODECODE_API_KEY ?? "";
 const ORCAROUTER_API_KEY = process.env.ORCAROUTER_API_KEY ?? "";
+const AI_PROVIDER = resolveDemoAiProvider({
+  anthropicApiKey: ANTHROPIC_API_KEY,
+  nodecodeApiKey: NODECODE_API_KEY,
+  orcaRouterApiKey: ORCAROUTER_API_KEY,
+});
 const AI_ENABLED = resolveDemoAiEnabled({
   anthropicApiKey: ANTHROPIC_API_KEY,
   envValue:
     process.env.STUDIO_DEMO_AI_ENABLED ??
     process.env.STUDIO_DEMO_AI_FILTERING_ENABLED,
+  nodecodeApiKey: NODECODE_API_KEY,
   orcaRouterApiKey: ORCAROUTER_API_KEY,
 });
 const BOOT_ID = crypto.randomUUID();
@@ -658,7 +667,7 @@ async function handleAiRequest(request: Request): Promise<Response> {
     });
   }
 
-  if (!AI_ENABLED) {
+  if (!AI_ENABLED || !AI_PROVIDER) {
     return createAiErrorResponse({
       code: "not-configured",
       message: "Studio AI is not configured.",
@@ -698,11 +707,10 @@ async function handleAiRequest(request: Request): Promise<Response> {
   }
 
   try {
-    // When an OrcaRouter key is configured, the demo routes Studio's shared
-    // llm hook through OrcaRouter's OpenAI-compatible endpoint; otherwise it
-    // falls back to the Anthropic Messages API.
+    // Route Studio's shared llm hook in precedence order:
+    // OrcaRouter -> Nodecode -> Anthropic.
     const text =
-      ORCAROUTER_API_KEY.trim().length > 0
+      AI_PROVIDER === "orcarouter"
         ? await runOrcaRouterLlmRequest({
             apiKey: ORCAROUTER_API_KEY,
             request: {
@@ -710,19 +718,28 @@ async function handleAiRequest(request: Request): Promise<Response> {
               task,
             },
           })
-        : await runAnthropicLlmRequest({
-            apiKey: ANTHROPIC_API_KEY,
-            request: {
-              prompt,
-              task,
-            },
-          });
+        : AI_PROVIDER === "nodecode"
+          ? await runNodecodeLlmRequest({
+              apiKey: NODECODE_API_KEY,
+              request: {
+                prompt,
+                task,
+              },
+            })
+          : await runAnthropicLlmRequest({
+              apiKey: ANTHROPIC_API_KEY,
+              request: {
+                prompt,
+                task,
+              },
+            });
 
     return createAiSuccessResponse(text);
   } catch (error) {
     return createAiErrorResponse({
       code:
         error instanceof AnthropicOutputLimitError ||
+        error instanceof NodecodeOutputLimitError ||
         error instanceof OrcaRouterOutputLimitError
           ? "output-limit-exceeded"
           : "request-failed",

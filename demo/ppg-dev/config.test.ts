@@ -4,6 +4,7 @@ import {
   buildDemoConfig,
   isDemoStrictModeRequested,
   resolveDemoAiEnabled,
+  resolveDemoAiProvider,
   resolveDemoDatabaseLabel,
   resolveDemoDocumentTitle,
 } from "./config";
@@ -133,6 +134,7 @@ describe("resolveDemoAiEnabled", () => {
       resolveDemoAiEnabled({
         anthropicApiKey: "",
         envValue: "true",
+        nodecodeApiKey: "",
         orcaRouterApiKey: "",
       }),
     ).toBe(false);
@@ -144,6 +146,23 @@ describe("resolveDemoAiEnabled", () => {
         orcaRouterApiKey: "sk-orca-test",
       }),
     ).toBe(true);
+  });
+
+  it("defaults to enabled when only the Nodecode key exists", () => {
+    expect(
+      resolveDemoAiEnabled({
+        nodecodeApiKey: "sk-nc-test",
+      }),
+    ).toBe(true);
+  });
+
+  it("accepts an explicit false env override when Nodecode is configured", () => {
+    expect(
+      resolveDemoAiEnabled({
+        envValue: "false",
+        nodecodeApiKey: "sk-nc-test",
+      }),
+    ).toBe(false);
   });
 
   it("defaults to enabled when the Anthropic key exists", () => {
@@ -185,6 +204,45 @@ describe("resolveDemoAiEnabled", () => {
         envValue: "maybe",
       }),
     ).toBe(true);
+  });
+});
+
+describe("resolveDemoAiProvider", () => {
+  it("returns null when no provider key is configured", () => {
+    expect(
+      resolveDemoAiProvider({
+        anthropicApiKey: "   ",
+        nodecodeApiKey: "",
+        orcaRouterApiKey: "",
+      }),
+    ).toBeNull();
+  });
+
+  it("selects Nodecode when only NODECODE_API_KEY is set", () => {
+    expect(
+      resolveDemoAiProvider({
+        nodecodeApiKey: "sk-nc-test",
+      }),
+    ).toBe("nodecode");
+  });
+
+  it("prefers Nodecode over Anthropic when both are set", () => {
+    expect(
+      resolveDemoAiProvider({
+        anthropicApiKey: "sk-ant-test",
+        nodecodeApiKey: "sk-nc-test",
+      }),
+    ).toBe("nodecode");
+  });
+
+  it("prefers OrcaRouter over Nodecode and Anthropic when all are set", () => {
+    expect(
+      resolveDemoAiProvider({
+        anthropicApiKey: "sk-ant-test",
+        nodecodeApiKey: "sk-nc-test",
+        orcaRouterApiKey: "sk-orca-test",
+      }),
+    ).toBe("orcarouter");
   });
 });
 
