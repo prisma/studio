@@ -26,14 +26,15 @@ type SslFileParameter = (typeof SSL_FILE_PARAMETERS)[number];
  * passed through on purpose. A client-only parameter left in the string makes
  * the server reject the connection with `unrecognized configuration parameter`.
  *
- * - `uselibpqcompat` (node-postgres) asks for the libpq meanings of `sslmode`.
- *   postgres.js and this module already give `sslmode` those meanings:
- *   `require` encrypts without verifying the certificate (unless
- *   `sslrootcert` is given, which makes it `verify-ca`), and `verify-full`
- *   verifies the certificate chain and the host name. `verify-ca` without
- *   `sslrootcert` uses the system trust store and also checks the host name,
- *   where libpq would fail. So the flag needs no translation, whatever its
- *   value, and the same connection string behaves the same with or without it.
+ * - `uselibpqcompat` (node-postgres) chooses between two meanings of
+ *   `sslmode`. With `uselibpqcompat=true` it asks for the libpq meanings,
+ *   which postgres.js and this module already give `sslmode`: `require`
+ *   encrypts without verifying the certificate (unless `sslrootcert` is
+ *   given, which makes it `verify-ca`), and `verify-full` verifies the
+ *   certificate chain and the host name. With any other value node-postgres
+ *   verifies the chain and the host name for every mode except `disable`, so
+ *   that is what Studio does too (see `applyNodePostgresSslMode`). A
+ *   connection string without the flag keeps the libpq meanings.
  */
 const CLIENT_ONLY_PARAMETERS = ["uselibpqcompat"] as const;
 
@@ -53,6 +54,40 @@ type SslMode = (typeof SSL_MODES)[number];
 
 function isSslMode(value: string): value is SslMode {
   return (SSL_MODES as readonly string[]).includes(value);
+}
+
+/**
+ * The `sslmode` values node-postgres treats as `verify-full` unless
+ * `uselibpqcompat=true`.
+ */
+const NODE_POSTGRES_VERIFY_FULL_MODES: readonly string[] = [
+  "allow",
+  "prefer",
+  "require",
+  "verify-ca",
+];
+
+/**
+ * Gives `sslmode` its node-postgres meaning when `uselibpqcompat` is present
+ * with any value but `true` (node-postgres reads the last occurrence and
+ * compares it with "true" exactly): every mode except `disable` verifies the
+ * certificate chain and the host name.
+ */
+function applyNodePostgresSslMode(parameters: URLSearchParams): void {
+  const libpqCompat = parameters.getAll("uselibpqcompat").at(-1);
+
+  if (libpqCompat === undefined || libpqCompat === "true") {
+    return;
+  }
+
+  const sslMode = parameters.getAll("sslmode").at(-1);
+
+  if (
+    sslMode !== undefined &&
+    NODE_POSTGRES_VERIFY_FULL_MODES.includes(sslMode)
+  ) {
+    parameters.set("sslmode", "verify-full");
+  }
 }
 
 export interface PostgresJSSslOptions {
@@ -100,16 +135,24 @@ export function createPostgresJSConnectionConfig(
   const readFile =
     dependencies.readFile ?? ((path: string) => readFileSync(path, "utf8"));
 
+  // postgres.js parses the string with `new URL`, where everything from the
+  // first `#` on is the fragment, not the query. Read the query the same way.
+  const fragmentIndex = connectionString.indexOf("#");
+  const queryEnd =
+    fragmentIndex === -1 ? connectionString.length : fragmentIndex;
   const questionMarkIndex = connectionString.indexOf("?");
 
-  if (questionMarkIndex === -1) {
+  if (questionMarkIndex === -1 || questionMarkIndex > queryEnd) {
     return { connectionString, options: {} };
   }
 
   const base = connectionString.slice(0, questionMarkIndex);
+  const fragment = connectionString.slice(queryEnd);
   const parameters = new URLSearchParams(
-    connectionString.slice(questionMarkIndex + 1),
+    connectionString.slice(questionMarkIndex + 1, queryEnd),
   );
+
+  applyNodePostgresSslMode(parameters);
 
   let removedClientOnlyParameter = false;
 
@@ -139,7 +182,7 @@ export function createPostgresJSConnectionConfig(
     const remainingQuery = parameters.toString();
 
     return {
-      connectionString: remainingQuery ? `${base}?${remainingQuery}` : base,
+      connectionString: `${remainingQuery ? `${base}?${remainingQuery}` : base}${fragment}`,
       options: {},
     };
   }
@@ -172,9 +215,9 @@ export function createPostgresJSConnectionConfig(
   }
 
   const remainingQuery = parameters.toString();
-  const strippedConnectionString = remainingQuery
-    ? `${base}?${remainingQuery}`
-    : base;
+  const strippedConnectionString = `${
+    remainingQuery ? `${base}?${remainingQuery}` : base
+  }${fragment}`;
 
   if (sslMode === "disable") {
     return {

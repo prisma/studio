@@ -72,6 +72,7 @@ describePlain("uselibpqcompat against a real PostgreSQL server", () => {
     );
     const client = postgres(config.connectionString, {
       ...config.options,
+      connect_timeout: 10,
       max: 1,
       onnotice: () => {},
     });
@@ -87,6 +88,17 @@ describePlain("uselibpqcompat against a real PostgreSQL server", () => {
     } finally {
       await client.end({ timeout: 5 });
     }
+  });
+
+  it("does not fall back to plaintext for sslmode=prefer&uselibpqcompat=false", async () => {
+    // node-postgres reads prefer as verify-full unless uselibpqcompat=true,
+    // so this server without TLS must be refused.
+    const { error } = await connectAndQuery(
+      withQuery(PLAIN_URL!, "sslmode=prefer&uselibpqcompat=false"),
+      "select 1",
+    );
+
+    expect(error).not.toBeNull();
   });
 
   it("still applies real server settings next to uselibpqcompat", async () => {
@@ -172,5 +184,54 @@ describeTls("uselibpqcompat with TLS against a real PostgreSQL server", () => {
 
     expect(error).toBeNull();
     expect(rows).toEqual([{ ssl: true }]);
+  });
+
+  it("refuses an untrusted certificate for sslmode=require&uselibpqcompat=false", async () => {
+    const { error } = await connectAndQuery(
+      withQuery(TLS_URL!, "sslmode=require&uselibpqcompat=false"),
+      sslInUse,
+    );
+
+    expect([
+      "SELF_SIGNED_CERT_IN_CHAIN",
+      "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+    ]).toContain((error as { code?: string } | null)?.code);
+  });
+
+  it("checks the host name for sslmode=require with sslrootcert and uselibpqcompat=false", async () => {
+    const { error } = await connectAndQuery(
+      withQuery(
+        tlsUrlByOtherName,
+        `sslmode=require&sslrootcert=${rootcert}&uselibpqcompat=false`,
+      ),
+      sslInUse,
+    );
+
+    expect(error).toMatchObject({ code: "ERR_TLS_CERT_ALTNAME_INVALID" });
+  });
+
+  it("connects for sslmode=require with the right sslrootcert and uselibpqcompat=false", async () => {
+    const { error, rows } = await connectAndQuery(
+      withQuery(
+        TLS_URL!,
+        `sslmode=require&sslrootcert=${rootcert}&uselibpqcompat=false`,
+      ),
+      sslInUse,
+    );
+
+    expect(error).toBeNull();
+    expect(rows).toEqual([{ ssl: true }]);
+  });
+
+  it("does not read sslmode from the fragment", async () => {
+    const { error } = await connectAndQuery(
+      `${withQuery(TLS_URL!, "sslmode=verify-full&uselibpqcompat=true")}#&sslmode=require`,
+      sslInUse,
+    );
+
+    expect([
+      "SELF_SIGNED_CERT_IN_CHAIN",
+      "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+    ]).toContain((error as { code?: string } | null)?.code);
   });
 });
