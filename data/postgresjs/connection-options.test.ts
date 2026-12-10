@@ -346,3 +346,215 @@ describe("createPostgresJSConnectionConfig", () => {
     expect(ssl.ca).toContain("createPostgresJSConnectionConfig");
   });
 });
+
+/**
+ * Builds a real postgres.js client from a translated config and returns the
+ * options it resolved. `connection` holds the parameters postgres.js sends to
+ * the server in its startup packet; `ssl` is the TLS mode it will use.
+ */
+function resolvePostgresJSOptions(config: {
+  connectionString: string;
+  options: object;
+}) {
+  const client = postgres(config.connectionString, config.options);
+
+  return client.options as unknown as {
+    connection: Record<string, unknown>;
+    ssl: unknown;
+  };
+}
+
+describe("createPostgresJSConnectionConfig with uselibpqcompat", () => {
+  it("reproduces postgres.js forwarding uselibpqcompat to the server without translation", () => {
+    // Root cause of PRS-1468: the server rejects the connection with
+    // `unrecognized configuration parameter "uselibpqcompat"`.
+    const client = postgres(
+      "postgres://user@db.example.com:5432/mydb?uselibpqcompat=true",
+    );
+
+    expect(
+      (client.options as { connection: Record<string, unknown> }).connection
+        .uselibpqcompat,
+    ).toBe("true");
+  });
+
+  it("does not send uselibpqcompat=true to the server", () => {
+    const config = createPostgresJSConnectionConfig(
+      "postgres://user:pass@db.example.com:5432/mydb?uselibpqcompat=true",
+      { readFile: createReadFileMock({}) },
+    );
+
+    expect(config.connectionString).toBe(
+      "postgres://user:pass@db.example.com:5432/mydb",
+    );
+    expect(config.options).toEqual({});
+    expect(
+      resolvePostgresJSOptions(config).connection.uselibpqcompat,
+    ).toBeUndefined();
+  });
+
+  it("keeps sslmode=require as encrypt-only (libpq semantics) with uselibpqcompat=true", () => {
+    const config = createPostgresJSConnectionConfig(
+      "postgres://user@db.example.com/mydb?sslmode=require&uselibpqcompat=true",
+      { readFile: createReadFileMock({}) },
+    );
+
+    expect(config.connectionString).toBe(
+      "postgres://user@db.example.com/mydb?sslmode=require",
+    );
+
+    const resolved = resolvePostgresJSOptions(config);
+
+    // postgres.js encrypts without verifying the certificate only for
+    // "require", "prefer" and "allow"; libpq gives sslmode=require the same
+    // meaning, which is what uselibpqcompat=true asks for.
+    expect(resolved.ssl).toBe("require");
+    expect(resolved.connection.uselibpqcompat).toBeUndefined();
+  });
+
+  it("keeps full verification for sslmode=verify-full with sslrootcert and uselibpqcompat=true", () => {
+    const readFile = createReadFileMock({ "/certs/ca.pem": "CA-PEM" });
+
+    const config = createPostgresJSConnectionConfig(
+      "postgres://user@db.example.com/mydb?sslmode=verify-full&sslrootcert=/certs/ca.pem&uselibpqcompat=true",
+      { readFile },
+    );
+
+    expect(config.connectionString).toBe("postgres://user@db.example.com/mydb");
+
+    const ssl = config.options.ssl as TlsSslOptions;
+
+    expect(ssl.ca).toBe("CA-PEM");
+    expect(ssl.rejectUnauthorized).toBe(true);
+    // No host name override: the host name is still checked.
+    expect(ssl.checkServerIdentity).toBeUndefined();
+    expect(
+      resolvePostgresJSOptions(config).connection.uselibpqcompat,
+    ).toBeUndefined();
+  });
+
+  it("upgrades sslmode=require to verify-ca when sslrootcert is given with uselibpqcompat=true", () => {
+    const readFile = createReadFileMock({ "/certs/ca.pem": "CA-PEM" });
+
+    const config = createPostgresJSConnectionConfig(
+      "postgres://user@db.example.com/mydb?uselibpqcompat=true&sslmode=require&sslrootcert=/certs/ca.pem",
+      { readFile },
+    );
+
+    expect(config.connectionString).toBe("postgres://user@db.example.com/mydb");
+
+    const ssl = config.options.ssl as TlsSslOptions;
+
+    expect(ssl.ca).toBe("CA-PEM");
+    expect(ssl.rejectUnauthorized).toBe(true);
+    expect(ssl.checkServerIdentity?.()).toBeUndefined();
+  });
+
+  it.each(["true", "false"])(
+    "gives every sslmode the same TLS behavior with uselibpqcompat=%s as without it",
+    (value) => {
+      for (const sslmode of [
+        "disable",
+        "allow",
+        "prefer",
+        "require",
+        "verify-ca",
+        "verify-full",
+      ]) {
+        const readFile = createReadFileMock({});
+        const without = createPostgresJSConnectionConfig(
+          `postgres://user@db.example.com/mydb?sslmode=${sslmode}`,
+          { readFile },
+        );
+        const withCompat = createPostgresJSConnectionConfig(
+          `postgres://user@db.example.com/mydb?sslmode=${sslmode}&uselibpqcompat=${value}`,
+          { readFile },
+        );
+
+        expect(withCompat.connectionString).toBe(without.connectionString);
+        expect(withCompat.options).toEqual(without.options);
+
+        const resolved = resolvePostgresJSOptions(withCompat);
+
+        expect(resolved.ssl).toEqual(resolvePostgresJSOptions(without).ssl);
+        expect(resolved.connection.uselibpqcompat).toBeUndefined();
+      }
+    },
+  );
+
+  it("removes every occurrence, including repeated, empty, bare and percent-encoded ones", () => {
+    const readFile = createReadFileMock({});
+
+    for (const query of [
+      "uselibpqcompat=true&uselibpqcompat=false",
+      "uselibpqcompat=",
+      "uselibpqcompat",
+      "uselibpq%63ompat=true",
+      `uselibpqcompat=${"x".repeat(100_000)}`,
+    ]) {
+      const config = createPostgresJSConnectionConfig(
+        `postgres://user@db.example.com/mydb?${query}`,
+        { readFile },
+      );
+
+      expect(config.connectionString).toBe(
+        "postgres://user@db.example.com/mydb",
+      );
+      expect(
+        resolvePostgresJSOptions(config).connection.uselibpqcompat,
+      ).toBeUndefined();
+    }
+  });
+
+  it("still sends real server settings to the server", () => {
+    const config = createPostgresJSConnectionConfig(
+      "postgres://user@db.example.com/mydb?application_name=studio&uselibpqcompat=true&options=-c%20search_path%3Dapp&statement_timeout=5000",
+      { readFile: createReadFileMock({}) },
+    );
+
+    const { connection } = resolvePostgresJSOptions(config);
+
+    expect(connection).toMatchObject({
+      application_name: "studio",
+      options: "-c search_path=app",
+      statement_timeout: "5000",
+    });
+    expect(connection.uselibpqcompat).toBeUndefined();
+  });
+
+  it("never puts the connection string or its password in an error", () => {
+    expect(() =>
+      createPostgresJSConnectionConfig(
+        "postgres://user:hunter2-secret@db.example.com/mydb?sslmode=verify-fulll&sslrootcert=/certs/ca.pem&uselibpqcompat=true",
+        { readFile: createReadFileMock({ "/certs/ca.pem": "CA-PEM" }) },
+      ),
+    ).toThrowError(
+      expect.objectContaining({
+        message: expect.not.stringMatching(/hunter2-secret|db\.example\.com/),
+      }),
+    );
+  });
+});
+
+describe("createPostgresJSConnectionConfig with sslmode=verify-ca", () => {
+  it("checks the host name when a client certificate is given without sslrootcert", () => {
+    // Without a root certificate the system trust store is used, as for
+    // sslmode=verify-ca without any file parameters, so the host name is
+    // checked too.
+    const readFile = createReadFileMock({
+      "/certs/client-cert.pem": "CERT-PEM",
+      "/certs/client-key.pem": "KEY-PEM",
+    });
+
+    const config = createPostgresJSConnectionConfig(
+      "postgres://user@db.example.com/mydb?sslmode=verify-ca&sslcert=/certs/client-cert.pem&sslkey=/certs/client-key.pem",
+      { readFile },
+    );
+
+    const ssl = config.options.ssl as TlsSslOptions;
+
+    expect(ssl.ca).toBeUndefined();
+    expect(ssl.rejectUnauthorized).toBe(true);
+    expect(ssl.checkServerIdentity).toBeUndefined();
+  });
+});
