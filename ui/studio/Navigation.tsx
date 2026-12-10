@@ -24,6 +24,17 @@ import {
   SelectValue,
 } from "../components/ui/select";
 import { Skeleton } from "../components/ui/skeleton";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "../components/ui/tooltip";
+import {
+  type DatabaseIdentity,
+  formatDatabaseLabelForDisplay,
+  useDatabaseIdentity,
+} from "../hooks/use-database-identity";
 import { useIntrospection } from "../hooks/use-introspection";
 import { useHasMigrationHistory } from "../hooks/use-migrations";
 import { useNavigation } from "../hooks/use-navigation";
@@ -1100,13 +1111,15 @@ const SchemaSelector = () => {
     isFetching,
   } = useIntrospection();
   const { schemaParam, setSchemaParam, setTableParam } = useNavigation();
+  const database = useDatabaseIdentity();
 
   // Extract schema names from introspection data
   const schemaNames = Object.keys(introspection.schemas || {});
   const isInitialIntrospectionLoad = isFetching && !hasResolvedIntrospection;
 
   return (
-    <div className="flex items-center gap-1 pt-4 pb-2 px-4">
+    <div className="flex flex-col gap-1 pt-4 pb-2 px-4">
+      {database ? <DatabaseLabel database={database} /> : null}
       <Select
         value={schemaParam}
         onValueChange={(schemaParam) => {
@@ -1136,6 +1149,94 @@ const SchemaSelector = () => {
     </div>
   );
 };
+
+/** Keys the table view handles page-wide even when focus is elsewhere. */
+const GRID_KEYS = new Set([
+  "ArrowDown",
+  "ArrowLeft",
+  "ArrowRight",
+  "ArrowUp",
+  "Enter",
+  "F2",
+]);
+
+/** The sidebar's group heading type, as in the "Studio" and "Tables" blocks. */
+const sidebarHeadingClasses =
+  "font-mono text-2xs font-normal uppercase tracking-loose text-muted-foreground";
+
+/**
+ * The database this Studio is connected to: a `Database` heading in the
+ * sidebar's heading type, with the name as plain text underneath, above the
+ * schema picker. Studio cannot switch databases, so this is not a control.
+ *
+ * A `host:port/database` label shows as `database · host:port`, so the part
+ * that differs survives truncation. The name is focusable only so keyboard
+ * users can open the tooltip with the full cleaned label, the engine and the
+ * database's own name; screen readers read the text without focusing it.
+ */
+function DatabaseLabel(props: { database: DatabaseIdentity }) {
+  const { databaseName, engine, label } = props.database;
+  const detail = [
+    engine ? `${engine} database` : databaseName ? "Database" : null,
+    databaseName && databaseName !== label ? databaseName : null,
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+  return (
+    <div className="flex min-w-0 flex-col gap-1 pb-2">
+      <h2
+        data-testid="studio-database-heading"
+        className={sidebarHeadingClasses}
+      >
+        Database
+      </h2>
+      <TooltipProvider delayDuration={300}>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            {/*
+              Plain text, not a button: it has no action (see
+              Architecture/non-standard-ui.md). It is focusable only so
+              keyboard users can open the tooltip, and it keeps the keys the
+              table view handles page-wide (Enter, F2, arrows) from opening
+              or moving the grid's focused cell. Neither rule's suggested fix
+              (a native control or an interactive role) fits text with no
+              action.
+            */}
+            {/* eslint-disable-next-line jsx-a11y/no-static-element-interactions */}
+            <div
+              data-testid="studio-database"
+              // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
+              tabIndex={0}
+              className="-mx-1 min-w-0 rounded-sm px-1 text-xs leading-6 text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+              onKeyDown={(event) => {
+                if (
+                  GRID_KEYS.has(event.key) &&
+                  !event.altKey &&
+                  !event.ctrlKey &&
+                  !event.metaKey
+                ) {
+                  event.preventDefault();
+                }
+              }}
+            >
+              <span
+                data-testid="studio-database-label"
+                className="block truncate"
+              >
+                {formatDatabaseLabelForDisplay(label)}
+              </span>
+            </div>
+          </TooltipTrigger>
+          <TooltipContent side="right" align="start" className="max-w-80">
+            <p className="break-all font-medium">{label}</p>
+            {detail ? <p className="text-muted-foreground">{detail}</p> : null}
+          </TooltipContent>
+        </Tooltip>
+      </TooltipProvider>
+    </div>
+  );
+}
 
 Navigation.Block = Block;
 Navigation.Item = Item;

@@ -157,3 +157,82 @@ export function focusedCellsAreEqual(
 function clamp(value: number, min: number, max: number): number {
   return Math.min(Math.max(value, min), max);
 }
+
+/**
+ * Whether keyboard focus is inside a grid's scroll container. Typing to edit
+ * and pasting into the focused cell only act while it is.
+ */
+export function isKeyboardFocusInGrid(): boolean {
+  return (
+    document.activeElement?.closest('[data-grid-scroll-container="true"]') !=
+    null
+  );
+}
+
+/**
+ * Whether the focused cell (by visual row index) is visible in its grid: some
+ * part of it lies inside the scroll area and is not covered by the sticky
+ * header or by pinned columns (sticky cells with an inline `left`/`right`).
+ */
+export function isFocusedCellInView(focusedCell: GridFocusedCell): boolean {
+  const cell = document.querySelector<HTMLElement>(
+    `td[data-grid-visual-row-index="${focusedCell.rowIndex}"][data-grid-column-id="${CSS.escape(focusedCell.columnId)}"]`,
+  );
+  const scrollContainer = cell?.closest<HTMLElement>(
+    '[data-grid-scroll-container="true"]',
+  );
+
+  if (!cell) {
+    return false;
+  }
+
+  const cellRect = cell.getBoundingClientRect();
+  // The grid's own scroll area, or the window when there is none.
+  const containerRect = scrollContainer?.getBoundingClientRect() ?? {
+    bottom: window.innerHeight,
+    left: 0,
+    right: window.innerWidth,
+    top: 0,
+  };
+  const { bottom } = containerRect;
+  let { left, right, top } = containerRect;
+
+  // Rows scroll underneath the sticky header. The header cells stick, not
+  // the <thead> box, which scrolls away with the rows.
+  const headerCell = scrollContainer?.querySelector("thead th");
+
+  if (headerCell) {
+    top = Math.max(top, headerCell.getBoundingClientRect().bottom);
+  }
+
+  // Unpinned cells scroll underneath the row's pinned cells.
+  if (!isPinnedCell(cell)) {
+    for (const sibling of cell.parentElement?.children ?? []) {
+      if (!(sibling instanceof HTMLElement) || sibling === cell) {
+        continue;
+      }
+
+      if (sibling.style.left !== "") {
+        left = Math.max(left, sibling.getBoundingClientRect().right);
+      } else if (sibling.style.right !== "") {
+        right = Math.min(right, sibling.getBoundingClientRect().left);
+      }
+    }
+  }
+
+  // Pinned columns or the header can cover the whole scroll area.
+  if (left >= right || top >= bottom) {
+    return false;
+  }
+
+  return (
+    cellRect.bottom > top &&
+    cellRect.top < bottom &&
+    cellRect.right > left &&
+    cellRect.left < right
+  );
+}
+
+function isPinnedCell(cell: HTMLElement): boolean {
+  return cell.style.left !== "" || cell.style.right !== "";
+}
