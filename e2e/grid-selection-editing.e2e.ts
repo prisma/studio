@@ -507,6 +507,31 @@ describe("cell ranges", () => {
     expect(await stagedCellCount()).toBe(1);
   });
 
+  it("a paste does nothing once the focused cell has scrolled under the sticky header", async () => {
+    await newPage({ height: 400, width: 900 });
+    await openTable();
+
+    await focusCell(0, "name");
+    // Scroll row 0 fully underneath the sticky header row.
+    await page
+      .locator('[data-grid-scroll-container="true"]')
+      .evaluate((container) => {
+        const header = container.querySelector("thead th");
+        const row = container.querySelector(
+          'td[data-grid-row-index="0"][data-grid-column-id="name"]',
+        );
+        container.scrollTop =
+          (row?.getBoundingClientRect().bottom ?? 0) -
+          (header?.getBoundingClientRect().bottom ?? 0) +
+          2;
+      });
+    await page.evaluate(() => navigator.clipboard.writeText("PASTED"));
+    await page.keyboard.press("ControlOrMeta+v");
+    await page.waitForTimeout(500);
+
+    expect(await stagedCellCount()).toBe(0);
+  });
+
   it("a paste after moving focus with the arrow keys lands in the focused cell", async () => {
     await newPage();
     await openTable();

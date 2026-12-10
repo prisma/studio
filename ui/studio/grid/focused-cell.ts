@@ -169,7 +169,11 @@ export function isKeyboardFocusInGrid(): boolean {
   );
 }
 
-/** Whether the focused cell (by visual row index) is visible in its grid. */
+/**
+ * Whether the focused cell (by visual row index) is visible in its grid: some
+ * part of it lies inside the scroll area and is not covered by the sticky
+ * header or by pinned columns (sticky cells with an inline `left`/`right`).
+ */
 export function isFocusedCellInView(focusedCell: GridFocusedCell): boolean {
   const cell = document.querySelector<HTMLElement>(
     `td[data-grid-visual-row-index="${focusedCell.rowIndex}"][data-grid-column-id="${CSS.escape(focusedCell.columnId)}"]`,
@@ -184,17 +188,46 @@ export function isFocusedCellInView(focusedCell: GridFocusedCell): boolean {
 
   const cellRect = cell.getBoundingClientRect();
   // The grid's own scroll area, or the window when there is none.
-  const viewRect = scrollContainer?.getBoundingClientRect() ?? {
+  const containerRect = scrollContainer?.getBoundingClientRect() ?? {
     bottom: window.innerHeight,
     left: 0,
     right: window.innerWidth,
     top: 0,
   };
+  const { bottom } = containerRect;
+  let { left, right, top } = containerRect;
+
+  // Rows scroll underneath the sticky header. The header cells stick, not
+  // the <thead> box, which scrolls away with the rows.
+  const headerCell = scrollContainer?.querySelector("thead th");
+
+  if (headerCell) {
+    top = Math.max(top, headerCell.getBoundingClientRect().bottom);
+  }
+
+  // Unpinned cells scroll underneath the row's pinned cells.
+  if (!isPinnedCell(cell)) {
+    for (const sibling of cell.parentElement?.children ?? []) {
+      if (!(sibling instanceof HTMLElement) || sibling === cell) {
+        continue;
+      }
+
+      if (sibling.style.left !== "") {
+        left = Math.max(left, sibling.getBoundingClientRect().right);
+      } else if (sibling.style.right !== "") {
+        right = Math.min(right, sibling.getBoundingClientRect().left);
+      }
+    }
+  }
 
   return (
-    cellRect.bottom > viewRect.top &&
-    cellRect.top < viewRect.bottom &&
-    cellRect.right > viewRect.left &&
-    cellRect.left < viewRect.right
+    cellRect.bottom > top &&
+    cellRect.top < bottom &&
+    cellRect.right > left &&
+    cellRect.left < right
   );
+}
+
+function isPinnedCell(cell: HTMLElement): boolean {
+  return cell.style.left !== "" || cell.style.right !== "";
 }

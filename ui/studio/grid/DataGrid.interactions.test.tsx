@@ -28,12 +28,25 @@ import {
 
 /**
  * Puts keyboard focus inside the grid, as clicking a cell does in a browser,
- * and gives every element the same on-screen box so the focused cell counts
- * as visible (happy-dom has no layout). `afterEach` restores the box.
+ * and gives elements an on-screen box so the focused cell counts as visible
+ * (happy-dom has no layout): everything shares one 100px box, except that
+ * the sticky header and pinned cells take no space, so they cover nothing.
+ * `afterEach` restores the boxes.
  */
 function focusGrid(container: HTMLElement) {
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
-    DOMRect.fromRect({ height: 100, width: 100, x: 0, y: 0 }),
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+    function (this: HTMLElement) {
+      const isOverlay =
+        this.tagName === "TH" ||
+        this.style.left !== "" ||
+        this.style.right !== "";
+
+      return DOMRect.fromRect(
+        isOverlay
+          ? { height: 0, width: 0, x: 0, y: 0 }
+          : { height: 100, width: 100, x: 0, y: 0 },
+      );
+    },
   );
   act(() => {
     container
