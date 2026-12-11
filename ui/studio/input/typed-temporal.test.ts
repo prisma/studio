@@ -407,3 +407,26 @@ describe("readTypedTemporal: CodeRabbit's range examples", () => {
     );
   });
 });
+
+describe("readTypedTemporal: extremely long years", () => {
+  it("refuses years too long to count instead of letting NaN pass the range check", () => {
+    const nines = "9".repeat(309);
+
+    expect(messageFor(`${nines}-01-01 10:00`, "timestamp")).toBe(
+      "Years go up to 294276.",
+    );
+    expect(messageFor(`${nines}-01-01 10:00Z`, "timestamptz")).toBe(
+      "Years go up to 294276.",
+    );
+    expect(messageFor(`${"9".repeat(20)}-01-01`, "date")).toBe(
+      "Years go up to 5874897.",
+    );
+    expect(messageFor(`${"9".repeat(20)}-01-01 BC`, "date")).toBe(
+      "Dates go back to 4714-11-24 BC.",
+    );
+    // Values an offset moves back into range are still accepted.
+    expect(
+      readTypedTemporal("294277-01-01 00:00+15:00", "timestamptz").status,
+    ).toBe("valid");
+  });
+});

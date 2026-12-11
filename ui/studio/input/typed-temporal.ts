@@ -87,6 +87,12 @@ const MAX_DATE_YEAR = 5_874_897;
 const MAX_TIMESTAMP_YEAR = 294_276;
 /** Postgres's first day, 24 November 4714 BC (astronomical year -4713). */
 const FIRST_DAY = { day: 24, month: 11, year: -4713 };
+/**
+ * Years beyond this can't be stored as any kind, and an offset or 24:00 moves
+ * a value by at most a day, so they are refused before any arithmetic (a long
+ * enough year would overflow to Infinity and turn into NaN).
+ */
+const MAX_READABLE_YEAR = 10_000_000;
 
 export function getTypedTemporalKind(format: string): TypedTemporalKind {
   if (format.includes("Z")) {
@@ -215,6 +221,12 @@ function readIsoMatch(
     month: Number(monthText),
     year: Number(yearText),
   };
+
+  if (!Number.isSafeInteger(date.year) || date.year > MAX_READABLE_YEAR) {
+    return blocked(
+      bc ? FIRST_DAY_MESSAGE : `Years go up to ${getMaxYear(rangeKind)}.`,
+    );
+  }
 
   const dateProblem = getDateProblem(date);
 
@@ -437,14 +449,24 @@ function getRangeProblem(
   rangeKind: TypedTemporalKind,
 ): string | null {
   const days = daysFromCivil(getAstronomicalYear(date), date.month, date.day);
+  const maxYear = getMaxYear(rangeKind);
 
-  if (days < daysFromCivil(FIRST_DAY.year, FIRST_DAY.month, FIRST_DAY.day)) {
-    return "Dates go back to 4714-11-24 BC.";
+  // Fail closed: a value the arithmetic can't count is not storable.
+  if (!Number.isFinite(days)) {
+    return date.bc ? FIRST_DAY_MESSAGE : `Years go up to ${maxYear}.`;
   }
 
-  const maxYear = rangeKind === "date" ? MAX_DATE_YEAR : MAX_TIMESTAMP_YEAR;
+  if (days < daysFromCivil(FIRST_DAY.year, FIRST_DAY.month, FIRST_DAY.day)) {
+    return FIRST_DAY_MESSAGE;
+  }
 
   return !date.bc && date.year > maxYear ? `Years go up to ${maxYear}.` : null;
+}
+
+const FIRST_DAY_MESSAGE = "Dates go back to 4714-11-24 BC.";
+
+function getMaxYear(rangeKind: TypedTemporalKind): number {
+  return rangeKind === "date" ? MAX_DATE_YEAR : MAX_TIMESTAMP_YEAR;
 }
 
 function getTimeProblem(time: TimeParts): string | null {
