@@ -13,7 +13,10 @@ import {
   normalizeSqlWhereClause,
 } from "../../lib/sql-filter";
 import short from "../lib/short-uuid";
-import { readTypedTemporal } from "../studio/input/typed-temporal";
+import {
+  getTypedTemporalKind,
+  readTypedTemporal,
+} from "../studio/input/typed-temporal";
 
 export type EditingFilterOperator = FilterOperator | "";
 
@@ -344,7 +347,7 @@ export function getEditingFilterSyntaxIssue(
             message: 'Boolean filters must use "true" or "false".',
           };
     case "datetime":
-      return isValidDateTimeLiteral(normalizedValue)
+      return isValidDateTimeLiteral(normalizedValue, column.datatype.format)
         ? null
         : {
             code: "invalid-datetime",
@@ -535,9 +538,13 @@ function isBooleanLiteral(value: string): boolean {
  * forms that Postgres reads differently or rejects, such as
  * `2026-03-04 10:00 GMT+0100`, `Mar 4 2026` and `04/03/2026`.
  */
-function isValidDateTimeLiteral(value: string): boolean {
+function isValidDateTimeLiteral(value: string, format?: string): boolean {
+  // The value is checked against the column's own storable range (a
+  // timestamp can't hold year 300000, a date can), whatever shape it has.
+  const rangeKind = format ? getTypedTemporalKind(format) : undefined;
+
   return (["date", "timestamp", "timestamptz"] as const).some(
-    (kind) => readTypedTemporal(value, kind).status === "valid",
+    (kind) => readTypedTemporal(value, kind, { rangeKind }).status === "valid",
   );
 }
 

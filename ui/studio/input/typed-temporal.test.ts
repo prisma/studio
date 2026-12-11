@@ -316,9 +316,6 @@ describe("readTypedTemporal: CodeRabbit review findings", () => {
     expect(messageFor("300000-01-01 10:00", "timestamp")).toBe(
       "Years go up to 294276.",
     );
-    expect(messageFor("4714-01-01 BC", "date")).toBe(
-      "Years go back to 4713 BC.",
-    );
     expect(readTypedTemporal("300000-01-01", "date").status).toBe("valid");
     expect(readTypedTemporal("4713-01-01 BC", "date").status).toBe("valid");
   });
@@ -351,5 +348,42 @@ describe("readTypedTemporal: CodeRabbit review findings", () => {
       status: "blocked",
       suggestions: ["1900-01-01 10:00Z"],
     });
+  });
+});
+
+describe("readTypedTemporal: Postgres range boundaries", () => {
+  it("goes back to 24 November 4714 BC, Postgres's first day", () => {
+    expect(readTypedTemporal("4714-11-24 BC", "date").status).toBe("valid");
+    expect(readTypedTemporal("4714-11-24 00:00 BC", "timestamp").status).toBe(
+      "valid",
+    );
+    expect(messageFor("4714-11-23 BC", "date")).toBe(
+      "Dates go back to 4714-11-24 BC.",
+    );
+    expect(messageFor("4715-01-01 BC", "date")).toBe(
+      "Dates go back to 4714-11-24 BC.",
+    );
+  });
+
+  it("checks the upper limit after 24:00 and offsets move the value", () => {
+    expect(readTypedTemporal("294276-12-31 23:59:59", "timestamp").status).toBe(
+      "valid",
+    );
+    expect(messageFor("294276-12-31 24:00", "timestamp")).toBe(
+      "Years go up to 294276.",
+    );
+    // 23:00 at UTC-02:00 is 01:00 UTC on 1 January 294277.
+    expect(messageFor("294276-12-31 23:00-02:00", "timestamptz")).toBe(
+      "Years go up to 294276.",
+    );
+    expect(readTypedTemporal("5874897-12-31", "date").status).toBe("valid");
+  });
+
+  it("can check a value against another column kind's range", () => {
+    expect(
+      readTypedTemporal("300000-01-01", "date", { rangeKind: "timestamp" })
+        .status,
+    ).toBe("blocked");
+    expect(readTypedTemporal("300000-01-01", "date").status).toBe("valid");
   });
 });

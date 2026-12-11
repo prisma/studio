@@ -85,8 +85,8 @@ const MAX_OFFSET_HOURS = 15;
 /** The latest year Postgres can store in a `date`, and in a timestamp. */
 const MAX_DATE_YEAR = 5_874_897;
 const MAX_TIMESTAMP_YEAR = 294_276;
-/** The earliest year Postgres can store, in years BC. */
-const MIN_YEAR_BC = 4713;
+/** Postgres's first day, 24 November 4714 BC (astronomical year -4713). */
+const FIRST_DAY = { day: 24, month: 11, year: -4713 };
 
 export function getTypedTemporalKind(format: string): TypedTemporalKind {
   if (format.includes("Z")) {
@@ -102,9 +102,19 @@ const FORMATS: Record<TypedTemporalKind, string> = {
   timestamptz: "YYYY-MM-DD HH:MM+HH:MM",
 };
 
+export interface ReadTypedTemporalOptions {
+  /**
+   * The column kind whose storable range applies, when it differs from the
+   * kind the text is read as (a filter value read as a date for a timestamp
+   * column).
+   */
+  rangeKind?: TypedTemporalKind;
+}
+
 export function readTypedTemporal(
   text: string,
   kind: TypedTemporalKind,
+  options: ReadTypedTemporalOptions = {},
 ): TypedTemporalReading {
   const value = text.trim();
 
@@ -133,7 +143,13 @@ export function readTypedTemporal(
   const isoMatch = ISO_PATTERN.exec(bcSplit.body);
 
   if (isoMatch) {
-    return readIsoMatch(isoMatch, kind, value, bcSplit.bc);
+    return readIsoMatch(
+      isoMatch,
+      kind,
+      value,
+      bcSplit.bc,
+      options.rangeKind ?? kind,
+    );
   }
 
   const otherMatch = OTHER_NUMERIC_DATE_PATTERN.exec(value);
@@ -179,6 +195,7 @@ function readIsoMatch(
   kind: TypedTemporalKind,
   value: string,
   bc: boolean,
+  rangeKind: TypedTemporalKind,
 ): TypedTemporalReading {
   const [
     ,
@@ -199,13 +216,19 @@ function readIsoMatch(
     year: Number(yearText),
   };
 
-  const dateProblem = getDateProblem(date) ?? getYearRangeProblem(date, kind);
+  const dateProblem = getDateProblem(date);
 
   if (dateProblem) {
     return blocked(dateProblem);
   }
 
   if (kind === "date") {
+    const rangeProblem = getRangeProblem(date, rangeKind);
+
+    if (rangeProblem) {
+      return blocked(rangeProblem);
+    }
+
     if (hourText !== undefined) {
       return blocked(`No time in this column. Use ${formatIsoDate(date)}.`, [
         formatIsoDate(date),
@@ -247,6 +270,11 @@ function readIsoMatch(
 
     // 24:00:00 is midnight on the next day, as Postgres stores it.
     const stored = shiftWallClock(date, time, 0);
+    const rangeProblem = getRangeProblem(stored.date, rangeKind);
+
+    if (rangeProblem) {
+      return blocked(rangeProblem);
+    }
 
     return {
       calendarDate: toWallClockDate(date, time),
@@ -271,6 +299,11 @@ function readIsoMatch(
   }
 
   const utc = shiftWallClock(date, time, -offsetMinutes);
+  const rangeProblem = getRangeProblem(utc.date, rangeKind);
+
+  if (rangeProblem) {
+    return blocked(rangeProblem);
+  }
 
   return {
     calendarDate: toUtcMoment(utc.date, utc.time),
@@ -394,19 +427,24 @@ function getDateProblem(date: DateParts): string | null {
   return null;
 }
 
-function getYearRangeProblem(
+/**
+ * Whether Postgres can store the date (already moved by 24:00 or an offset):
+ * from 24 November 4714 BC, up to the end of year 5874897 for a `date` or
+ * 294276 for a timestamp.
+ */
+function getRangeProblem(
   date: DateParts,
-  kind: TypedTemporalKind,
+  rangeKind: TypedTemporalKind,
 ): string | null {
-  if (date.bc) {
-    return date.year > MIN_YEAR_BC
-      ? `Years go back to ${MIN_YEAR_BC} BC.`
-      : null;
+  const days = daysFromCivil(getAstronomicalYear(date), date.month, date.day);
+
+  if (days < daysFromCivil(FIRST_DAY.year, FIRST_DAY.month, FIRST_DAY.day)) {
+    return "Dates go back to 4714-11-24 BC.";
   }
 
-  const maxYear = kind === "date" ? MAX_DATE_YEAR : MAX_TIMESTAMP_YEAR;
+  const maxYear = rangeKind === "date" ? MAX_DATE_YEAR : MAX_TIMESTAMP_YEAR;
 
-  return date.year > maxYear ? `Years go up to ${maxYear}.` : null;
+  return !date.bc && date.year > maxYear ? `Years go up to ${maxYear}.` : null;
 }
 
 function getTimeProblem(time: TimeParts): string | null {

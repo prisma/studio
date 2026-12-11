@@ -194,6 +194,19 @@ describe.each(["en-GB", "en-US"])("typed dates with a %s browser", (locale) => {
   });
 });
 
+describe("a draft of only spaces", () => {
+  it("is refused on Enter instead of being staged as spaces", async () => {
+    await openTable("en-GB");
+    await typeIntoCell(0, "day", "   ");
+    await page.keyboard.press("Enter");
+
+    await expect
+      .poll(() => editor().getByRole("alert").textContent())
+      .toBe("Use the format YYYY-MM-DD.");
+    expect(await stagedCellCount()).toBe(0);
+  });
+});
+
 describe("the date editor while typing", () => {
   async function editorSize() {
     const box = await editor().boundingBox();

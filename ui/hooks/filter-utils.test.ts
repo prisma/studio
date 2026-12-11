@@ -15,6 +15,7 @@ import {
 
 function createColumn(args: {
   affinity?: string;
+  format?: string;
   group: Column["datatype"]["group"];
   isArray?: boolean;
   name: string;
@@ -24,6 +25,7 @@ function createColumn(args: {
   return {
     datatype: {
       affinity: args.affinity,
+      format: args.format,
       group: args.group,
       isArray: args.isArray ?? false,
       isNative: true,
@@ -547,6 +549,43 @@ describe("filter syntax validation", () => {
         ),
       ).toBeNull();
     }
+  });
+
+  it("checks a date/time filter value against the column's own range (PRS-1212)", () => {
+    const columns = {
+      day: createColumn({
+        format: "YYYY-MM-DD",
+        group: "datetime",
+        name: "day",
+        typeName: "date",
+      }),
+      starts_at: createColumn({
+        format: "YYYY-MM-DD HH:mm:ss.SSS",
+        group: "datetime",
+        name: "starts_at",
+        typeName: "timestamp",
+      }),
+    };
+
+    // A date can hold year 300000; a timestamp only goes up to 294276.
+    expect(
+      getEditingFilterSyntaxIssue(
+        makeFilter("day", "=", "300000-01-01"),
+        columns,
+      ),
+    ).toBeNull();
+    expect(
+      getEditingFilterSyntaxIssue(
+        makeFilter("starts_at", "=", "300000-01-01"),
+        columns,
+      ),
+    ).toEqual(expect.objectContaining({ code: "invalid-datetime" }));
+    expect(
+      getEditingFilterSyntaxIssue(
+        makeFilter("starts_at", ">", "2026-03-04"),
+        columns,
+      ),
+    ).toBeNull();
   });
 
   it("drops syntactically invalid filters when serializing applied filters with column metadata", () => {
