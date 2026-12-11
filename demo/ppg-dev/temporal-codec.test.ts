@@ -320,4 +320,249 @@ describe("Temporal codec client", () => {
     expect(result).toEqual({ decoded: 0, encoded: 1 });
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  it("accepts URL-safe Base64 in codec replies while keeping length and padding checks strict", async () => {
+    const encrypted = payload("binary/encrypted", "sealed");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() =>
+        Promise.resolve(
+          Response.json({
+            payloads: [
+              {
+                data: "_w==",
+                metadata: {
+                  encoding: Buffer.from("binary/plain").toString("base64url"),
+                },
+              },
+            ],
+          }),
+        ),
+      ),
+    );
+
+    const okResult = await decodePayloadsInPlace(config, "default", [
+      encrypted,
+    ]);
+
+    expect(okResult).toEqual({ decoded: 1, encoded: 0 });
+    expect(Array.from(encrypted.data!)).toEqual([0xff]);
+    expect(Buffer.from(encrypted.metadata!.encoding!).toString("utf8")).toBe(
+      "binary/plain",
+    );
+
+    // Reject bad padding and mixed alphabets.
+    for (const badData of ["_w=", "a", "ab+c_d=="]) {
+      const target = payload("binary/encrypted", "sealed");
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(() =>
+          Promise.resolve(
+            Response.json({
+              payloads: [
+                {
+                  data: badData,
+                  metadata: {
+                    encoding: Buffer.from("binary/plain").toString("base64url"),
+                  },
+                },
+              ],
+            }),
+          ),
+        ),
+      );
+
+      const badResult = await decodePayloadsInPlace(config, "default", [
+        target,
+      ]);
+      expect(badResult.decoded).toBe(0);
+      expect(badResult.encoded).toBe(1);
+      expect(badResult.error).toContain("base64");
+      expect(Buffer.from(target.data!).toString()).toBe("sealed");
+    }
+  });
+
+  it("round-trips a packed payload list that expands on decode while keeping singleton fields strict", async () => {
+    const argA = payload("json/plain", '"alpha"');
+    const argB = payload("json/plain", '{"count":2}');
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        const parsed = JSON.parse(String(init?.body)) as {
+          payloads: Array<{ data?: string; metadata?: Record<string, string> }>;
+        };
+        if (url.endsWith("/encode")) {
+          return Promise.resolve(
+            Response.json({
+              payloads: [
+                wirePayload("binary/packed", JSON.stringify(parsed.payloads)),
+              ],
+            }),
+          );
+        }
+        const packedRaw = Buffer.from(
+          parsed.payloads[0]?.data ?? "",
+          "base64",
+        ).toString("utf8");
+        const unpacked = JSON.parse(packedRaw) as Array<{
+          data?: string;
+          metadata?: Record<string, string>;
+        }>;
+        return Promise.resolve(Response.json({ payloads: unpacked }));
+      }),
+    );
+
+    const packedList = await callCodec(config, "encode", "default", [
+      argA,
+      argB,
+    ]);
+    expect(packedList).toHaveLength(1);
+
+    const root = {
+      history: [
+        {
+          workflowExecutionStartedEventAttributes: {
+            input: { payloads: packedList },
+          },
+        },
+      ],
+    };
+
+    const decodeResult = await decodePayloadsInPlace(config, "default", root);
+    expect(decodeResult).toEqual({ decoded: 1, encoded: 0 });
+    expect(packedList).toHaveLength(2);
+    expect(Buffer.from(packedList[0]!.data!).toString()).toBe('"alpha"');
+    expect(Buffer.from(packedList[1]!.data!).toString()).toBe('{"count":2}');
+
+    // A singleton field must still reject expansion to multiple payloads.
+    const packedSingleton: RawTemporalPayload = {
+      data: Buffer.from(
+        JSON.stringify([
+          wirePayload("json/plain", '"alpha"'),
+          wirePayload("json/plain", '"beta"'),
+        ]),
+      ),
+      metadata: { encoding: Buffer.from("binary/packed") },
+    };
+    const originalSingletonData = Buffer.from(packedSingleton.data!).toString();
+    const singletonResult = await decodePayloadsInPlace(config, "default", {
+      memo: { fields: { customer: packedSingleton } },
+    });
+    expect(singletonResult.decoded).toBe(0);
+    expect(singletonResult.encoded).toBe(1);
+    expect(singletonResult.error).toContain("returned 2 payloads for 1");
+    expect(Buffer.from(packedSingleton.data!).toString()).toBe(
+      originalSingletonData,
+    );
+  });
+
+  it("leaves all original payloads unchanged when a later decode request fails", async () => {
+    const workflowInput = payload("binary/encrypted", "wf-secret");
+    const signalInput = payload("binary/encrypted", "sig-secret");
+    const root = {
+      history: [
+        {
+          workflowExecutionStartedEventAttributes: {
+            input: { payloads: [workflowInput] },
+          },
+        },
+        {
+          workflowExecutionSignaledEventAttributes: {
+            input: { payloads: [signalInput] },
+          },
+        },
+      ],
+    };
+
+    let callNumber = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => {
+        callNumber += 1;
+        if (callNumber === 1) {
+          return Promise.resolve(
+            Response.json({
+              payloads: [wirePayload("json/plain", '"decoded-wf"')],
+            }),
+          );
+        }
+        return Promise.resolve(new Response("unavailable", { status: 503 }));
+      }),
+    );
+
+    const result = await decodePayloadsInPlace(config, "default", root, {
+      concurrency: 1,
+    });
+
+    expect(result).toEqual({
+      decoded: 0,
+      encoded: 2,
+      error: "the codec server answered 503 to decode",
+    });
+    expect(Buffer.from(workflowInput.data!).toString()).toBe("wf-secret");
+    expect(
+      Buffer.from(workflowInput.metadata!.encoding!).toString("utf8"),
+    ).toBe("binary/encrypted");
+    expect(Buffer.from(signalInput.data!).toString()).toBe("sig-secret");
+    expect(Buffer.from(signalInput.metadata!.encoding!).toString("utf8")).toBe(
+      "binary/encrypted",
+    );
+  });
+
+  it("enforces an overall decode time budget and preserves original payloads on expiration", async () => {
+    const first = payload("binary/encrypted", "unit-1");
+    const second = payload("binary/encrypted", "unit-2");
+    const third = payload("binary/encrypted", "unit-3");
+    const root = {
+      history: [
+        { a: { payloads: [first] } },
+        { b: { payloads: [second] } },
+        { c: { payloads: [third] } },
+      ],
+    };
+
+    let abortedRequests = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        (_url: string, init?: RequestInit) =>
+          new Promise<Response>((resolve, reject) => {
+            const timer = setTimeout(() => {
+              resolve(
+                Response.json({
+                  payloads: [wirePayload("json/plain", '"slow"')],
+                }),
+              );
+            }, 60);
+            init?.signal?.addEventListener(
+              "abort",
+              () => {
+                clearTimeout(timer);
+                abortedRequests += 1;
+                reject(
+                  init.signal?.reason instanceof Error
+                    ? init.signal.reason
+                    : new Error("aborted"),
+                );
+              },
+              { once: true },
+            );
+          }),
+      ),
+    );
+
+    const result = await decodePayloadsInPlace(config, "default", root, {
+      budgetMs: 80,
+      concurrency: 1,
+    });
+
+    expect(result.decoded).toBe(0);
+    expect(result.encoded).toBe(3);
+    expect(result.error).toContain("timed out");
+    expect(abortedRequests).toBeGreaterThanOrEqual(1);
+    expect(Buffer.from(first.data!).toString()).toBe("unit-1");
+    expect(Buffer.from(second.data!).toString()).toBe("unit-2");
+    expect(Buffer.from(third.data!).toString()).toBe("unit-3");
+  });
 });

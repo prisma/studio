@@ -23,33 +23,53 @@ const LIBRARY_PATH_MARKS = [
   "/usr/local/go/",
 ];
 
-const LIBRARY_SYMBOL_PREFIXES = [
+type StackFrameFormat = "go" | "java" | "js" | "python";
+
+const JAVA_LIBRARY_SYMBOL_PREFIXES = [
   "io.temporal.",
   "java.base/",
   "java.",
   "jdk.",
-  "go.temporal.io/",
 ];
+
+const GO_LIBRARY_SYMBOL_PREFIXES = ["go.temporal.io/"];
 
 const NATIVE_FILES = new Set(["<anonymous>", "native", "[native code]"]);
 
-function isLibrarySymbol(functionName: string | undefined): boolean {
+function isLibrarySymbol(
+  functionName: string | undefined,
+  format: StackFrameFormat,
+): boolean {
   if (!functionName) {
     return false;
   }
 
-  // Strip optional Java classloader/module prefix (e.g. `java.base@17/jdk.internal...`, `app//pkg.Cls.m`).
-  const afterModule = functionName.includes("/")
-    ? functionName.slice(functionName.lastIndexOf("/") + 1)
-    : functionName;
+  if (format === "java") {
+    // Strip optional Java classloader/module prefix (e.g. `java.base@17/jdk.internal...`, `app//pkg.Cls.m`).
+    const afterModule = functionName.includes("/")
+      ? functionName.slice(functionName.lastIndexOf("/") + 1)
+      : functionName;
 
-  return LIBRARY_SYMBOL_PREFIXES.some(
-    (prefix) =>
-      functionName.startsWith(prefix) || afterModule.startsWith(prefix),
-  );
+    return JAVA_LIBRARY_SYMBOL_PREFIXES.some(
+      (prefix) =>
+        functionName.startsWith(prefix) || afterModule.startsWith(prefix),
+    );
+  }
+
+  if (format === "go") {
+    return GO_LIBRARY_SYMBOL_PREFIXES.some((prefix) =>
+      functionName.startsWith(prefix),
+    );
+  }
+
+  return false;
 }
 
-function isLibraryFrame(file: string | undefined, functionName?: string) {
+function isLibraryFrame(
+  file: string | undefined,
+  format: StackFrameFormat,
+  functionName?: string,
+) {
   if (file === undefined) {
     return true;
   }
@@ -64,12 +84,13 @@ function isLibraryFrame(file: string | undefined, functionName?: string) {
 
   return (
     LIBRARY_PATH_MARKS.some((mark) => normalizedFile.includes(mark)) ||
-    isLibrarySymbol(functionName)
+    isLibrarySymbol(functionName, format)
   );
 }
 
 function frameOf(
   raw: string,
+  format: StackFrameFormat,
   functionName: string | undefined,
   file: string | undefined,
   line?: string,
@@ -81,7 +102,7 @@ function frameOf(
     ...(column ? { column: Number(column) } : {}),
     ...(file ? { file } : {}),
     ...(name ? { functionName: name } : {}),
-    isLibrary: isLibraryFrame(file, name),
+    isLibrary: isLibraryFrame(file, format, name),
     ...(line ? { line: Number(line) } : {}),
     raw,
   };
@@ -140,6 +161,7 @@ export function parseStackTrace(stackTrace: string | undefined): StackFrame[] {
       frames.push(
         frameOf(
           raw,
+          "js",
           javaScriptNamed[1],
           javaScriptNamed[2],
           javaScriptNamed[3],
@@ -150,6 +172,7 @@ export function parseStackTrace(stackTrace: string | undefined): StackFrame[] {
       frames.push(
         frameOf(
           raw,
+          "js",
           undefined,
           javaScriptBare[1],
           javaScriptBare[2],
@@ -157,14 +180,14 @@ export function parseStackTrace(stackTrace: string | undefined): StackFrame[] {
         ),
       );
     } else if (java) {
-      frames.push(frameOf(raw, java[1], java[2], java[3]));
+      frames.push(frameOf(raw, "java", java[1], java[2], java[3]));
     } else if (python) {
-      frames.push(frameOf(raw, python[3], python[1], python[2]));
+      frames.push(frameOf(raw, "python", python[3], python[1], python[2]));
     } else if (go) {
       // Go writes the function on the line before the file.
       const functionName = stripGoTrailingArgs(lines[index - 1]);
 
-      frames.push(frameOf(raw, functionName, go[1], go[2]));
+      frames.push(frameOf(raw, "go", functionName, go[1], go[2]));
     }
   });
 

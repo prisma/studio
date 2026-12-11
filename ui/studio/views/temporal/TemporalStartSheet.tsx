@@ -2,10 +2,11 @@ import { ChevronDown, Play } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
-import type {
-  TemporalFacets,
-  TemporalStartWorkflowInput,
-  TemporalTypeInputRun,
+import {
+  containsPayloadMarker,
+  type TemporalFacets,
+  type TemporalStartWorkflowInput,
+  type TemporalTypeInputRun,
 } from "@/data/temporal";
 import { compareInputWithSamples } from "@/data/temporal/input-suggestions";
 import { Button } from "@/ui/components/ui/button";
@@ -231,7 +232,11 @@ function StartForm(props: TemporalStartSheetProps) {
     for (const run of recentRuns ?? []) {
       const key = JSON.stringify(run.args);
 
-      if (!run.isEncoded && !byInput.has(key)) {
+      if (
+        !run.isEncoded &&
+        !containsPayloadMarker(run.args) &&
+        !byInput.has(key)
+      ) {
         byInput.set(key, run);
       }
     }
@@ -240,7 +245,9 @@ function StartForm(props: TemporalStartSheetProps) {
   }, [recentRuns]);
   const samples = useMemo(
     () =>
-      (recentRuns ?? []).filter((run) => !run.isEncoded).map((run) => run.args),
+      (recentRuns ?? [])
+        .filter((run) => !run.isEncoded && !containsPayloadMarker(run.args))
+        .map((run) => run.args),
     [recentRuns],
   );
   const typeQueue = isKnownType ? recent.data?.taskQueue : undefined;
@@ -320,7 +327,12 @@ function StartForm(props: TemporalStartSheetProps) {
     parsedArgs.args && samples.length >= 2
       ? compareInputWithSamples(parsedArgs.args, samples)
       : { missing: [], unknown: [] };
-  const encodedCount = (recentRuns ?? []).filter((run) => run.isEncoded).length;
+  const encodedCount = (recentRuns ?? []).filter(
+    (run) => run.isEncoded || containsPayloadMarker(run.args),
+  ).length;
+  const hasMarkerArgs = containsPayloadMarker(parsedArgs.args);
+  const hasMarkerSignalArgs =
+    useSignalWithStart && containsPayloadMarker(parsedSignalArgs.args);
 
   const missingField =
     typeName.length === 0
@@ -331,11 +343,15 @@ function StartForm(props: TemporalStartSheetProps) {
           ? "Enter a Workflow ID."
           : parsedArgs.error
             ? "Fix the input JSON."
-            : useSignalWithStart && signalName.trim().length === 0
-              ? "Enter a signal name."
-              : useSignalWithStart && parsedSignalArgs.error
-                ? "Fix the signal arguments JSON."
-                : null;
+            : hasMarkerArgs
+              ? "Replace binary or encoded payload markers with JSON arguments."
+              : useSignalWithStart && signalName.trim().length === 0
+                ? "Enter a signal name."
+                : useSignalWithStart && parsedSignalArgs.error
+                  ? "Fix the signal arguments JSON."
+                  : hasMarkerSignalArgs
+                    ? "Replace binary or encoded payload markers in signal arguments."
+                    : null;
   const canSubmit = missingField === null && !startWorkflow.isPending;
 
   const executeStart = async () => {
@@ -362,12 +378,15 @@ function StartForm(props: TemporalStartSheetProps) {
         onStarted(res.workflowId, res.runId);
       }
     } catch (err) {
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : "The server gave no reason.";
+
       if (isActiveOpening.current) {
-        setStartError(
-          err instanceof Error && err.message
-            ? err.message
-            : "The server gave no reason.",
-        );
+        setStartError(message);
+      } else {
+        toast.error(`Could not start ${typeName}: ${message}`);
       }
     }
   };

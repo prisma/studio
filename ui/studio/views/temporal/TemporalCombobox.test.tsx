@@ -1,8 +1,12 @@
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { filterComboboxOptions, TemporalCombobox } from "./TemporalCombobox";
+import {
+  filterComboboxOptions,
+  TemporalCombobox,
+  type TemporalComboboxOption,
+} from "./TemporalCombobox";
 
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -14,17 +18,36 @@ const options = [
   { value: "merchantPayout" },
 ];
 
-function Harness(props: { initial: string }) {
+function Harness(props: {
+  initial: string;
+  onFormSubmit?: () => void;
+  options?: TemporalComboboxOption[];
+}) {
   const [value, setValue] = useState(props.initial);
-
-  return (
+  const combobox = (
     <TemporalCombobox
       id="type"
       listLabel="Workflow Types"
       onChange={setValue}
-      options={options}
+      options={props.options ?? options}
       value={value}
     />
+  );
+
+  if (!props.onFormSubmit) {
+    return combobox;
+  }
+
+  return (
+    <form
+      onSubmit={(event) => {
+        event.preventDefault();
+        props.onFormSubmit?.();
+      }}
+    >
+      {combobox}
+      <button type="submit">Save</button>
+    </form>
   );
 }
 
@@ -117,6 +140,63 @@ describe("TemporalCombobox", () => {
 
     press(input, "Enter");
     expect(input.value).toBe("newWorkflow");
+  });
+
+  it("does not submit an enclosing form on Enter when options shrink past the highlighted index", () => {
+    const onFormSubmit = vi.fn();
+    const container = document.createElement("div");
+
+    document.body.append(container);
+    root = createRoot(container);
+    act(() =>
+      root!.render(
+        <Harness
+          initial="merchantPayout"
+          onFormSubmit={onFormSubmit}
+          options={options}
+        />,
+      ),
+    );
+
+    const input = container.querySelector("input")!;
+
+    act(() =>
+      document
+        .querySelector<HTMLElement>('[aria-label="Show all Workflow Types"]')!
+        .click(),
+    );
+
+    // Highlight sits on index 2 ("merchantPayout"). Shrink the list to 2 items.
+    act(() =>
+      root!.render(
+        <Harness
+          initial="merchantPayout"
+          onFormSubmit={onFormSubmit}
+          options={options.slice(0, 2)}
+        />,
+      ),
+    );
+
+    let enterEvent!: KeyboardEvent;
+    act(() => {
+      enterEvent = new KeyboardEvent("keydown", {
+        bubbles: true,
+        cancelable: true,
+        key: "Enter",
+      });
+      input.dispatchEvent(enterEvent);
+    });
+
+    expect(enterEvent.defaultPrevented).toBe(true);
+    expect(onFormSubmit).not.toHaveBeenCalled();
+    expect(input.value).toBe("merchantPayout");
+    expect(listed()).toEqual([]);
+
+    // Reopening and arrowing starts cleanly at the first available option.
+    press(input, "ArrowDown");
+    press(input, "ArrowDown");
+    press(input, "Enter");
+    expect(input.value).toBe("orderFulfillment");
   });
 });
 

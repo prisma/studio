@@ -777,13 +777,19 @@ function StudioCommandPalette() {
     pageSize: 6,
     query: toVisibilityQuery(temporalSearch),
   });
-  const { data: scheduleList, isPlaceholderData: isPreviousScheduleList } =
-    useTemporalSchedules({
-      enabled: isScheduleSearchEnabled,
-      fetchAllPages: true,
-      followMode: "paused",
-      namespace: temporalNamespace,
-    });
+  const {
+    data: scheduleList,
+    error: scheduleSearchError,
+    isError: hasScheduleSearchFailed,
+    isLoading: isLoadingSchedules,
+    isPlaceholderData: isPreviousScheduleList,
+    refetch: refetchScheduleSearch,
+  } = useTemporalSchedules({
+    enabled: isScheduleSearchEnabled,
+    fetchAllPages: true,
+    followMode: "paused",
+    namespace: temporalNamespace,
+  });
   // The runs on screen must be the answer to the text in the field, never to an earlier text.
   const hasWorkflowAnswer =
     isTemporalSearchActive &&
@@ -801,6 +807,19 @@ function StudioCommandPalette() {
     query.trim().length >= 2 &&
     !hasWorkflowAnswer &&
     !hasWorkflowSearchFailed;
+  const isScheduleSearchVisible =
+    isScheduleSearchEnabled && query.trim().length >= 2;
+  const hasScheduleAnswer =
+    isScheduleSearchVisible &&
+    scheduleList !== undefined &&
+    !isPreviousScheduleList;
+  const showScheduleSearchError =
+    isScheduleSearchVisible && Boolean(hasScheduleSearchFailed);
+  const isSearchingSchedules =
+    isScheduleSearchVisible &&
+    !hasScheduleAnswer &&
+    !hasScheduleSearchFailed &&
+    Boolean(isLoadingSchedules || isPreviousScheduleList);
   const workflowItems = useMemo<CommandPaletteItem[]>(
     () =>
       hasWorkflowAnswer
@@ -832,7 +851,7 @@ function StudioCommandPalette() {
   );
   const scheduleItems = useMemo<CommandPaletteItem[]>(
     () =>
-      isScheduleSearchEnabled && !isPreviousScheduleList
+      hasScheduleAnswer
         ? (scheduleList?.schedules ?? [])
             .filter((schedule) =>
               matchesCommandSearch({
@@ -861,8 +880,7 @@ function StudioCommandPalette() {
         : [],
     [
       createUrl,
-      isPreviousScheduleList,
-      isScheduleSearchEnabled,
+      hasScheduleAnswer,
       query,
       scheduleList,
       temporalFollow,
@@ -896,6 +914,35 @@ function StudioCommandPalette() {
     void Promise.resolve(item.onSelect(currentQuery));
   }
 
+  function renderCommandItem(item: CommandPaletteItem) {
+    const ItemIcon = item.icon;
+
+    return (
+      <CommandItem
+        key={item.id}
+        disabled={item.disabled}
+        keywords={item.keywords}
+        onSelect={() => handleSelect(item)}
+        value={item.id}
+        className={cn(
+          item.disabled
+            ? "text-muted-foreground/55"
+            : "text-foreground hover:bg-secondary/85",
+        )}
+      >
+        <span className="flex size-6 shrink-0 items-center justify-center rounded-lg border border-border/70 bg-background text-muted-foreground transition-colors group-data-[selected=true]:border-border group-data-[selected=true]:bg-card">
+          <ItemIcon className="size-3.5" />
+        </span>
+        <span className="min-w-0 truncate">{item.label}</span>
+        {item.detail ? (
+          <span className="ml-auto shrink-0 pl-3 text-xs text-muted-foreground">
+            {item.detail}
+          </span>
+        ) : null}
+      </CommandItem>
+    );
+  }
+
   function renderSection(args: { items: CommandPaletteItem[]; label: string }) {
     const { items, label } = args;
 
@@ -905,34 +952,7 @@ function StudioCommandPalette() {
 
     return (
       <CommandGroup heading={label}>
-        {items.map((item) => {
-          const ItemIcon = item.icon;
-
-          return (
-            <CommandItem
-              key={item.id}
-              disabled={item.disabled}
-              keywords={item.keywords}
-              onSelect={() => handleSelect(item)}
-              value={item.id}
-              className={cn(
-                item.disabled
-                  ? "text-muted-foreground/55"
-                  : "text-foreground hover:bg-secondary/85",
-              )}
-            >
-              <span className="flex size-6 shrink-0 items-center justify-center rounded-lg border border-border/70 bg-background text-muted-foreground transition-colors group-data-[selected=true]:border-border group-data-[selected=true]:bg-card">
-                <ItemIcon className="size-3.5" />
-              </span>
-              <span className="min-w-0 truncate">{item.label}</span>
-              {item.detail ? (
-                <span className="ml-auto shrink-0 pl-3 text-xs text-muted-foreground">
-                  {item.detail}
-                </span>
-              ) : null}
-            </CommandItem>
-          );
-        })}
+        {items.map(renderCommandItem)}
       </CommandGroup>
     );
   }
@@ -1120,10 +1140,45 @@ function StudioCommandPalette() {
                   label: "Workflows",
                 })
               )}
-              {renderSection({
-                items: scheduleItems,
-                label: "Schedules",
-              })}
+              {isSearchingSchedules ? (
+                <CommandGroup heading="Schedules">
+                  <div
+                    className="px-3 py-2 text-sm text-muted-foreground"
+                    data-testid="command-palette-schedules-searching"
+                    role="status"
+                  >
+                    Searching…
+                  </div>
+                </CommandGroup>
+              ) : showScheduleSearchError ? (
+                <CommandGroup heading="Schedules">
+                  <div
+                    className="flex items-center justify-between gap-2 px-3 py-2 text-xs text-destructive"
+                    data-testid="command-palette-schedule-search-error"
+                    role="alert"
+                  >
+                    <span className="min-w-0 truncate">
+                      {scheduleSearchError instanceof Error &&
+                      scheduleSearchError.message
+                        ? scheduleSearchError.message
+                        : "Could not search schedules."}
+                    </span>
+                    <button
+                      type="button"
+                      className="shrink-0 rounded border border-border bg-background px-2 py-0.5 text-2xs font-medium text-foreground hover:bg-secondary"
+                      onClick={() => void refetchScheduleSearch?.()}
+                    >
+                      Retry
+                    </button>
+                  </div>
+                  {scheduleItems.map(renderCommandItem)}
+                </CommandGroup>
+              ) : (
+                renderSection({
+                  items: scheduleItems,
+                  label: "Schedules",
+                })
+              )}
               {renderAppearanceSection()}
               {renderSection({
                 items: viewItems,
@@ -1131,7 +1186,9 @@ function StudioCommandPalette() {
               })}
               {!shouldShowAppearanceSection &&
               !isSearchingWorkflows &&
-              !showWorkflowSearchError ? (
+              !showWorkflowSearchError &&
+              !isSearchingSchedules &&
+              !showScheduleSearchError ? (
                 <CommandEmpty>No matching commands.</CommandEmpty>
               ) : null}
             </CommandList>

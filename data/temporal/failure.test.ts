@@ -147,6 +147,53 @@ describe("parseStackTrace", () => {
       ["run", true],
     ]);
   });
+  it("applies runtime symbol prefixes only to the stack format they identify", () => {
+    const jsFrames = parseStackTrace(
+      `Error: payment failed
+    at java.charge (/app/orders.ts:12:3)`,
+    );
+
+    expect(jsFrames).toEqual([
+      expect.objectContaining({
+        column: 3,
+        file: "/app/orders.ts",
+        functionName: "java.charge",
+        isLibrary: false,
+        line: 12,
+      }),
+    ]);
+
+    expect(
+      failureOrigin({
+        message: "payment failed",
+        stackTrace: `Error: payment failed
+    at java.charge (/app/orders.ts:12:3)`,
+      }),
+    ).toMatchObject({
+      file: "/app/orders.ts",
+      functionName: "java.charge",
+      isLibrary: false,
+      line: 12,
+    });
+
+    const javaFrames = parseStackTrace(
+      "java.lang.Thread.run(Thread.java:833)\ncom.shop.Orders.charge(Orders.java:12)",
+    );
+    expect(
+      javaFrames.map((frame) => [frame.functionName, frame.isLibrary]),
+    ).toEqual([
+      ["java.lang.Thread.run", true],
+      ["com.shop.Orders.charge", false],
+    ]);
+
+    const goFrames = parseStackTrace(
+      "go.temporal.io/sdk/internal.(*worker).run(0xc000)\n\t/src/worker.go:10 +0x1a",
+    );
+    expect(goFrames[0]).toMatchObject({
+      functionName: "go.temporal.io/sdk/internal.(*worker).run",
+      isLibrary: true,
+    });
+  });
 });
 
 describe("failureOrigin", () => {

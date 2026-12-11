@@ -279,17 +279,17 @@ export function projectActivityRetrySchedule(args: {
       firstAdmittedAtMs = cursorMs;
     }
 
-    const intervalMs =
-      walked === 0 && hasAuthoritativeNext
-        ? Math.max(0, cursorMs - nowMs)
-        : backoffIntervalMs(cursorAttempt, policy);
+    const isAuthoritativeEntry = walked === 0 && hasAuthoritativeNext;
+    const intervalMs = isAuthoritativeEntry
+      ? Math.max(0, cursorMs - nowMs)
+      : backoffIntervalMs(cursorAttempt, policy);
 
     if (upcoming.length < maxUpcoming) {
       upcoming.push({
         atMs: cursorMs,
         attempt: cursorAttempt,
         intervalMs,
-        ...(hasAuthoritativeNext ? {} : { isEstimated: true }),
+        ...(isAuthoritativeEntry ? {} : { isEstimated: true }),
       });
     }
 
@@ -353,13 +353,19 @@ export function projectActivityRetrySchedule(args: {
   }
 
   if (effectiveMaxAttempts === 0 && deadlineMs !== undefined) {
+    const nextStep = backoffIntervalMs(cursorAttempt + 1, policy);
+    const maxStep = maxBackoffIntervalMs(policy);
+    const remaining =
+      nextStep > 0 && nextStep === maxStep && cursorMs <= deadlineMs
+        ? walked + Math.floor((deadlineMs - cursorMs) / nextStep) + 1
+        : null;
     return {
       budgets,
       deadlineMs,
       givesUpAtMs: deadlineMs,
       givesUpReason: "schedule-to-close",
       nextAttemptInMs,
-      remainingAttempts: null,
+      remainingAttempts: remaining,
       upcoming,
     };
   }
@@ -369,9 +375,9 @@ export function projectActivityRetrySchedule(args: {
       0,
       effectiveMaxAttempts - cursorAttempt,
     );
-    const currentStep = backoffIntervalMs(cursorAttempt, policy);
+    const nextStep = backoffIntervalMs(cursorAttempt + 1, policy);
     const maxStep = maxBackoffIntervalMs(policy);
-    const minFinalAtMs = cursorMs + remainingAfterCursor * currentStep;
+    const minFinalAtMs = cursorMs + remainingAfterCursor * nextStep;
     const maxFinalAtMs = cursorMs + remainingAfterCursor * maxStep;
 
     if (maxFinalAtMs <= deadlineMs) {
@@ -387,8 +393,8 @@ export function projectActivityRetrySchedule(args: {
 
     if (minFinalAtMs > deadlineMs) {
       const remaining =
-        currentStep === maxStep && cursorMs <= deadlineMs
-          ? walked + Math.floor((deadlineMs - cursorMs) / currentStep) + 1
+        nextStep > 0 && nextStep === maxStep && cursorMs <= deadlineMs
+          ? walked + Math.floor((deadlineMs - cursorMs) / nextStep) + 1
           : null;
       return {
         budgets,

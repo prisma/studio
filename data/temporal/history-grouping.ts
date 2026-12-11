@@ -216,6 +216,47 @@ export function isCodecEncoding(encoding: string): boolean {
   return !STANDARD_ENCODINGS.has(encoding);
 }
 
+export function isEncodedPayloadMarker(value: unknown): boolean {
+  return (
+    value !== null &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    Object.hasOwn(value, "$encodedPayload")
+  );
+}
+
+export function isBinaryPayloadMarker(value: unknown): boolean {
+  return (
+    value !== null &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    Object.hasOwn(value, "$binaryPayload")
+  );
+}
+
+/**
+ * True when a decoded value contains an undecoded `$encodedPayload` or raw
+ * `$binaryPayload` marker that cannot be round-tripped as plain JSON.
+ */
+export function containsPayloadMarker(value: unknown): boolean {
+  if (value === null || typeof value !== "object") {
+    return false;
+  }
+
+  if (Array.isArray(value)) {
+    return value.some((item) => containsPayloadMarker(item));
+  }
+
+  if (
+    Object.hasOwn(value, "$encodedPayload") ||
+    Object.hasOwn(value, "$binaryPayload")
+  ) {
+    return true;
+  }
+
+  return Object.values(value).some((entry) => containsPayloadMarker(entry));
+}
+
 export function decodeSinglePayload(
   payload: RawPayload | null | undefined,
 ): unknown {
@@ -230,6 +271,24 @@ export function decodeSinglePayload(
     return null;
   }
 
+  if (encoding === "binary/plain" || encoding === "binary/protobuf") {
+    const bytes =
+      payload.data == null
+        ? new Uint8Array(0)
+        : payloadDataToBytes(payload.data);
+    const messageTypeRaw = payload.metadata?.messageType;
+    const messageType = messageTypeRaw ? toUtf8String(messageTypeRaw) : "";
+
+    return {
+      $binaryPayload: {
+        base64: bytesToBase64(bytes),
+        encoding,
+        ...(messageType ? { messageType } : {}),
+        sizeBytes: bytes.byteLength,
+      },
+    };
+  }
+
   if (payload.data == null) {
     return undefined;
   }
@@ -240,21 +299,6 @@ export function decodeSinglePayload(
     return {
       $encodedPayload: {
         encoding,
-        sizeBytes: bytes.byteLength,
-      },
-    };
-  }
-
-  if (encoding === "binary/plain" || encoding === "binary/protobuf") {
-    const bytes = payloadDataToBytes(payload.data);
-    const messageTypeRaw = payload.metadata?.messageType;
-    const messageType = messageTypeRaw ? toUtf8String(messageTypeRaw) : "";
-
-    return {
-      $binaryPayload: {
-        base64: bytesToBase64(bytes),
-        encoding,
-        ...(messageType ? { messageType } : {}),
         sizeBytes: bytes.byteLength,
       },
     };
@@ -381,10 +425,6 @@ function decodeAttributePayloadsInternal(
     return decodePayloads(record as RawPayloads);
   }
 
-  if (isRawPayloadObject(record, mode === "payload")) {
-    return decodeSinglePayload(record as RawPayload);
-  }
-
   if (mode === "payload-map") {
     return Object.fromEntries(
       Object.entries(record).map(([key, entry]) => [
@@ -392,6 +432,10 @@ function decodeAttributePayloadsInternal(
         decodeAttributePayloadsInternal(entry, "payload"),
       ]),
     );
+  }
+
+  if (isRawPayloadObject(record, mode === "payload")) {
+    return decodeSinglePayload(record as RawPayload);
   }
 
   if (mode === "user-metadata") {
@@ -946,13 +990,60 @@ export function buildExecutionDetail(args: {
     rawEvents,
     nowMs = Date.now(),
   } = args;
+  let historyCloseStatus: TemporalWorkflowStatus | undefined;
+  let historyCloseTime: string | undefined;
+
+  for (let i = rawEvents.length - 1; i >= 0; i -= 1) {
+    const raw = rawEvents[i]!;
+    const { attrKey } = extractEventAttributes(raw);
+    const eventType = normalizeEventTypeName(
+      eventTypeFromAttrKey(attrKey, raw.eventType),
+    );
+
+    if (Object.hasOwn(CLOSE_EVENT_STATUS, eventType)) {
+      historyCloseStatus = CLOSE_EVENT_STATUS[eventType];
+      historyCloseTime = decodeTimestampIso(raw.eventTime);
+      break;
+    }
+  }
+
   const parsedStartMs = Date.parse(execution.startTime);
   const startMs = Number.isFinite(parsedStartMs) ? parsedStartMs : nowMs;
-  const parsedCloseMs = execution.closeTime
-    ? Date.parse(execution.closeTime)
+  const reconciledStatus =
+    !TERMINAL_WORKFLOW_STATUSES.has(execution.status) && historyCloseStatus
+      ? historyCloseStatus
+      : execution.status;
+  const reconciledCloseTime =
+    execution.closeTime ??
+    (TERMINAL_WORKFLOW_STATUSES.has(reconciledStatus)
+      ? historyCloseTime
+      : undefined);
+  const parsedCloseMs = reconciledCloseTime
+    ? Date.parse(reconciledCloseTime)
     : Number.NaN;
   const closeMs = Number.isFinite(parsedCloseMs) ? parsedCloseMs : nowMs;
   const totalDurationMs = Math.max(1, closeMs - startMs);
+  const reconciledDurationMs =
+    reconciledCloseTime !== execution.closeTime &&
+    Number.isFinite(parsedStartMs) &&
+    Number.isFinite(parsedCloseMs)
+      ? Math.max(0, parsedCloseMs - parsedStartMs)
+      : execution.durationMs;
+  const reconciledFromOpen =
+    !TERMINAL_WORKFLOW_STATUSES.has(execution.status) &&
+    TERMINAL_WORKFLOW_STATUSES.has(reconciledStatus);
+  const resolvedExecution: TemporalWorkflowExecution =
+    reconciledStatus !== execution.status ||
+    reconciledCloseTime !== execution.closeTime ||
+    reconciledDurationMs !== execution.durationMs
+      ? {
+          ...execution,
+          ...(reconciledCloseTime ? { closeTime: reconciledCloseTime } : {}),
+          durationMs: reconciledDurationMs,
+          ...(reconciledFromOpen ? { pendingActivities: undefined } : {}),
+          status: reconciledStatus,
+        }
+      : execution;
 
   let workflowInput: unknown;
   let workflowInputArgs: unknown[] | undefined;
@@ -963,7 +1054,6 @@ export function buildExecutionDetail(args: {
   let runTimeoutMs = 0;
   let executionTimeoutMs = 0;
   let executionExpirationMs: number | undefined;
-  let hasWorkflowCloseEvent = false;
   const chain: TemporalRunChain = {};
 
   const normalizedRawEvents: TemporalHistoryEvent[] = [];
@@ -985,10 +1075,6 @@ export function buildExecutionDetail(args: {
     const eventType = normalizeEventTypeName(
       eventTypeFromAttrKey(attrKey, raw.eventType),
     );
-
-    if (Object.hasOwn(CLOSE_EVENT_STATUS, eventType)) {
-      hasWorkflowCloseEvent = true;
-    }
 
     normalizedRawEvents.push({
       attributes: decodeAttributePayloads(attributes) as Record<
@@ -1450,7 +1536,8 @@ export function buildExecutionDetail(args: {
   }
 
   const isClosed =
-    TERMINAL_WORKFLOW_STATUSES.has(execution.status) || hasWorkflowCloseEvent;
+    TERMINAL_WORKFLOW_STATUSES.has(resolvedExecution.status) ||
+    historyCloseStatus !== undefined;
 
   // Merge live pending activity state (retries, last failure, next attempt countdown)
   const pendingByActivityId = new Map<string, TemporalPendingActivity>();
@@ -1515,7 +1602,7 @@ export function buildExecutionDetail(args: {
   return {
     chain,
     ...(workflowDetails ? { details: workflowDetails } : {}),
-    execution,
+    execution: resolvedExecution,
     ...(workflowFailure ? { failure: workflowFailure } : {}),
     ...(historyTruncated ? { historyTruncated: true } : {}),
     ...(workflowInput !== undefined ? { input: workflowInput } : {}),
@@ -1703,6 +1790,24 @@ const PROTO_MAP_FIELDS = new Set([
   "nexusHeader",
 ]);
 
+function isProtoMapField(
+  key: string,
+  parentKey: string,
+  grandparentKey = "",
+): boolean {
+  if (PROTO_MAP_FIELDS.has(key)) {
+    return true;
+  }
+
+  // `Callback.Nexus.header` (`completionCallbacks[].nexus.header` / `callback.nexus.header`)
+  // is a `map<string, string>`, unlike Temporal's separate `Header` message.
+  return (
+    key === "header" &&
+    parentKey === "nexus" &&
+    (grandparentKey === "completionCallbacks" || grandparentKey === "callback")
+  );
+}
+
 /**
  * Rewrites the timestamps and durations of protobuf.js JSON into the proto3
  * JSON form (`2026-11-23T04:05:09.123456789Z`, `12.5s`), which is what the
@@ -1714,9 +1819,13 @@ export function toProto3Json(
   value: unknown,
   key = "",
   isMapEntry = false,
+  parentKey = "",
+  grandparentKey = "",
 ): unknown {
   if (Array.isArray(value)) {
-    return value.map((item) => toProto3Json(item, key, isMapEntry));
+    return value.map((item) =>
+      toProto3Json(item, key, isMapEntry, parentKey, grandparentKey),
+    );
   }
 
   if (!isMapEntry && PROTO_DURATION_FIELDS.has(key)) {
@@ -1752,11 +1861,12 @@ export function toProto3Json(
   }
 
   if (value != null && typeof value === "object") {
-    const childIsMapEntry = !isMapEntry && PROTO_MAP_FIELDS.has(key);
+    const childIsMapEntry =
+      !isMapEntry && isProtoMapField(key, parentKey, grandparentKey);
     return Object.fromEntries(
       Object.entries(value).map(([name, entry]) => [
         name,
-        toProto3Json(entry, name, childIsMapEntry),
+        toProto3Json(entry, name, childIsMapEntry, key, parentKey),
       ]),
     );
   }
@@ -1789,6 +1899,8 @@ function snakeToCamel(key: string): string {
 function normalizeProtoFieldNames(
   value: unknown,
   preserveMapKeys = false,
+  parentKey = "",
+  grandparentKey = "",
 ): unknown {
   if (
     value == null ||
@@ -1799,15 +1911,21 @@ function normalizeProtoFieldNames(
   }
 
   if (Array.isArray(value)) {
-    return value.map((item) => normalizeProtoFieldNames(item, false));
+    return value.map((item) =>
+      normalizeProtoFieldNames(item, false, parentKey, grandparentKey),
+    );
   }
 
   return Object.fromEntries(
     Object.entries(value as Record<string, unknown>).map(([rawKey, entry]) => {
       const key = preserveMapKeys ? rawKey : snakeToCamel(rawKey);
-      const nextPreserveMapKeys = !preserveMapKeys && PROTO_MAP_FIELDS.has(key);
+      const nextPreserveMapKeys =
+        !preserveMapKeys && isProtoMapField(key, parentKey, grandparentKey);
 
-      return [key, normalizeProtoFieldNames(entry, nextPreserveMapKeys)];
+      return [
+        key,
+        normalizeProtoFieldNames(entry, nextPreserveMapKeys, key, parentKey),
+      ];
     }),
   );
 }

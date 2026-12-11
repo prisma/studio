@@ -320,6 +320,7 @@ export function TemporalSchedulesView(props: TemporalSchedulesViewProps) {
       setSelectedIds(new Set());
     } catch (err) {
       toast.error(`Bulk ${action} failed: ${errorText(err)}`);
+      throw err;
     }
   };
 
@@ -1664,6 +1665,7 @@ export function ScheduleFormSheet(props: {
   const [notes, setNotes] = useState("");
   const [argsText, setArgsText] = useState("[{}]");
   const [cadenceDirty, setCadenceDirty] = useState(false);
+  const [catchupDirty, setCatchupDirty] = useState(false);
   const [argsDirty, setArgsDirty] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -1694,6 +1696,7 @@ export function ScheduleFormSheet(props: {
       setNotes("");
       setArgsText("[{}]");
       setCadenceDirty(true);
+      setCatchupDirty(true);
       setArgsDirty(true);
       return;
     }
@@ -1711,6 +1714,7 @@ export function ScheduleFormSheet(props: {
     setOverlapPolicy(editing.overlapPolicy);
     setNotes(editing.notes ?? "");
     setCadenceDirty(false);
+    setCatchupDirty(false);
     setArgsDirty(false);
     setArgsText(
       editing.argsEncoded
@@ -1744,7 +1748,9 @@ export function ScheduleFormSheet(props: {
           ? `The shortest interval is ${MIN_INTERVAL_SECONDS} seconds.`
           : null;
   const catchupError =
-    catchupSeconds.trim() === "" || (catchup !== null && catchup > 0)
+    (editing && !catchupDirty) ||
+    catchupSeconds.trim() === "" ||
+    (catchup !== null && catchup > 0)
       ? null
       : "Enter a whole number of seconds, or leave it empty.";
   const timezoneError =
@@ -1780,6 +1786,7 @@ export function ScheduleFormSheet(props: {
     setSubmitError(null);
     try {
       const includeCadence = !editing || cadenceDirty;
+      const includeCatchup = !editing || catchupDirty;
       const includeArgs = !editing || !editing.argsEncoded || argsDirty;
       await onCreate({
         ...(includeArgs ? { args: parsedArgs.args } : {}),
@@ -1788,7 +1795,7 @@ export function ScheduleFormSheet(props: {
             ? { cronExpression: cronExpression.trim() }
             : { intervalSeconds: interval ?? undefined }
           : {}),
-        ...(catchup ? { catchupWindowSeconds: catchup } : {}),
+        ...(includeCatchup && catchup ? { catchupWindowSeconds: catchup } : {}),
         ...(editing?.conflictToken
           ? { conflictToken: editing.conflictToken }
           : {}),
@@ -1983,7 +1990,10 @@ export function ScheduleFormSheet(props: {
                   aria-invalid={catchupError !== null}
                   inputMode="numeric"
                   value={catchupSeconds}
-                  onChange={(e) => setCatchupSeconds(e.target.value)}
+                  onChange={(e) => {
+                    setCatchupDirty(true);
+                    setCatchupSeconds(e.target.value);
+                  }}
                   placeholder="Server default (1 year)"
                   className="h-8 font-mono text-xs"
                 />
@@ -2048,9 +2058,11 @@ export function ScheduleFormSheet(props: {
               />
               {editing?.argsEncoded && !argsDirty ? (
                 <p className="text-2xs text-muted-foreground">
-                  {editing.codecError
-                    ? `Existing arguments could not be decoded (${editing.codecError}). Leave blank to preserve them, or enter new JSON arguments to replace them.`
-                    : "Existing arguments are codec-encoded. Leave blank to preserve them, or enter new JSON arguments to replace them."}
+                  {editing.argsBinary
+                    ? "Existing arguments are binary/protobuf payloads. Leave blank to preserve them, or enter new JSON arguments to replace them."
+                    : editing.codecError
+                      ? `Existing arguments could not be decoded (${editing.codecError}). Leave blank to preserve them, or enter new JSON arguments to replace them.`
+                      : "Existing arguments are codec-encoded. Leave blank to preserve them, or enter new JSON arguments to replace them."}
                 </p>
               ) : null}
               {(!editing || !editing.argsEncoded || argsDirty) &&

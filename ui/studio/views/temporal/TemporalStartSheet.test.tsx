@@ -1,5 +1,6 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { toast } from "sonner";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type {
@@ -425,5 +426,38 @@ describe("TemporalStartSheet", () => {
         workflowId: "order-running",
       }),
     );
+  });
+
+  it("reports a failed start via toast when the sheet closed during the request", async () => {
+    let rejectStart!: (error: unknown) => void;
+    mutateAsync.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          rejectStart = reject;
+        }),
+    );
+
+    render();
+    type("temporal-start-type", "orderFulfillment");
+    type("temporal-start-id", "order-closed");
+
+    act(() => {
+      document
+        .querySelector<HTMLElement>('[data-testid="temporal-start-submit"]')!
+        .click();
+    });
+
+    // Close the sheet while the start request is still in flight.
+    render(facets, { open: false });
+
+    await act(async () => {
+      rejectStart(new Error("Workflow ID is already in use."));
+      await Promise.resolve();
+    });
+
+    expect(toast.error).toHaveBeenCalledWith(
+      "Could not start orderFulfillment: Workflow ID is already in use.",
+    );
+    expect(onStarted).not.toHaveBeenCalled();
   });
 });

@@ -43,9 +43,24 @@ let themeMode: "dark" | "light" | "system" = "system";
 let temporalUrl: string | undefined;
 const temporalMocks = {
   capabilities: vi.fn<() => { data?: Record<string, unknown> }>(() => ({})),
-  schedules: vi.fn<(args: unknown) => { data?: unknown }>(() => ({})),
+  schedules: vi.fn<
+    (args: unknown) => {
+      data?: unknown;
+      error?: unknown;
+      isError?: boolean;
+      isLoading?: boolean;
+      isPlaceholderData?: boolean;
+      refetch?: () => unknown;
+    }
+  >(() => ({})),
   workflows: vi.fn<
-    (args: unknown) => { data?: unknown; isPlaceholderData?: boolean }
+    (args: unknown) => {
+      data?: unknown;
+      error?: unknown;
+      isError?: boolean;
+      isPlaceholderData?: boolean;
+      refetch?: () => unknown;
+    }
   >(() => ({})),
 };
 const uiStateStore = new Map<string, unknown>();
@@ -672,6 +687,112 @@ describe("Studio command palette", () => {
 
     expect(window.location.hash).toContain("temporalFollowParam=paused");
     expect(window.location.hash).toContain("temporalSectionParam=queues");
+
+    unmount();
+    vi.useRealTimers();
+  });
+
+  it("shows schedule search failures with Retry instead of No matching commands", () => {
+    vi.useFakeTimers();
+    temporalUrl = "/api/temporal";
+    const refetchSchedules = vi.fn();
+    temporalMocks.workflows.mockImplementation(() => ({
+      data: { executions: [] },
+    }));
+    temporalMocks.schedules.mockImplementation((args) =>
+      (args as { enabled: boolean }).enabled
+        ? {
+            error: new Error("schedules upstream unavailable"),
+            isError: true,
+            refetch: refetchSchedules,
+          }
+        : {},
+    );
+
+    const unmount = openPaletteAndType("zzz-no-match");
+    const errorEl = document.querySelector<HTMLElement>(
+      '[data-testid="command-palette-schedule-search-error"]',
+    );
+
+    expect(errorEl).not.toBeNull();
+    expect(errorEl?.textContent).toContain("schedules upstream unavailable");
+    expect(document.body.textContent).not.toContain("No matching commands.");
+
+    const retryButton = errorEl?.querySelector<HTMLButtonElement>("button");
+    expect(retryButton?.textContent).toBe("Retry");
+
+    act(() => {
+      retryButton?.click();
+    });
+
+    expect(refetchSchedules).toHaveBeenCalledTimes(1);
+
+    unmount();
+    vi.useRealTimers();
+  });
+
+  it("hides No matching commands while schedule search is still loading", () => {
+    vi.useFakeTimers();
+    temporalUrl = "/api/temporal";
+    temporalMocks.workflows.mockImplementation(() => ({
+      data: { executions: [] },
+    }));
+    temporalMocks.schedules.mockImplementation((args) =>
+      (args as { enabled: boolean }).enabled ? { isLoading: true } : {},
+    );
+
+    const unmount = openPaletteAndType("zzz-no-match");
+
+    expect(
+      document.querySelector(
+        '[data-testid="command-palette-schedules-searching"]',
+      )?.textContent,
+    ).toBe("Searching…");
+    expect(document.body.textContent).not.toContain("No matching commands.");
+
+    unmount();
+    vi.useRealTimers();
+  });
+
+  it("keeps successful schedule results visible alongside Retry when a refresh fails", () => {
+    vi.useFakeTimers();
+    temporalUrl = "/api/temporal";
+    const refetchSchedules = vi.fn();
+    temporalMocks.workflows.mockImplementation(() => ({
+      data: { executions: [] },
+    }));
+    temporalMocks.schedules.mockImplementation((args) =>
+      (args as { enabled: boolean }).enabled
+        ? {
+            data: {
+              schedules: [
+                {
+                  cadenceSummary: "Every 5m",
+                  scheduleId: "order-digest",
+                  workflowType: "salesDigest",
+                },
+              ],
+            },
+            error: new Error("refresh timed out"),
+            isError: true,
+            refetch: refetchSchedules,
+          }
+        : {},
+    );
+
+    const unmount = openPaletteAndType("order-digest");
+    const errorEl = document.querySelector<HTMLElement>(
+      '[data-testid="command-palette-schedule-search-error"]',
+    );
+
+    expect(errorEl?.textContent).toContain("refresh timed out");
+    expect(getCommandItemByText("order-digest · Every 5m")).toBeDefined();
+
+    act(() => {
+      errorEl?.querySelector<HTMLButtonElement>("button")?.click();
+    });
+
+    expect(refetchSchedules).toHaveBeenCalledTimes(1);
 
     unmount();
     vi.useRealTimers();

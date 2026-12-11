@@ -1021,6 +1021,45 @@ describe("type-map edge cases", () => {
     expect(sample.map((item) => item.workflowId)).toContain("progressed");
   });
 
+  it("keeps one representative per status before adding a second run from the same status", () => {
+    const sec = (n: number) =>
+      new Date(
+        Date.parse("2026-11-23T10:00:00.000Z") + n * 1_000,
+      ).toISOString();
+    const runs = [
+      { ...execution("run-new", "Running", sec(100)), historyLength: 2 },
+      { ...execution("done-1", "Completed", sec(99)), historyLength: 10 },
+      { ...execution("fail-1", "Failed", sec(98)), historyLength: 10 },
+      { ...execution("timeout-1", "TimedOut", sec(97)), historyLength: 10 },
+      {
+        ...execution("run-progressed", "Running", sec(10)),
+        historyLength: 200,
+      },
+    ];
+
+    // With limit 4, all four statuses fit and the progressed run represents Running.
+    const exactFour = pickTypeMapSample(runs, 4);
+    expect(exactFour.map((item) => item.status)).toEqual([
+      "Completed",
+      "Failed",
+      "TimedOut",
+      "Running",
+    ]);
+    expect(exactFour.map((item) => item.workflowId)).toContain(
+      "run-progressed",
+    );
+    expect(exactFour.map((item) => item.workflowId)).toContain("timeout-1");
+
+    // With limit 5, all four statuses fit plus an extra slot for the progressed Running run.
+    const fiveSlots = pickTypeMapSample(runs, 5);
+    expect(fiveSlots).toHaveLength(5);
+    expect(new Set(fiveSlots.map((item) => item.status)).size).toBe(4);
+    expect(fiveSlots.map((item) => item.workflowId)).toContain("run-new");
+    expect(fiveSlots.map((item) => item.workflowId)).toContain(
+      "run-progressed",
+    );
+  });
+
   it("compares candidateCount against sampleSize in nextTypeMapSampleSize", () => {
     expect(
       nextTypeMapSampleSize({

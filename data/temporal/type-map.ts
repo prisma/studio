@@ -1328,13 +1328,45 @@ export function pickTypeMapSample(
     openByProgress.length,
   );
   const statusLimit = limit - progressedOpenQuota;
-  const sample = new Set<TemporalWorkflowExecution>();
+  const runsByStatus = new Map<
+    TemporalWorkflowExecution["status"],
+    TemporalWorkflowExecution[]
+  >();
 
-  // Take at least one run per status before taking the second and third so
-  // small limits still represent every status, while keeping reserved slots
-  // for progressed open runs.
+  for (const run of byActivity) {
+    const list = runsByStatus.get(run.status) ?? [];
+
+    list.push(run);
+    runsByStatus.set(run.status, list);
+  }
+
+  const sample = new Set<TemporalWorkflowExecution>();
+  const preferProgressedRepresentative =
+    progressedOpenQuota > Math.max(0, limit - statuses.length);
+
+  // First take one representative per status (up to `limit`) so a status is
+  // never dropped when all statuses fit. When no extra slots remain for the
+  // progressed-open reservation, prefer the furthest-progressed run as the
+  // representative for open statuses.
+  for (const status of statuses) {
+    if (sample.size >= limit) {
+      break;
+    }
+
+    const candidate =
+      preferProgressedRepresentative && isOpenStatus(status)
+        ? openByProgress.find((run) => run.status === status)
+        : runsByStatus.get(status)?.[0];
+
+    if (candidate) {
+      sample.add(candidate);
+    }
+  }
+
+  // Take the second and third runs per status while keeping reserved slots for
+  // progressed open runs.
   for (
-    let slot = 0;
+    let slot = 1;
     slot < MIN_RUNS_PER_STATUS && sample.size < statusLimit;
     slot++
   ) {
@@ -1343,7 +1375,9 @@ export function pickTypeMapSample(
         break;
       }
 
-      const candidate = byActivity.filter((run) => run.status === status)[slot];
+      const candidate = runsByStatus
+        .get(status)
+        ?.find((run) => !sample.has(run));
 
       if (candidate) {
         sample.add(candidate);

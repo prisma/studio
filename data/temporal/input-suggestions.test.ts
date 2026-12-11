@@ -143,6 +143,44 @@ describe("suggestInputCompletions", () => {
     );
     expect(apply('[{"value": "a\\"|"}]')).toBe('[{"value": "a\\"b"}]');
     expect(apply('[{"value": "a\\|"}]')).toBe('[{"value": "a\\"b"}]');
+
+    // Completing a key with an incomplete escape preserves the colon and existing value.
+    const preservedCommaValue = suggest('[{"pl\\|": ",old"}]');
+    expect(preservedCommaValue.taken).toBe('[{"plan": ",old"}]');
+    expect(JSON.parse(preservedCommaValue.taken)).toEqual([{ plan: ",old" }]);
+
+    const preservedColonValue = suggest('[{"pl\\|": ":old"}]');
+    expect(preservedColonValue.taken).toBe('[{"plan": ":old"}]');
+    expect(JSON.parse(preservedColonValue.taken)).toEqual([{ plan: ":old" }]);
+  });
+
+  it("ignores samples containing $binaryPayload or $encodedPayload markers", () => {
+    const mixed: unknown[][] = [
+      [
+        {
+          $binaryPayload: {
+            base64: "AA==",
+            encoding: "binary/plain",
+            sizeBytes: 1,
+          },
+        },
+      ],
+      [{ $encodedPayload: { encoding: "binary/encrypted", sizeBytes: 12 } }],
+      [{ plan: "pro" }],
+    ];
+    const marked = "[{|}]";
+    const result = suggestInputCompletions({
+      cursor: marked.indexOf("|"),
+      samples: mixed,
+      text: marked.replace("|", ""),
+    });
+
+    expect(result?.options.map((option) => option.label)).toEqual(["plan"]);
+    expect(result?.options[0]?.detail).toBe("1 of 1 runs");
+    expect(compareInputWithSamples([{}], mixed)).toEqual({
+      missing: ["plan"],
+      unknown: [],
+    });
   });
 
   it("replaces an empty list at root and suppresses insertion before an existing value", () => {

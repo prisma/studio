@@ -234,6 +234,33 @@ describe("summarizeRunSteps", () => {
     expect(steps[0]!.key).not.toBe(steps[1]!.key);
   });
 
+  it("strips the Child: prefix only for Child Workflows and preserves it for Activities", () => {
+    const { steps } = summarizeRunSteps(
+      [
+        span({
+          kind: "activity",
+          label: "Child: notify",
+          startOffsetMs: 0,
+          userSummary: "Send email",
+        }),
+        span({
+          kind: "child-workflow",
+          label: "Child: ChargeWorkflow",
+          startOffsetMs: 100,
+          userSummary: "Charge card",
+        }),
+      ],
+      6,
+    );
+
+    expect(
+      steps.map((step) => [step.kind, step.label, step.implementation]),
+    ).toEqual([
+      ["activity", "Send email", "Child: notify"],
+      ["child-workflow", "Charge card", "ChargeWorkflow"],
+    ]);
+  });
+
   it("orders grouped steps by earliest start even when input spans are unsorted", () => {
     const { steps } = summarizeRunSteps(
       [

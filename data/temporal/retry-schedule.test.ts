@@ -27,6 +27,9 @@ describe("projectActivityRetrySchedule", () => {
     expect(result.upcoming.map((u) => u.intervalMs)).toEqual([
       6_000, 10_000, 15_000, 15_000,
     ]);
+    // Only the first scheduled attempt is server-supplied; later retries are conditional estimates.
+    expect(result.upcoming[0]?.isEstimated).toBeUndefined();
+    expect(result.upcoming.slice(1).every((u) => u.isEstimated)).toBe(true);
     expect(result.upcoming.at(-1)?.isFinal).toBe(true);
     expect(result.givesUpReason).toBe("max-attempts");
     expect(result.givesUpAtMs).toBeUndefined();
@@ -256,6 +259,52 @@ describe("projectActivityRetrySchedule", () => {
     expect(deadlineWinsPastWalk.givesUpReason).toBe("schedule-to-close");
     expect(deadlineWinsPastWalk.givesUpAtMs).toBe(BASE + 600_000);
     expect(deadlineWinsPastWalk.remainingAttempts).toBe(600);
+
+    // Unlimited attempts with constant 1s backoff stay exact across the 500-step walk boundary.
+    const unlimitedAt500 = projectActivityRetrySchedule({
+      attempt: 1,
+      expirationTimeIso: new Date(BASE + 500_000).toISOString(),
+      maximumAttempts: 0,
+      nowMs: BASE,
+      policy: {
+        backoffCoefficient: 1,
+        initialIntervalMs: 1_000,
+      },
+      state: "Started",
+    });
+    expect(unlimitedAt500.givesUpReason).toBe("schedule-to-close");
+    expect(unlimitedAt500.remainingAttempts).toBe(500);
+
+    const unlimitedAt501 = projectActivityRetrySchedule({
+      attempt: 1,
+      expirationTimeIso: new Date(BASE + 501_000).toISOString(),
+      maximumAttempts: 0,
+      nowMs: BASE,
+      policy: {
+        backoffCoefficient: 1,
+        initialIntervalMs: 1_000,
+      },
+      state: "Started",
+    });
+    expect(unlimitedAt501.givesUpReason).toBe("schedule-to-close");
+    expect(unlimitedAt501.givesUpAtMs).toBe(BASE + 501_000);
+    expect(unlimitedAt501.remainingAttempts).toBe(501);
+
+    // Unlimited attempts whose backoff has not yet reached maximumIntervalMs stay null.
+    const unlimitedUnsaturated = projectActivityRetrySchedule({
+      attempt: 1,
+      expirationTimeIso: new Date(BASE + 10_000_000).toISOString(),
+      maximumAttempts: 0,
+      nowMs: BASE,
+      policy: {
+        backoffCoefficient: 1.001,
+        initialIntervalMs: 1_000,
+        maximumIntervalMs: 1_000_000_000,
+      },
+      state: "Started",
+    });
+    expect(unlimitedUnsaturated.givesUpReason).toBe("schedule-to-close");
+    expect(unlimitedUnsaturated.remainingAttempts).toBeNull();
   });
 
   it("keeps remainingAttempts consistent and avoids attaching deadline to max-attempts when paused", () => {

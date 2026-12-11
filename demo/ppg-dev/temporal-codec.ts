@@ -33,7 +33,11 @@ const STANDARD_ENCODINGS = new Set([
 ]);
 
 const BASE64_PATTERN =
-  /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}(?:==)?|[A-Za-z0-9+/]{3}=?)?$/;
+  /^(?:(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}(?:==)?|[A-Za-z0-9+/]{3}=?)?|(?:[A-Za-z0-9_-]{4})*(?:[A-Za-z0-9_-]{2}(?:==)?|[A-Za-z0-9_-]{3}=?)?)$/;
+
+const CODEC_REQUEST_TIMEOUT_MS = 10_000;
+const DEFAULT_DECODE_BUDGET_MS = 10_000;
+const DEFAULT_DECODE_CONCURRENCY = 4;
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value != null && typeof value === "object" && !Array.isArray(value);
@@ -238,13 +242,63 @@ function normalizeUrl(url: string): string {
   }
 }
 
+export interface CallCodecOptions {
+  /** Require reply payload count to match the request count (singleton fields). */
+  exactCount?: boolean;
+  signal?: AbortSignal;
+}
+
+function abortReason(signal: AbortSignal): Error {
+  const reason: unknown = signal.reason;
+  if (reason instanceof Error) {
+    return reason;
+  }
+  if (reason !== undefined) {
+    return new Error(String(reason));
+  }
+  return new Error("the codec request was aborted");
+}
+
+function raceWithSignal<T>(
+  promise: Promise<T>,
+  signal: AbortSignal,
+): Promise<T> {
+  if (signal.aborted) {
+    promise.catch(() => {});
+    return Promise.reject(abortReason(signal));
+  }
+
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      promise.catch(() => {});
+      reject(abortReason(signal));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      },
+    );
+  });
+}
+
 export async function callCodec(
   config: TemporalCodecConfig,
   direction: "decode" | "encode",
   namespace: string,
   payloads: RawTemporalPayload[],
+  options?: CallCodecOptions,
 ): Promise<RawTemporalPayload[]> {
   const requestUrl = `${config.endpoint.replace(/\/+$/, "")}/${direction}`;
+  const timeoutSignal = AbortSignal.timeout(CODEC_REQUEST_TIMEOUT_MS);
+  const requestSignal = options?.signal
+    ? AbortSignal.any([options.signal, timeoutSignal])
+    : timeoutSignal;
   const response = await fetch(requestUrl, {
     body: JSON.stringify({ payloads: payloads.map(toWire) }),
     headers: {
@@ -254,7 +308,7 @@ export async function callCodec(
     },
     method: "POST",
     redirect: "error",
-    signal: AbortSignal.timeout(10_000),
+    signal: requestSignal,
   });
 
   if (
@@ -284,7 +338,11 @@ export async function callCodec(
       ? payloads.length === 0
         ? rawPayloads.length === 0
         : rawPayloads.length >= 1 && rawPayloads.length <= payloads.length
-      : rawPayloads.length === payloads.length;
+      : options?.exactCount
+        ? rawPayloads.length === payloads.length
+        : payloads.length === 0
+          ? rawPayloads.length === 0
+          : rawPayloads.length >= payloads.length;
 
   if (!countValid) {
     throw new Error(
@@ -306,6 +364,13 @@ export interface CodecDecodeResult {
   error?: string;
 }
 
+export interface DecodePayloadsOptions {
+  /** Overall wall-clock time budget for all codec requests in this decode pass. */
+  budgetMs?: number;
+  /** Maximum number of concurrent codec requests in flight. */
+  concurrency?: number;
+}
+
 /**
  * Replaces every codec-written payload under `root` with its decoded form, in
  * place. A codec failure leaves the payloads as they are and reports the error.
@@ -314,6 +379,7 @@ export async function decodePayloadsInPlace(
   config: TemporalCodecConfig | undefined,
   namespace: string,
   root: unknown,
+  options?: DecodePayloadsOptions,
 ): Promise<CodecDecodeResult> {
   const initialEncodedCount = collectEncodedPayloads(root).length;
 
@@ -322,13 +388,104 @@ export async function decodePayloadsInPlace(
   }
 
   const units = collectDecodeUnits(root);
-  let decodedCount = 0;
+  const budgetMs = options?.budgetMs ?? DEFAULT_DECODE_BUDGET_MS;
+  const concurrency = Math.max(
+    1,
+    Math.floor(options?.concurrency ?? DEFAULT_DECODE_CONCURRENCY),
+  );
+  const abortController = new AbortController();
+  const budgetError = new Error(
+    `the codec server timed out decoding payloads after ${budgetMs}ms`,
+  );
+  let budgetExceeded = false;
+  let budgetTimer: ReturnType<typeof setTimeout> | undefined;
+
+  if (budgetMs <= 0) {
+    budgetExceeded = true;
+    abortController.abort(budgetError);
+  } else {
+    budgetTimer = setTimeout(() => {
+      budgetExceeded = true;
+      if (!abortController.signal.aborted) {
+        abortController.abort(budgetError);
+      }
+    }, budgetMs);
+  }
+
+  const staged = new Array<RawTemporalPayload[] | undefined>(units.length);
+  let nextUnitIndex = 0;
+  let firstError: unknown;
+
+  const runWorker = async () => {
+    while (firstError === undefined && !abortController.signal.aborted) {
+      const index = nextUnitIndex;
+      if (index >= units.length) {
+        return;
+      }
+      nextUnitIndex += 1;
+
+      const unit = units[index]!;
+      const targets = unit.kind === "list" ? unit.payloads : [unit.payload];
+
+      try {
+        staged[index] = await raceWithSignal(
+          callCodec(config, "decode", namespace, targets, {
+            exactCount: unit.kind === "singleton",
+            signal: abortController.signal,
+          }),
+          abortController.signal,
+        );
+      } catch (error) {
+        const effectiveError = budgetExceeded ? budgetError : error;
+        firstError ??= effectiveError;
+        if (!abortController.signal.aborted) {
+          abortController.abort(effectiveError);
+        }
+        return;
+      }
+    }
+  };
 
   try {
-    for (const unit of units) {
-      const targets = unit.kind === "list" ? unit.payloads : [unit.payload];
-      const decoded = await callCodec(config, "decode", namespace, targets);
+    const workerCount = Math.min(concurrency, units.length);
+    await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+  } finally {
+    if (budgetTimer !== undefined) {
+      clearTimeout(budgetTimer);
+    }
+  }
 
+  if (firstError !== undefined || abortController.signal.aborted) {
+    const finalError =
+      firstError ??
+      (budgetExceeded ? budgetError : abortReason(abortController.signal));
+    return {
+      decoded: 0,
+      encoded: collectEncodedPayloads(root).length,
+      error:
+        finalError instanceof Error ? finalError.message : String(finalError),
+    };
+  }
+
+  let decodedCount = 0;
+
+  for (let i = 0; i < units.length; i += 1) {
+    const unit = units[i]!;
+    const decoded = staged[i]!;
+
+    if (unit.kind === "singleton") {
+      const replacement = decoded[0]!;
+      const wasEncoded = isEncodedPayload(unit.payload);
+      unit.payload.data = replacement.data;
+      unit.payload.metadata = replacement.metadata;
+      if (wasEncoded && !isEncodedPayload(unit.payload)) {
+        decodedCount += 1;
+      }
+      continue;
+    }
+
+    const targets = unit.payloads;
+    if (decoded.length === targets.length) {
       targets.forEach((payload, index) => {
         const wasEncoded = isEncodedPayload(payload);
         payload.data = decoded[index]!.data;
@@ -337,17 +494,16 @@ export async function decodePayloadsInPlace(
           decodedCount += 1;
         }
       });
+    } else {
+      const encodedBefore = targets.filter(isEncodedPayload).length;
+      const encodedAfter = decoded.filter(isEncodedPayload).length;
+      targets.splice(0, targets.length, ...decoded);
+      decodedCount += Math.max(0, encodedBefore - encodedAfter);
     }
-
-    return {
-      decoded: decodedCount,
-      encoded: collectEncodedPayloads(root).length,
-    };
-  } catch (error) {
-    return {
-      decoded: decodedCount,
-      encoded: collectEncodedPayloads(root).length,
-      error: error instanceof Error ? error.message : String(error),
-    };
   }
+
+  return {
+    decoded: decodedCount,
+    encoded: collectEncodedPayloads(root).length,
+  };
 }

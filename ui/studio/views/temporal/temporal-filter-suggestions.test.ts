@@ -160,6 +160,19 @@ describe("suggestListFilter", () => {
     ).toBe('TaskQueue = "billing"| AND ExecutionStatus = "Failed"');
   });
 
+  it("does not consume the opening quote of a later clause when the value is unclosed", () => {
+    expect(
+      marked(
+        suggest('TaskQueue = "|  AND ExecutionStatus = "Failed"')?.items[0],
+      ),
+    ).toBe('TaskQueue = "billing"|  AND ExecutionStatus = "Failed"');
+    expect(
+      marked(
+        suggest('TaskQueue = "bi| AND WorkflowType = "order\\"1"')?.items[0],
+      ),
+    ).toBe('TaskQueue = "billing"| AND WorkflowType = "order\\"1"');
+  });
+
   it("replaces the rest of a joiner when completing mid-token", () => {
     expect(
       marked(

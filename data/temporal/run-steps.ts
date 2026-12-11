@@ -121,7 +121,12 @@ export function summarizeRunSteps(
         step: {
           durationMs: span.durationMs,
           ...(named && span.kind !== "timer"
-            ? { implementation: span.label.replace(/^Child: /, "") }
+            ? {
+                implementation:
+                  span.kind === "child-workflow"
+                    ? span.label.replace(/^Child: /, "")
+                    : span.label,
+              }
             : {}),
           key,
           kind: span.kind,

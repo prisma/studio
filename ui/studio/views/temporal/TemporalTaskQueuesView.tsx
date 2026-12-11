@@ -153,6 +153,11 @@ export function TemporalTaskQueuesView(props: TemporalTaskQueuesViewProps) {
             {data.pollersSupported
               ? ""
               : " · This server does not report which Workers poll a queue"}
+            {data.activityObservation?.status === "unavailable"
+              ? " · Pending Activity counts unavailable"
+              : data.activityObservation?.status === "partial"
+                ? ` · Pending Activities sampled from ${data.activityObservation.checkedRunning.toLocaleString("en-US")} of ${data.activityObservation.totalRunning.toLocaleString("en-US")} running workflows`
+                : ""}
           </span>
           {asOf ? (
             <span data-testid="temporal-queues-as-of">
@@ -243,6 +248,9 @@ export function TemporalTaskQueuesView(props: TemporalTaskQueuesViewProps) {
                 return (
                   <TaskQueueRow
                     key={queue.name}
+                    activityCountsUnavailable={
+                      data.activityObservation?.status === "unavailable"
+                    }
                     countsClosedRuns={data.complete}
                     followMode={followMode}
                     namespace={namespace}
@@ -385,6 +393,7 @@ export function queueHealthReason(
 }
 
 function TaskQueueRow(props: {
+  activityCountsUnavailable?: boolean;
   /** False when the queue is counted from its running runs only. */
   countsClosedRuns: boolean;
   followMode: TemporalFollowMode;
@@ -397,6 +406,7 @@ function TaskQueueRow(props: {
   queue: TemporalTaskQueueSummary;
 }) {
   const {
+    activityCountsUnavailable,
     countsClosedRuns,
     followMode,
     isExpanded,
@@ -481,13 +491,19 @@ function TaskQueueRow(props: {
           href={workflowsUrl(runningFilter)}
           value={queue.activeWorkflowCount}
         />
-        <CountCell emphasize value={queue.retryingWorkflowCount} />
+        <CountCell
+          emphasize
+          value={activityCountsUnavailable ? null : queue.retryingWorkflowCount}
+        />
         <CountCell
           emphasize
           href={workflowsUrl(`${queueFilter} AND ExecutionStatus = "Failed"`)}
           value={queue.failedWorkflowCount}
         />
-        <CountCell emphasize value={queue.pendingActivityCount} />
+        <CountCell
+          emphasize
+          value={activityCountsUnavailable ? null : queue.pendingActivityCount}
+        />
         <TableCell className="px-2 py-2">
           <TemporalSparkline
             formatValue={(v) => `${v} active`}

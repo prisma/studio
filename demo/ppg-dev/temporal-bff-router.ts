@@ -1,4 +1,4 @@
-import { timingSafeEqual } from "node:crypto";
+import { createHmac, timingSafeEqual } from "node:crypto";
 
 import * as grpc from "@grpc/grpc-js";
 
@@ -15,6 +15,7 @@ import type {
   TemporalStartWorkflowInput,
 } from "../../data/temporal/types";
 import {
+  formatInvalidEnumMessage,
   isValidAdmissionScope,
   isWorkflowSortField,
   MAX_BULK_ITEMS,
@@ -30,13 +31,21 @@ import {
   validateBulkItems,
 } from "./temporal-bff";
 
+export const TEMPORAL_BFF_SESSION_COOKIE = "studio_temporal_session";
+
 export interface TemporalBffRouterOptions {
-  /** Explicitly opt into unauthenticated remote access even with external credentials. */
+  /** Explicitly opt into unauthenticated remote access for protected deployments. */
   allowRemoteUnauthenticated?: boolean;
   /** Optional custom caller authorization check (returns true to allow). */
   authorize?: (request: Request) => boolean | Promise<boolean>;
-  /** Shared bearer token required on `Authorization: Bearer <token>`. */
+  /** Shared bearer token required on `Authorization: Bearer <token>` or same-origin session cookie. */
   authToken?: string;
+  /** Optional callback returning the peer socket IP address from the HTTP listener. */
+  getPeerIp?: (request: Request) => string | null | undefined;
+  /** Peer socket IP address from the HTTP listener (e.g. `server.requestIP(request)?.address`). */
+  peerAddress?: string | null;
+  /** Optional per-process secret mixed into the HMAC session cookie value. */
+  sessionSecret?: string;
 }
 
 function badRequest(message: string): Error {
@@ -96,41 +105,159 @@ function validateOptionalArgs(
   return value as unknown[];
 }
 
-function isLoopbackHostname(hostname: string): boolean {
-  const lower = hostname.toLowerCase();
-  return (
-    lower === "localhost" ||
-    lower === "127.0.0.1" ||
-    lower === "::1" ||
-    lower === "[::1]"
-  );
+function isLoopbackIp(address: string | null | undefined): boolean {
+  if (!address) {
+    return false;
+  }
+  let normalized = address.trim().toLowerCase();
+  if (normalized.startsWith("[") && normalized.endsWith("]")) {
+    normalized = normalized.slice(1, -1);
+  }
+  if (normalized.startsWith("::ffff:")) {
+    const mapped = normalized.slice("::ffff:".length);
+    if (mapped.includes(".")) {
+      normalized = mapped;
+    } else {
+      const parts = mapped.split(":");
+      if (
+        parts.length === 2 &&
+        /^[0-9a-f]{1,4}$/.test(parts[0]!) &&
+        /^[0-9a-f]{1,4}$/.test(parts[1]!)
+      ) {
+        const hi = Number.parseInt(parts[0]!, 16);
+        const lo = Number.parseInt(parts[1]!, 16);
+        return hi >= 0x7f00 && hi <= 0x7fff && lo >= 0 && lo <= 0xffff;
+      }
+      return false;
+    }
+  }
+  if (
+    normalized === "::1" ||
+    /^0{1,4}(?::0{1,4}){6}:0{0,3}1$/.test(normalized)
+  ) {
+    return true;
+  }
+  const octets = normalized.split(".");
+  if (octets.length === 4) {
+    const nums = octets.map((part) =>
+      /^\d{1,3}$/.test(part) ? Number(part) : Number.NaN,
+    );
+    return (
+      nums.every((n) => Number.isInteger(n) && n >= 0 && n <= 255) &&
+      nums[0] === 127
+    );
+  }
+  return false;
+}
+
+function timingSafeStringEqual(actual: string, expected: string): boolean {
+  const actualBuf = Buffer.from(actual, "utf8");
+  const expectedBuf = Buffer.from(expected, "utf8");
+  if (actualBuf.length !== expectedBuf.length) {
+    return false;
+  }
+  return timingSafeEqual(actualBuf, expectedBuf);
+}
+
+function extractBearerToken(authorizationHeader: string | null): string | null {
+  if (!authorizationHeader) {
+    return null;
+  }
+  const match = authorizationHeader.match(/^Bearer\s+(.+)$/i);
+  return match?.[1]?.trim() || null;
 }
 
 function bearerMatches(
   authorizationHeader: string | null,
   expectedToken: string,
 ): boolean {
-  if (!authorizationHeader) {
+  const actual = extractBearerToken(authorizationHeader);
+  if (!actual) {
     return false;
   }
-  const match = authorizationHeader.match(/^Bearer\s+(.+)$/i);
-  if (!match?.[1]) {
-    return false;
-  }
-  const actual = Buffer.from(match[1].trim(), "utf8");
-  const expected = Buffer.from(expectedToken, "utf8");
-  if (actual.length !== expected.length) {
-    return false;
-  }
-  return timingSafeEqual(actual, expected);
+  return timingSafeStringEqual(actual, expectedToken);
 }
 
-async function authorizeTemporalBffRequest(
-  client: TemporalGrpcBffClient,
+function readCookieValue(
+  cookieHeader: string | null,
+  cookieName: string,
+): string | null {
+  if (!cookieHeader) {
+    return null;
+  }
+  for (const part of cookieHeader.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx <= 0) {
+      continue;
+    }
+    const name = part.slice(0, idx).trim();
+    if (name === cookieName) {
+      return part.slice(idx + 1).trim();
+    }
+  }
+  return null;
+}
+
+export function createTemporalSessionCookieToken(
+  authToken: string,
+  sessionSecret = "",
+): string {
+  return createHmac("sha256", authToken)
+    .update(`studio-temporal-bff-session:v1:${sessionSecret}`)
+    .digest("base64url");
+}
+
+export function buildTemporalSessionSetCookieHeader(
+  authToken: string,
+  options: { clear?: boolean; secure?: boolean; sessionSecret?: string } = {},
+): string {
+  const parts = [
+    options.clear
+      ? `${TEMPORAL_BFF_SESSION_COOKIE}=`
+      : `${TEMPORAL_BFF_SESSION_COOKIE}=${createTemporalSessionCookieToken(authToken, options.sessionSecret)}`,
+    "Path=/",
+    "HttpOnly",
+    "SameSite=Strict",
+  ];
+  if (options.clear) {
+    parts.push("Max-Age=0");
+  }
+  if (options.secure) {
+    parts.push("Secure");
+  }
+  return parts.join("; ");
+}
+
+export function isTemporalBffRequestAuthenticated(
   request: Request,
-  url: URL,
-  options: TemporalBffRouterOptions = {},
-): Promise<Response | null> {
+  expectedToken: string,
+  sessionSecret?: string,
+): boolean {
+  if (bearerMatches(request.headers.get("authorization"), expectedToken)) {
+    return true;
+  }
+  const cookieValue = readCookieValue(
+    request.headers.get("cookie"),
+    TEMPORAL_BFF_SESSION_COOKIE,
+  );
+  if (!cookieValue) {
+    return false;
+  }
+  const expectedCookie = createTemporalSessionCookieToken(
+    expectedToken,
+    sessionSecret,
+  );
+  return timingSafeStringEqual(cookieValue, expectedCookie);
+}
+
+function isSecureRequest(request: Request, url: URL): boolean {
+  return (
+    url.protocol === "https:" ||
+    request.headers.get("x-forwarded-proto")?.toLowerCase() === "https"
+  );
+}
+
+function checkSameOriginGuards(request: Request, url: URL): Response | null {
   const origin = request.headers.get("origin");
   if (origin && origin !== url.origin) {
     return Response.json(
@@ -147,6 +274,28 @@ async function authorizeTemporalBffRequest(
     );
   }
 
+  return null;
+}
+
+function resolveConfiguredBffToken(options: TemporalBffRouterOptions): string {
+  return (
+    options.authToken?.trim() ||
+    process.env.STUDIO_TEMPORAL_BFF_TOKEN?.trim() ||
+    ""
+  );
+}
+
+async function authorizeTemporalBffRequest(
+  _client: TemporalGrpcBffClient,
+  request: Request,
+  url: URL,
+  options: TemporalBffRouterOptions = {},
+): Promise<Response | null> {
+  const sameOriginFailure = checkSameOriginGuards(request, url);
+  if (sameOriginFailure) {
+    return sameOriginFailure;
+  }
+
   if (options.authorize) {
     const allowed = await options.authorize(request);
     if (!allowed) {
@@ -155,12 +304,15 @@ async function authorizeTemporalBffRequest(
     return null;
   }
 
-  const configuredToken =
-    options.authToken?.trim() ||
-    process.env.STUDIO_TEMPORAL_BFF_TOKEN?.trim() ||
-    "";
+  const configuredToken = resolveConfiguredBffToken(options);
   if (configuredToken.length > 0) {
-    if (!bearerMatches(request.headers.get("authorization"), configuredToken)) {
+    if (
+      !isTemporalBffRequestAuthenticated(
+        request,
+        configuredToken,
+        options.sessionSecret,
+      )
+    ) {
       return Response.json(
         { error: "Missing or invalid Temporal BFF authorization token" },
         { status: 401 },
@@ -173,19 +325,19 @@ async function authorizeTemporalBffRequest(
     options.allowRemoteUnauthenticated === true ||
     process.env.STUDIO_TEMPORAL_ALLOW_REMOTE_UNAUTH === "1";
 
-  if (
-    !allowRemoteUnauth &&
-    typeof client.hasExternalCredentials === "function" &&
-    client.hasExternalCredentials()
-  ) {
+  if (!allowRemoteUnauth) {
     const forwarded =
       request.headers.has("x-forwarded-for") ||
       request.headers.has("forwarded");
-    if (forwarded || !isLoopbackHostname(url.hostname)) {
+    const peerIp =
+      options.getPeerIp !== undefined
+        ? options.getPeerIp(request)
+        : options.peerAddress;
+    if (forwarded || !isLoopbackIp(peerIp)) {
       return Response.json(
         {
           error:
-            "External Temporal credentials require caller authorization (set STUDIO_TEMPORAL_BFF_TOKEN) or local loopback access.",
+            "Temporal BFF access requires trusted loopback access or caller authorization (set STUDIO_TEMPORAL_BFF_TOKEN).",
         },
         { status: 401 },
       );
@@ -193,6 +345,109 @@ async function authorizeTemporalBffRequest(
   }
 
   return null;
+}
+
+async function handleSessionRoute(
+  request: Request,
+  url: URL,
+  options: TemporalBffRouterOptions = {},
+): Promise<Response> {
+  const sameOriginFailure = checkSameOriginGuards(request, url);
+  if (sameOriginFailure) {
+    return sameOriginFailure;
+  }
+
+  const configuredToken = resolveConfiguredBffToken(options);
+  const secure = isSecureRequest(request, url);
+
+  if (request.method === "DELETE") {
+    return Response.json(
+      { ok: true },
+      {
+        headers: {
+          "Set-Cookie": buildTemporalSessionSetCookieHeader(configuredToken, {
+            clear: true,
+            secure,
+            sessionSecret: options.sessionSecret,
+          }),
+        },
+      },
+    );
+  }
+
+  if (request.method !== "POST") {
+    return Response.json({ error: "Method Not Allowed" }, { status: 405 });
+  }
+
+  if (configuredToken.length === 0) {
+    return Response.json({ authenticated: true, tokenRequired: false });
+  }
+
+  const contentType = request.headers.get("content-type")?.toLowerCase() ?? "";
+  const isFormSubmission = contentType.includes(
+    "application/x-www-form-urlencoded",
+  );
+  let submittedToken = extractBearerToken(request.headers.get("authorization"));
+
+  if (!submittedToken) {
+    if (isFormSubmission) {
+      let rawBody: string;
+      try {
+        rawBody = await request.text();
+      } catch {
+        throw badRequest("Failed to read request body");
+      }
+      const params = new URLSearchParams(rawBody);
+      submittedToken = params.get("token")?.trim() || null;
+    } else {
+      const body = await readJsonObject(request, { allowEmpty: true });
+      if (body.token !== undefined && typeof body.token !== "string") {
+        throw badRequest("token must be a string");
+      }
+      submittedToken =
+        typeof body.token === "string" ? body.token.trim() || null : null;
+    }
+  }
+
+  if (
+    !submittedToken ||
+    !timingSafeStringEqual(submittedToken, configuredToken)
+  ) {
+    if (isFormSubmission) {
+      return new Response(null, {
+        headers: { Location: "/?temporalAuthError=1" },
+        status: 303,
+      });
+    }
+    return Response.json(
+      { error: "Missing or invalid Temporal BFF authorization token" },
+      { status: 401 },
+    );
+  }
+
+  const setCookie = buildTemporalSessionSetCookieHeader(configuredToken, {
+    secure,
+    sessionSecret: options.sessionSecret,
+  });
+
+  if (isFormSubmission) {
+    return new Response(null, {
+      headers: {
+        Location: "/",
+        "Set-Cookie": setCookie,
+      },
+      status: 303,
+    });
+  }
+
+  return Response.json(
+    { authenticated: true, ok: true },
+    {
+      headers: {
+        "Set-Cookie": setCookie,
+      },
+    },
+  );
 }
 
 export function formatGrpcError(err: unknown): string {
@@ -240,6 +495,10 @@ export async function handleTemporalBffRequest(
   options?: TemporalBffRouterOptions,
 ): Promise<Response> {
   try {
+    if (subPath === "/v1/session") {
+      return await handleSessionRoute(request, url, options);
+    }
+
     const authFailure = await authorizeTemporalBffRequest(
       client,
       request,
@@ -305,7 +564,10 @@ export async function handleTemporalBffRequest(
         ) {
           return Response.json(
             {
-              error: `Unsupported Workflow ID reuse policy: ${String(body.idReusePolicy)}`,
+              error: formatInvalidEnumMessage(
+                "Unsupported Workflow ID reuse policy",
+                body.idReusePolicy,
+              ),
             },
             { status: 400 },
           );
@@ -335,7 +597,12 @@ export async function handleTemporalBffRequest(
         !VALID_BULK_ACTIONS.has(body.action)
       ) {
         return Response.json(
-          { error: `Unsupported bulk action: ${String(body.action)}` },
+          {
+            error: formatInvalidEnumMessage(
+              "Unsupported bulk action",
+              body.action,
+            ),
+          },
           { status: 400 },
         );
       }
@@ -385,7 +652,12 @@ export async function handleTemporalBffRequest(
           !VALID_BULK_ACTIONS.has(body.action)
         ) {
           return Response.json(
-            { error: `Unsupported bulk action: ${String(body.action)}` },
+            {
+              error: formatInvalidEnumMessage(
+                "Unsupported bulk action",
+                body.action,
+              ),
+            },
             { status: 400 },
           );
         }
@@ -496,7 +768,10 @@ export async function handleTemporalBffRequest(
         ) {
           return Response.json(
             {
-              error: `Unsupported activity operation: ${String(body.operation)}`,
+              error: formatInvalidEnumMessage(
+                "Unsupported activity operation",
+                body.operation,
+              ),
             },
             { status: 400 },
           );
@@ -684,7 +959,12 @@ export async function handleTemporalBffRequest(
         !VALID_BULK_SCHEDULE_ACTIONS.has(body.action)
       ) {
         return Response.json(
-          { error: `Unsupported bulk schedule action: ${String(body.action)}` },
+          {
+            error: formatInvalidEnumMessage(
+              "Unsupported bulk schedule action",
+              body.action,
+            ),
+          },
           { status: 400 },
         );
       }
@@ -732,7 +1012,10 @@ export async function handleTemporalBffRequest(
         ) {
           return Response.json(
             {
-              error: `Unsupported schedule patch action: ${String(body.action)}`,
+              error: formatInvalidEnumMessage(
+                "Unsupported schedule patch action",
+                body.action,
+              ),
             },
             { status: 400 },
           );
@@ -900,7 +1183,12 @@ export async function handleTemporalBffRequest(
           !VALID_ADMISSION_CLASSES.has(body.class)
         ) {
           return Response.json(
-            { error: `Unsupported admission class: ${String(body.class)}` },
+            {
+              error: formatInvalidEnumMessage(
+                "Unsupported admission class",
+                body.class,
+              ),
+            },
             { status: 400 },
           );
         }
@@ -909,14 +1197,23 @@ export async function handleTemporalBffRequest(
           !VALID_ADMISSION_MODES.has(body.mode)
         ) {
           return Response.json(
-            { error: `Unsupported admission mode: ${String(body.mode)}` },
+            {
+              error: formatInvalidEnumMessage(
+                "Unsupported admission mode",
+                body.mode,
+              ),
+            },
             { status: 400 },
           );
         }
         if (body.scope !== undefined && !isValidAdmissionScope(body.scope)) {
           return Response.json(
             {
-              error: `Invalid admission scope: ${String(body.scope)}. Expected "server" or "shard:<n>".`,
+              error: formatInvalidEnumMessage(
+                "Invalid admission scope",
+                body.scope,
+                '. Expected "server" or "shard:<n>".',
+              ),
             },
             { status: 400 },
           );
@@ -959,14 +1256,23 @@ export async function handleTemporalBffRequest(
           !VALID_ADMISSION_CLASSES.has(body.class)
         ) {
           return Response.json(
-            { error: `Unsupported admission class: ${String(body.class)}` },
+            {
+              error: formatInvalidEnumMessage(
+                "Unsupported admission class",
+                body.class,
+              ),
+            },
             { status: 400 },
           );
         }
         if (body.scope !== undefined && !isValidAdmissionScope(body.scope)) {
           return Response.json(
             {
-              error: `Invalid admission scope: ${String(body.scope)}. Expected "server" or "shard:<n>".`,
+              error: formatInvalidEnumMessage(
+                "Invalid admission scope",
+                body.scope,
+                '. Expected "server" or "shard:<n>".',
+              ),
             },
             { status: 400 },
           );

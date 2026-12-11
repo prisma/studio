@@ -3,6 +3,7 @@ import * as proto from "@temporalio/proto";
 
 import {
   buildExecutionDetail,
+  containsPayloadMarker,
   decodeFailure,
   decodePayloadMap,
   decodePayloads,
@@ -158,6 +159,16 @@ export function isValidAdmissionScope(value: unknown): value is string {
   );
 }
 
+export function formatInvalidEnumMessage(
+  label: string,
+  value: unknown,
+  suffix = "",
+): string {
+  return typeof value === "string"
+    ? `${label}: ${value}${suffix}`
+    : `${label} (expected a string)${suffix}`;
+}
+
 export function validateBulkItems(
   items: unknown,
   maxItems?: number,
@@ -215,13 +226,28 @@ function isLoopbackHost(addressOrUrl: string): boolean {
     const host = parsed.hostname.toLowerCase();
     return (
       host === "localhost" ||
-      host === "127.0.0.1" ||
       host === "::1" ||
-      host === "[::1]"
+      host === "[::1]" ||
+      /^127(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}$/.test(host)
     );
   } catch {
     return false;
   }
+}
+
+function secondsToProtoDuration(totalSeconds: number) {
+  const seconds = Math.trunc(totalSeconds);
+  const nanos = Math.round((totalSeconds - seconds) * 1_000_000_000);
+  if (nanos >= 1_000_000_000) {
+    return proto.google.protobuf.Duration.fromObject({
+      nanos: nanos - 1_000_000_000,
+      seconds: seconds + 1,
+    });
+  }
+  return proto.google.protobuf.Duration.fromObject({
+    ...(nanos > 0 ? { nanos } : {}),
+    seconds,
+  });
 }
 
 function isServerVersionAtLeast(
@@ -256,6 +282,21 @@ function containsEncodedPayloadMarker(value: unknown): boolean {
   }
   return Object.values(value).some((entry) =>
     containsEncodedPayloadMarker(entry),
+  );
+}
+
+function containsBinaryPayloadMarker(value: unknown): boolean {
+  if (value === null || typeof value !== "object") {
+    return false;
+  }
+  if (Array.isArray(value)) {
+    return value.some((item) => containsBinaryPayloadMarker(item));
+  }
+  if (Object.hasOwn(value, "$binaryPayload")) {
+    return true;
+  }
+  return Object.values(value).some((entry) =>
+    containsBinaryPayloadMarker(entry),
   );
 }
 
@@ -489,6 +530,7 @@ const MATCHING_RUNS_MAX_PAGES = 50;
 const MATCHING_RUNS_DEADLINE_MS = 20_000;
 const ATTENTION_DESCRIBE_BUDGET_MS = 20_000;
 const SCHEDULE_ENRICH_DEADLINE_MS = 20_000;
+const TASK_QUEUES_SCHEDULE_SCAN_DEADLINE_MS = 20_000;
 const MAX_SCHEDULE_SCAN_PAGES = 20;
 const DESCRIBE_TASK_QUEUE_BUDGET_MS = 15_000;
 const MAX_ACTIVE_BULK_JOBS = 20;
@@ -708,7 +750,11 @@ export class TemporalGrpcBffClient {
   #tooManyRuns = new Map<string, Remembered<null>>();
   #sortedSnapshots = new Map<
     string,
-    { runs: TemporalWorkflowExecution[]; takenAt: number }
+    {
+      runs: TemporalWorkflowExecution[];
+      sort: TemporalWorkflowSort;
+      takenAt: number;
+    }
   >();
   #historyCache = new Map<string, CachedRunHistory>();
   #clusterHistory: TemporalClusterHistorySample[] = [];
@@ -721,15 +767,17 @@ export class TemporalGrpcBffClient {
   >();
 
   constructor(config: TemporalBffConfig) {
-    if (
-      config.apiKey &&
-      config.apiKey.trim().length > 0 &&
-      !config.tls &&
-      !config.allowInsecureWithApiKey
-    ) {
-      throw new Error(
-        "Temporal API key authentication requires TLS (set tls: true / STUDIO_TEMPORAL_TLS=1)",
-      );
+    if (config.apiKey && config.apiKey.trim().length > 0 && !config.tls) {
+      if (!config.allowInsecureWithApiKey) {
+        throw new Error(
+          "Temporal API key authentication requires TLS (set tls: true / STUDIO_TEMPORAL_TLS=1)",
+        );
+      }
+      if (!isLoopbackHost(config.address)) {
+        throw new Error(
+          "allowInsecureWithApiKey is only permitted for loopback Temporal addresses (use tls: true for remote endpoints)",
+        );
+      }
     }
     this.#config = config;
     const creds = config.tls
@@ -866,6 +914,14 @@ export class TemporalGrpcBffClient {
     namespace: string,
     values: unknown[] | undefined,
   ): Promise<proto.temporal.api.common.v1.IPayloads | undefined> {
+    if (values !== undefined && containsPayloadMarker(values)) {
+      throw Object.assign(
+        new Error(
+          "Arguments contain binary or encoded payload display markers that cannot be submitted as JSON; replace them with plain JSON arguments.",
+        ),
+        { httpStatus: 400 },
+      );
+    }
     const plain = encodeJsonPayloads(values);
     const codec = this.#config.codec;
 
@@ -889,6 +945,14 @@ export class TemporalGrpcBffClient {
   ): Promise<
     Record<string, proto.temporal.api.common.v1.IPayload> | undefined
   > {
+    if (record !== undefined && containsPayloadMarker(record)) {
+      throw Object.assign(
+        new Error(
+          "Memo contains binary or encoded payload display markers that cannot be submitted as JSON.",
+        ),
+        { httpStatus: 400 },
+      );
+    }
     const plain = encodePayloadMap(record);
     const codec = this.#config.codec;
 
@@ -897,15 +961,23 @@ export class TemporalGrpcBffClient {
     }
 
     const entries = Object.entries(plain);
-    const encoded = await callCodec(
-      codec,
-      "encode",
-      namespace,
-      entries.map(([, payload]) => payload as RawTemporalPayload),
+    const encodedEntries = await Promise.all(
+      entries.map(async ([key, payload]) => {
+        const encoded = await callCodec(codec, "encode", namespace, [
+          payload as RawTemporalPayload,
+        ]);
+        if (encoded.length !== 1 || !encoded[0]) {
+          throw Object.assign(
+            new Error(
+              `Codec server returned ${encoded.length} payloads while encoding memo key "${key}" (expected 1)`,
+            ),
+            { httpStatus: 502 },
+          );
+        }
+        return [key, encoded[0]] as const;
+      }),
     );
-    return Object.fromEntries(
-      entries.map(([key], index) => [key, encoded[index]!]),
-    );
+    return Object.fromEntries(encodedEntries);
   }
 
   async getCapabilities(): Promise<TemporalCapabilities> {
@@ -1083,6 +1155,7 @@ export class TemporalGrpcBffClient {
           const list: TemporalNamespace[] = [];
           const seenTokens = new Set<string>();
           let nextPageToken: Uint8Array | undefined;
+          let completed = false;
 
           for (let page = 0; page < 50; page++) {
             const res = await this.unary(
@@ -1114,14 +1187,29 @@ export class TemporalGrpcBffClient {
             }
 
             if (!res.nextPageToken || res.nextPageToken.length === 0) {
+              completed = true;
               break;
             }
             const tokenKey = Buffer.from(res.nextPageToken).toString("base64");
             if (seenTokens.has(tokenKey)) {
-              break;
+              throw Object.assign(
+                new Error(
+                  "Namespace discovery did not complete: server repeated a pagination token.",
+                ),
+                { httpStatus: 503 },
+              );
             }
             seenTokens.add(tokenKey);
             nextPageToken = res.nextPageToken;
+          }
+
+          if (!completed) {
+            throw Object.assign(
+              new Error(
+                "Namespace discovery did not complete within the 50-page limit.",
+              ),
+              { httpStatus: 503 },
+            );
           }
 
           if (list.length > 0) {
@@ -1302,13 +1390,16 @@ export class TemporalGrpcBffClient {
     let pages = 0;
 
     do {
-      const remainingMs = deadline - Date.now();
-      if (pages >= MATCHING_RUNS_MAX_PAGES || remainingMs <= 0) {
+      if (pages >= MATCHING_RUNS_MAX_PAGES || deadline - Date.now() <= 0) {
         return { incompleteReason: "budget", runs: null };
       }
 
-      const page = await this.#withVisibilitySlot("list", () =>
-        this.unary(
+      const page = await this.#withVisibilitySlot("list", async () => {
+        const remainingMs = deadline - Date.now();
+        if (remainingMs <= 0) {
+          return null;
+        }
+        return await this.unary(
           "ListWorkflowExecutions",
           ws.ListWorkflowExecutionsRequest,
           ws.ListWorkflowExecutionsResponse,
@@ -1318,9 +1409,12 @@ export class TemporalGrpcBffClient {
             pageSize: SORTED_RUNS_PAGE_SIZE,
             query,
           },
-          Math.min(15_000, Math.max(500, remainingMs)),
-        ),
-      );
+          Math.min(15_000, remainingMs),
+        );
+      });
+      if (!page) {
+        return { incompleteReason: "budget", runs: null };
+      }
       pages++;
 
       for (const info of page.executions ?? []) {
@@ -1712,13 +1806,8 @@ export class TemporalGrpcBffClient {
             return [
               {
                 args,
-                // A payload that no codec decoded is a marker, not the value.
-                isEncoded: args.some(
-                  (arg) =>
-                    arg !== null &&
-                    typeof arg === "object" &&
-                    "$encodedPayload" in arg,
-                ),
+                // A binary or undecoded codec payload is a display marker, not editable JSON.
+                isEncoded: containsPayloadMarker(args),
                 runId: run.runId,
                 startTime: run.startTime,
                 status: run.status,
@@ -1993,13 +2082,11 @@ export class TemporalGrpcBffClient {
     deadline: number,
   ): Promise<{
     byActivityId: Map<string, string>;
-    byActivityType: Map<string, string>;
   }> {
     const byActivityId = new Map<string, string>();
-    const byActivityType = new Map<string, string>();
     const remainingMs = deadline - Date.now();
     if (remainingMs <= 0) {
-      return { byActivityId, byActivityType };
+      return { byActivityId };
     }
     const history = await this.unary(
       "GetWorkflowExecutionHistory",
@@ -2013,20 +2100,45 @@ export class TemporalGrpcBffClient {
       Math.min(5_000, Math.max(500, remainingMs)),
     ).catch(() => null);
 
+    // Track only still-open scheduled activities by scheduledEventId so an
+    // earlier completed activity that reused the same activityId cannot supply
+    // a stale queue for a pending activity scheduled beyond the first page.
+    const openByEventId = new Map<
+      number,
+      { activityId: string; queueName: string }
+    >();
+
     for (const event of history?.history?.events ?? []) {
       const scheduled = event.activityTaskScheduledEventAttributes;
-      const queueName = scheduled?.taskQueue?.name;
-      if (!queueName) {
+      if (scheduled) {
+        const queueName = scheduled.taskQueue?.name;
+        const activityId = scheduled.activityId;
+        const eventId = toNumber(event.eventId);
+        if (queueName && activityId) {
+          if (eventId > 0) {
+            openByEventId.set(eventId, { activityId, queueName });
+          } else {
+            byActivityId.set(activityId, queueName);
+          }
+        }
         continue;
       }
-      if (scheduled.activityId) {
-        byActivityId.set(scheduled.activityId, queueName);
-      }
-      if (scheduled.activityType?.name) {
-        byActivityType.set(scheduled.activityType.name, queueName);
+
+      const closedScheduledId =
+        event.activityTaskCompletedEventAttributes?.scheduledEventId ??
+        event.activityTaskFailedEventAttributes?.scheduledEventId ??
+        event.activityTaskTimedOutEventAttributes?.scheduledEventId ??
+        event.activityTaskCanceledEventAttributes?.scheduledEventId;
+      if (closedScheduledId !== undefined && closedScheduledId !== null) {
+        openByEventId.delete(toNumber(closedScheduledId));
       }
     }
-    return { byActivityId, byActivityType };
+
+    for (const entry of openByEventId.values()) {
+      byActivityId.set(entry.activityId, entry.queueName);
+    }
+
+    return { byActivityId };
   }
 
   async #describeRunningSnapshot(namespace: string): Promise<
@@ -2048,6 +2160,7 @@ export class TemporalGrpcBffClient {
       }>;
       pendingWorkflowTasks: Array<{
         runId: string;
+        scheduledWaiting: boolean;
         taskQueue: string;
         waitingForWorker: boolean;
         workflowId: string;
@@ -2118,6 +2231,7 @@ export class TemporalGrpcBffClient {
         }> = [];
         const pendingWorkflowTasks: Array<{
           runId: string;
+          scheduledWaiting: boolean;
           taskQueue: string;
           waitingForWorker: boolean;
           workflowId: string;
@@ -2196,11 +2310,14 @@ export class TemporalGrpcBffClient {
 
             const task = described.pendingWorkflowTask;
             const taskScheduledAt = decodeTimestampIso(task?.scheduledTime);
-            const wfTaskWaitingForWorker = Boolean(
+            const wfTaskScheduled = Boolean(
               task &&
               task.state ===
                 enums.PendingWorkflowTaskState
-                  .PENDING_WORKFLOW_TASK_STATE_SCHEDULED &&
+                  .PENDING_WORKFLOW_TASK_STATE_SCHEDULED,
+            );
+            const wfTaskWaitingForWorker = Boolean(
+              wfTaskScheduled &&
               taskScheduledAt &&
               now - Date.parse(taskScheduledAt) > NO_WORKER_AFTER_MS,
             );
@@ -2208,6 +2325,7 @@ export class TemporalGrpcBffClient {
             if (task) {
               pendingWorkflowTasks.push({
                 runId: run.runId,
+                scheduledWaiting: wfTaskScheduled,
                 taskQueue: run.taskQueue,
                 waitingForWorker: wfTaskWaitingForWorker,
                 workflowId: run.workflowId,
@@ -2235,13 +2353,14 @@ export class TemporalGrpcBffClient {
             let historyQueues:
               | {
                   byActivityId: Map<string, string>;
-                  byActivityType: Map<string, string>;
                 }
               | undefined;
 
             if (
               runPendingActivities.some(
-                (activity) => !activity.activityOptions?.taskQueue?.name,
+                (activity) =>
+                  !activity.activityOptions?.taskQueue?.name &&
+                  Boolean(activity.activityId),
               )
             ) {
               historyQueues = await this.#resolveRunActivityQueues(
@@ -2265,7 +2384,6 @@ export class TemporalGrpcBffClient {
                 (activity.activityId
                   ? historyQueues?.byActivityId.get(activity.activityId)
                   : undefined) ||
-                historyQueues?.byActivityType.get(activityType) ||
                 undefined;
               const isRetrying = attempt > 1 || Boolean(activity.lastFailure);
               const isNoWorker =
@@ -2491,8 +2609,8 @@ export class TemporalGrpcBffClient {
         ? await this.#capabilitiesInFlight.catch(() => null)
         : null);
 
-    // Honor a sorted continuation token's original listing mode and snapshot
-    // even if capabilities or the background cache updated since page 1.
+    // Honor a sorted continuation token's original listing mode, sort, and
+    // snapshot even if capabilities or the background cache updated since page 1.
     if (sortedSnapshotMatch) {
       const snapshotId = sortedSnapshotMatch[1]!;
       const offset = Number(sortedSnapshotMatch[2]!);
@@ -2504,9 +2622,26 @@ export class TemporalGrpcBffClient {
         Date.now() - snapshot.takenAt > SORTED_SNAPSHOT_TTL_MS ||
         !sort
       ) {
-        this.#sortedSnapshots.delete(snapshotKey);
+        if (
+          !snapshot ||
+          Date.now() - snapshot.takenAt > SORTED_SNAPSHOT_TTL_MS
+        ) {
+          this.#sortedSnapshots.delete(snapshotKey);
+        }
         throw Object.assign(
           new Error("Pagination snapshot expired; restart from page 1"),
+          { httpStatus: 409 },
+        );
+      }
+
+      if (
+        sort.field !== snapshot.sort.field ||
+        sort.direction !== snapshot.sort.direction
+      ) {
+        throw Object.assign(
+          new Error(
+            "Pagination token does not match the requested sort; restart from page 1",
+          ),
           { httpStatus: 409 },
         );
       }
@@ -2515,7 +2650,7 @@ export class TemporalGrpcBffClient {
       this.#sortedSnapshots.delete(snapshotKey);
       this.#sortedSnapshots.set(snapshotKey, snapshot);
 
-      const sortedRuns = sortWorkflowRuns(snapshot.runs, sort);
+      const sortedRuns = snapshot.runs;
       const countsByStatus: Partial<Record<TemporalWorkflowStatus, number>> =
         {};
 
@@ -2554,16 +2689,19 @@ export class TemporalGrpcBffClient {
       : null;
 
     if (effectiveSort && matching?.value) {
-      const snapshotId = matching.snapshotId ?? crypto.randomUUID().slice(0, 8);
+      const sortedRuns = sortWorkflowRuns(matching.value, effectiveSort);
+      const snapshotId = crypto.randomUUID().slice(0, 8);
       const snapshotKey = `${namespace}\n${query}\n${snapshotId}`;
       setBoundedMap(
         this.#sortedSnapshots,
         snapshotKey,
-        { runs: matching.value, takenAt: matching.takenAt },
+        {
+          runs: sortedRuns,
+          sort: { ...effectiveSort },
+          takenAt: matching.takenAt,
+        },
         SORTED_SNAPSHOT_MAX_KEPT,
       );
-
-      const sortedRuns = sortWorkflowRuns(matching.value, effectiveSort);
       const countsByStatus: Partial<Record<TemporalWorkflowStatus, number>> =
         {};
 
@@ -3038,7 +3176,10 @@ export class TemporalGrpcBffClient {
     ) {
       throw Object.assign(
         new Error(
-          `Unsupported Workflow ID reuse policy: ${String(input.idReusePolicy)}`,
+          formatInvalidEnumMessage(
+            "Unsupported Workflow ID reuse policy",
+            input.idReusePolicy,
+          ),
         ),
         { httpStatus: 400 },
       );
@@ -3328,7 +3469,9 @@ export class TemporalGrpcBffClient {
   ): Promise<TemporalBulkActionResponse> {
     if (!VALID_BULK_ACTIONS.has(req.action)) {
       throw Object.assign(
-        new Error(`Unsupported bulk action: ${String(req.action)}`),
+        new Error(
+          formatInvalidEnumMessage("Unsupported bulk action", req.action),
+        ),
         { httpStatus: 400 },
       );
     }
@@ -3406,7 +3549,9 @@ export class TemporalGrpcBffClient {
             );
           } else {
             throw Object.assign(
-              new Error(`Unsupported bulk action: ${String(req.action)}`),
+              new Error(
+                formatInvalidEnumMessage("Unsupported bulk action", req.action),
+              ),
               { httpStatus: 400 },
             );
           }
@@ -3520,7 +3665,12 @@ export class TemporalGrpcBffClient {
       );
     } else {
       throw Object.assign(
-        new Error(`Unsupported activity operation: ${String(args.operation)}`),
+        new Error(
+          formatInvalidEnumMessage(
+            "Unsupported activity operation",
+            args.operation,
+          ),
+        ),
         { httpStatus: 400 },
       );
     }
@@ -3597,7 +3747,9 @@ export class TemporalGrpcBffClient {
   ): Promise<TemporalBulkJob> {
     if (!VALID_BULK_ACTIONS.has(req.action)) {
       throw Object.assign(
-        new Error(`Unsupported bulk action: ${String(req.action)}`),
+        new Error(
+          formatInvalidEnumMessage("Unsupported bulk action", req.action),
+        ),
         { httpStatus: 400 },
       );
     }
@@ -3804,10 +3956,27 @@ export class TemporalGrpcBffClient {
 
   async listSchedules(
     namespace: string,
-    options: { nextPageToken?: string; pageSize?: number } = {},
+    options: {
+      deadlineMs?: number;
+      nextPageToken?: string;
+      pageSize?: number;
+    } = {},
   ): Promise<TemporalListSchedulesResponse> {
     const pageSize = Math.min(200, Math.max(1, options.pageSize ?? 100));
     const readPage = async (): Promise<TemporalListSchedulesResponse> => {
+      const deadline =
+        options.deadlineMs ?? Date.now() + SCHEDULE_ENRICH_DEADLINE_MS;
+      const listRemainingMs = deadline - Date.now();
+      if (listRemainingMs <= 0) {
+        return {
+          ...(options.nextPageToken
+            ? { nextPageToken: options.nextPageToken }
+            : {}),
+          partialDetails: true,
+          schedules: [],
+        } as TemporalListSchedulesResponse;
+      }
+
       const res = await this.unary(
         "ListSchedules",
         ws.ListSchedulesRequest,
@@ -3819,6 +3988,7 @@ export class TemporalGrpcBffClient {
             ? { nextPageToken: Buffer.from(options.nextPageToken, "base64") }
             : {}),
         },
+        Math.min(15_000, Math.max(1, listRemainingMs)),
       );
 
       const entries = (res.schedules ?? []).filter((entry) =>
@@ -3827,7 +3997,6 @@ export class TemporalGrpcBffClient {
       const summaries: Array<
         TemporalScheduleSummary & { detailPartial?: boolean }
       > = [];
-      const deadline = Date.now() + SCHEDULE_ENRICH_DEADLINE_MS;
       let partialDetails = false;
 
       const buildFallbackSummary = (
@@ -3880,7 +4049,7 @@ export class TemporalGrpcBffClient {
               ws.DescribeScheduleRequest,
               ws.DescribeScheduleResponse,
               { namespace, scheduleId },
-              Math.min(10_000, Math.max(500, remainingMs)),
+              Math.min(10_000, Math.max(1, remainingMs)),
             );
             summaries.push(mapScheduleSummary(scheduleId, desc));
           } catch {
@@ -3902,7 +4071,11 @@ export class TemporalGrpcBffClient {
       } as TemporalListSchedulesResponse;
     };
 
-    if (!options.nextPageToken && pageSize === 100) {
+    if (
+      !options.nextPageToken &&
+      pageSize === 100 &&
+      options.deadlineMs === undefined
+    ) {
       return (
         await this.#remember(
           `schedules\n${namespace}`,
@@ -3936,8 +4109,10 @@ export class TemporalGrpcBffClient {
         .length > 0;
 
     const summary = mapScheduleSummary(scheduleId, desc);
-    if (argsStillEncoded) {
-      // Do not surface $encodedPayload markers as editable arguments.
+    const argsContainBinary = containsBinaryPayloadMarker(summary.workflowArgs);
+    const argsUneditable = argsStillEncoded || argsContainBinary;
+    if (argsUneditable) {
+      // Do not surface $encodedPayload or $binaryPayload markers as editable arguments.
       summary.workflowArgs = undefined;
     }
 
@@ -3967,7 +4142,8 @@ export class TemporalGrpcBffClient {
 
     return {
       ...summary,
-      ...(argsStillEncoded ? { argsEncoded: true } : {}),
+      ...(argsContainBinary ? { argsBinary: true } : {}),
+      ...(argsUneditable ? { argsEncoded: true } : {}),
       catchupWindowSeconds: decodeDurationSeconds(
         policies?.catchupWindow as never,
       ),
@@ -4029,16 +4205,12 @@ export class TemporalGrpcBffClient {
       const intervalSec = Math.max(10, input.intervalSeconds ?? 300);
       spec.interval = [
         {
-          interval: proto.google.protobuf.Duration.fromObject({
-            seconds: intervalSec,
-          }),
+          interval: secondsToProtoDuration(intervalSec),
         },
       ];
     }
     if (input.jitterSeconds && input.jitterSeconds > 0) {
-      spec.jitter = proto.google.protobuf.Duration.fromObject({
-        seconds: input.jitterSeconds,
-      });
+      spec.jitter = secondsToProtoDuration(input.jitterSeconds);
     }
     if (input.timezone && input.timezone.trim().length > 0) {
       spec.timezoneName = input.timezone.trim();
@@ -4056,9 +4228,7 @@ export class TemporalGrpcBffClient {
       policies: {
         ...(input.catchupWindowSeconds
           ? {
-              catchupWindow: proto.google.protobuf.Duration.fromObject({
-                seconds: input.catchupWindowSeconds,
-              }),
+              catchupWindow: secondsToProtoDuration(input.catchupWindowSeconds),
             }
           : {}),
         overlapPolicy: overlapPolicyToEnum(input.overlapPolicy ?? "SKIP"),
@@ -4117,6 +4287,53 @@ export class TemporalGrpcBffClient {
           { httpStatus: 400 },
         );
       }
+      if (containsBinaryPayloadMarker(input.args)) {
+        throw Object.assign(
+          new Error(
+            "Cannot save $binaryPayload display markers as schedule arguments; omit args to preserve existing binary payloads or enter replacement values.",
+          ),
+          { httpStatus: 400 },
+        );
+      }
+    }
+
+    let suppliedConflictToken: Buffer | undefined;
+    if (
+      Object.hasOwn(input, "conflictToken") &&
+      input.conflictToken !== undefined
+    ) {
+      if (typeof input.conflictToken !== "string") {
+        throw Object.assign(
+          new Error(
+            "conflictToken must be a non-empty base64 string when provided",
+          ),
+          { httpStatus: 400 },
+        );
+      }
+      const trimmedToken = input.conflictToken.trim();
+      const compactToken = trimmedToken.replace(/\s+/g, "");
+      if (
+        compactToken.length === 0 ||
+        compactToken.length % 4 === 1 ||
+        !/^[A-Za-z0-9+/]+={0,2}$/.test(compactToken)
+      ) {
+        throw Object.assign(
+          new Error(
+            "conflictToken must be a valid non-empty base64 string when provided",
+          ),
+          { httpStatus: 400 },
+        );
+      }
+      const decodedToken = Buffer.from(compactToken, "base64");
+      if (decodedToken.length === 0) {
+        throw Object.assign(
+          new Error(
+            "conflictToken must be a valid non-empty base64 string when provided",
+          ),
+          { httpStatus: 400 },
+        );
+      }
+      suppliedConflictToken = decodedToken;
     }
 
     const current = await this.unary(
@@ -4127,15 +4344,11 @@ export class TemporalGrpcBffClient {
     );
 
     let conflictToken = current.conflictToken;
-    if (
-      typeof input.conflictToken === "string" &&
-      input.conflictToken.length > 0
-    ) {
-      const expectedToken = Buffer.from(input.conflictToken, "base64");
+    if (suppliedConflictToken) {
       if (
         current.conflictToken &&
         current.conflictToken.length > 0 &&
-        !Buffer.from(current.conflictToken).equals(expectedToken)
+        !Buffer.from(current.conflictToken).equals(suppliedConflictToken)
       ) {
         throw Object.assign(
           new Error(
@@ -4144,7 +4357,7 @@ export class TemporalGrpcBffClient {
           { httpStatus: 409 },
         );
       }
-      conflictToken = expectedToken;
+      conflictToken = suppliedConflictToken;
     }
 
     const existingSpec = current.schedule?.spec;
@@ -4167,18 +4380,14 @@ export class TemporalGrpcBffClient {
         const intervalSec = Math.max(10, input.intervalSeconds ?? 300);
         nextSpec.interval = [
           {
-            interval: proto.google.protobuf.Duration.fromObject({
-              seconds: intervalSec,
-            }),
+            interval: secondsToProtoDuration(intervalSec),
           },
         ];
       }
     }
     if (input.jitterSeconds !== undefined) {
       if (input.jitterSeconds > 0) {
-        nextSpec.jitter = proto.google.protobuf.Duration.fromObject({
-          seconds: input.jitterSeconds,
-        });
+        nextSpec.jitter = secondsToProtoDuration(input.jitterSeconds);
       } else {
         delete nextSpec.jitter;
       }
@@ -4230,9 +4439,7 @@ export class TemporalGrpcBffClient {
       ...(input.catchupWindowSeconds !== undefined
         ? input.catchupWindowSeconds > 0
           ? {
-              catchupWindow: proto.google.protobuf.Duration.fromObject({
-                seconds: input.catchupWindowSeconds,
-              }),
+              catchupWindow: secondsToProtoDuration(input.catchupWindowSeconds),
             }
           : { catchupWindow: undefined }
         : {}),
@@ -4275,7 +4482,12 @@ export class TemporalGrpcBffClient {
   ): Promise<{ ok: true }> {
     if (!VALID_SCHEDULE_PATCH_ACTIONS.has(input.action)) {
       throw Object.assign(
-        new Error(`Unsupported schedule patch action: ${String(input.action)}`),
+        new Error(
+          formatInvalidEnumMessage(
+            "Unsupported schedule patch action",
+            input.action,
+          ),
+        ),
         { httpStatus: 400 },
       );
     }
@@ -4353,7 +4565,12 @@ export class TemporalGrpcBffClient {
   ): Promise<TemporalBulkScheduleResponse> {
     if (!VALID_BULK_SCHEDULE_ACTIONS.has(req.action)) {
       throw Object.assign(
-        new Error(`Unsupported bulk schedule action: ${String(req.action)}`),
+        new Error(
+          formatInvalidEnumMessage(
+            "Unsupported bulk schedule action",
+            req.action,
+          ),
+        ),
         { httpStatus: 400 },
       );
     }
@@ -4416,12 +4633,17 @@ export class TemporalGrpcBffClient {
       TemporalScheduleSummary & { detailPartial?: boolean }
     > = [];
     const seenTokens = new Set<string>();
+    const deadline = Date.now() + TASK_QUEUES_SCHEDULE_SCAN_DEADLINE_MS;
     let nextPageToken: string | undefined;
     let complete = true;
 
     for (let page = 0; page < MAX_SCHEDULE_SCAN_PAGES; page++) {
+      if (deadline - Date.now() <= 0) {
+        return { complete: false, schedules };
+      }
       try {
         const res = (await this.listSchedules(namespace, {
+          deadlineMs: deadline,
           ...(nextPageToken ? { nextPageToken } : {}),
           pageSize: 100,
         })) as TemporalListSchedulesResponse & { partialDetails?: boolean };
@@ -4477,6 +4699,12 @@ export class TemporalGrpcBffClient {
 
   async #computeTaskQueues(namespace: string): Promise<{
     response: TemporalTaskQueuesResponse & {
+      activityObservation: {
+        checkedRunning: number;
+        failedChecks: number;
+        status: "complete" | "partial" | "unavailable";
+        totalRunning: number;
+      };
       pollersComplete: boolean;
       probedQueueCount: number;
       schedulesComplete: boolean;
@@ -4511,6 +4739,40 @@ export class TemporalGrpcBffClient {
       ).executions;
     const counted = all.value ? all : running?.value ? running : null;
     const snapshot = runningSnapshot?.value ?? null;
+    const observedRunningCount = runs.filter(
+      (run) => run.status === "Running",
+    ).length;
+    const activityObservation: {
+      checkedRunning: number;
+      failedChecks: number;
+      status: "complete" | "partial" | "unavailable";
+      totalRunning: number;
+    } = (() => {
+      if (!snapshot) {
+        return {
+          checkedRunning: 0,
+          failedChecks: Math.max(1, observedRunningCount),
+          status: "unavailable",
+          totalRunning: observedRunningCount,
+        };
+      }
+      const describeIncomplete =
+        snapshot.failedChecks > 0 ||
+        snapshot.totalRunningPartial ||
+        snapshot.checkedRunning < snapshot.totalRunning;
+      const status: "complete" | "partial" | "unavailable" =
+        snapshot.totalRunning > 0 && snapshot.checkedRunning === 0
+          ? "unavailable"
+          : describeIncomplete
+            ? "partial"
+            : "complete";
+      return {
+        checkedRunning: snapshot.checkedRunning,
+        failedChecks: snapshot.failedChecks,
+        status,
+        totalRunning: snapshot.totalRunning,
+      };
+    })();
 
     const queueMap = new Map<string, TemporalTaskQueueSummary>();
     const typeCounts = new Map<string, Map<string, number>>();
@@ -4608,15 +4870,17 @@ export class TemporalGrpcBffClient {
     let unresolvedPendingActivityCount = 0;
     let unresolvedRetryingActivityCount = 0;
     const waitingWorkflowTasksByQueue = new Map<string, number>();
-    const pendingWorkflowTasksByQueue = new Map<string, number>();
+    const scheduledWorkflowTasksByQueue = new Map<string, number>();
     const waitingActivitiesByQueue = new Map<string, number>();
     const scheduledActivitiesByQueue = new Map<string, number>();
 
     for (const wfTask of snapshot?.pendingWorkflowTasks ?? []) {
-      pendingWorkflowTasksByQueue.set(
-        wfTask.taskQueue,
-        (pendingWorkflowTasksByQueue.get(wfTask.taskQueue) ?? 0) + 1,
-      );
+      if (wfTask.scheduledWaiting) {
+        scheduledWorkflowTasksByQueue.set(
+          wfTask.taskQueue,
+          (scheduledWorkflowTasksByQueue.get(wfTask.taskQueue) ?? 0) + 1,
+        );
+      }
       if (wfTask.waitingForWorker) {
         waitingWorkflowTasksByQueue.set(
           wfTask.taskQueue,
@@ -4873,17 +5137,19 @@ export class TemporalGrpcBffClient {
       const state = probeState.get(q.name);
       const hasWork = q.activeWorkflowCount > 0 || q.pendingActivityCount > 0;
       const waitingWorkflowTasks = waitingWorkflowTasksByQueue.get(q.name) ?? 0;
-      const pendingWorkflowTasks = pendingWorkflowTasksByQueue.get(q.name) ?? 0;
+      const scheduledWorkflowTasks =
+        scheduledWorkflowTasksByQueue.get(q.name) ?? 0;
       const waitingActivities = waitingActivitiesByQueue.get(q.name) ?? 0;
       const scheduledActivities = scheduledActivitiesByQueue.get(q.name) ?? 0;
 
-      // Require waiting-task or backlog evidence (not activeWorkflowCount alone)
-      // and compare Workflow vs Activity demand against each task type's own pollers.
-      // Never infer zero pollers from an unprobed or failed probe.
+      // Require waiting-task or backlog evidence (not activeWorkflowCount or
+      // already-started Workflow Tasks) and compare Workflow vs Activity demand
+      // against each task type's own pollers. Never infer zero pollers from an
+      // unprobed or failed probe.
       const hasWorkflowDemand =
         (state?.workflowBacklog ?? 0) > 0 ||
         waitingWorkflowTasks > 0 ||
-        pendingWorkflowTasks > 0;
+        scheduledWorkflowTasks > 0;
       const hasActivityDemand =
         (state?.activityBacklog ?? 0) > 0 ||
         waitingActivities > 0 ||
@@ -4961,6 +5227,7 @@ export class TemporalGrpcBffClient {
 
     return {
       response: {
+        activityObservation,
         ageMs: counted ? Math.max(0, Date.now() - counted.takenAt) : 0,
         complete,
         ...(this.#matcherReadyHistory.length > 0
@@ -5550,20 +5817,28 @@ export class TemporalGrpcBffClient {
   ): Promise<Record<string, unknown>> {
     if (!VALID_ADMISSION_CLASSES.has(input.class)) {
       throw Object.assign(
-        new Error(`Unsupported admission class: ${String(input.class)}`),
+        new Error(
+          formatInvalidEnumMessage("Unsupported admission class", input.class),
+        ),
         { httpStatus: 400 },
       );
     }
     if (!VALID_ADMISSION_MODES.has(input.mode)) {
       throw Object.assign(
-        new Error(`Unsupported admission mode: ${String(input.mode)}`),
+        new Error(
+          formatInvalidEnumMessage("Unsupported admission mode", input.mode),
+        ),
         { httpStatus: 400 },
       );
     }
     if (input.scope !== undefined && !isValidAdmissionScope(input.scope)) {
       throw Object.assign(
         new Error(
-          `Invalid admission scope: ${String(input.scope)}. Expected "server" or "shard:<n>".`,
+          formatInvalidEnumMessage(
+            "Invalid admission scope",
+            input.scope,
+            '. Expected "server" or "shard:<n>".',
+          ),
         ),
         { httpStatus: 400 },
       );
@@ -5614,14 +5889,20 @@ export class TemporalGrpcBffClient {
   }): Promise<Record<string, unknown>> {
     if (!VALID_ADMISSION_CLASSES.has(input.class)) {
       throw Object.assign(
-        new Error(`Unsupported admission class: ${String(input.class)}`),
+        new Error(
+          formatInvalidEnumMessage("Unsupported admission class", input.class),
+        ),
         { httpStatus: 400 },
       );
     }
     if (input.scope !== undefined && !isValidAdmissionScope(input.scope)) {
       throw Object.assign(
         new Error(
-          `Invalid admission scope: ${String(input.scope)}. Expected "server" or "shard:<n>".`,
+          formatInvalidEnumMessage(
+            "Invalid admission scope",
+            input.scope,
+            '. Expected "server" or "shard:<n>".',
+          ),
         ),
         { httpStatus: 400 },
       );

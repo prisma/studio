@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { existsSync, type FSWatcher, watch } from "node:fs";
 import { basename, extname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -37,11 +38,23 @@ import {
   addDemoStartupFailureHint,
   ensurePortAvailable,
 } from "./startup-diagnostics";
-import { handleTemporalBffRequest } from "./temporal-bff-router";
+import {
+  buildTemporalSessionSetCookieHeader,
+  handleTemporalBffRequest,
+  isTemporalBffRequestAuthenticated,
+  TEMPORAL_BFF_SESSION_COOKIE,
+} from "./temporal-bff-router";
 import {
   type DemoTemporalRuntime,
   startDemoTemporalRuntime,
 } from "./temporal-runtime";
+
+type BunServer = {
+  requestIP(
+    request: Request,
+  ): { address: string; family?: string; port?: number } | null;
+  stop(closeActiveConnections?: boolean): void;
+};
 
 declare const Bun: {
   build(options: {
@@ -63,13 +76,11 @@ declare const Bun: {
     success: boolean;
   }>;
   serve(options: {
-    fetch(request: Request): Promise<Response> | Response;
+    fetch(request: Request, server: BunServer): Promise<Response> | Response;
     idleTimeout?: number;
     hostname?: string;
     port: number;
-  }): {
-    stop(closeActiveConnections?: boolean): void;
-  };
+  }): BunServer;
   file(path: string): {
     text(): Promise<string>;
   };
@@ -108,6 +119,11 @@ const isProduction = prebuiltAssets !== null;
 const APP_PORT =
   prebuiltAssets?.appPort ??
   Number.parseInt(process.env.STUDIO_DEMO_PORT ?? "4310", 10);
+const APP_HOST =
+  process.env.STUDIO_DEMO_HOST?.trim() ||
+  process.env.HOST?.trim() ||
+  (isProduction ? "0.0.0.0" : "127.0.0.1");
+const TEMPORAL_SESSION_SECRET = randomBytes(32).toString("hex");
 const DOCUMENT_TITLE_ENABLED = resolveDemoDocumentTitle(
   process.env.STUDIO_DEMO_DOCUMENT_TITLE,
 );
@@ -370,8 +386,9 @@ async function main(): Promise<void> {
   }
 
   const server = Bun.serve({
-    fetch: (request) => handleRequest(request),
-    hostname: "0.0.0.0",
+    fetch: (request, activeServer) =>
+      handleRequest(request, activeServer.requestIP(request)?.address ?? null),
+    hostname: APP_HOST,
     idleTimeout: 120,
     port: APP_PORT,
   });
@@ -412,16 +429,64 @@ async function main(): Promise<void> {
   }
 }
 
-async function handleRequest(request: Request): Promise<Response> {
+async function handleRequest(
+  request: Request,
+  peerAddress: string | null,
+): Promise<Response> {
   const url = new URL(request.url);
+  const temporalBffToken = process.env.STUDIO_TEMPORAL_BFF_TOKEN?.trim() || "";
+  const temporalAuthRequired =
+    Boolean(temporalRuntime) && temporalBffToken.length > 0;
+  const temporalAuthed =
+    !temporalAuthRequired ||
+    isTemporalBffRequestAuthenticated(
+      request,
+      temporalBffToken,
+      TEMPORAL_SESSION_SECRET,
+    );
 
   if (url.pathname === "/") {
-    return new Response(getHtmlDocument(), {
-      headers: { "Content-Type": "text/html; charset=utf-8" },
+    if (temporalAuthRequired && !temporalAuthed) {
+      return new Response(
+        getTemporalAuthHtmlDocument(
+          url.searchParams.get("temporalAuthError") === "1",
+        ),
+        {
+          headers: {
+            "Cache-Control": "no-cache, no-store, must-revalidate",
+            "Content-Type": "text/html; charset=utf-8",
+          },
+          status: 401,
+        },
+      );
+    }
+
+    const headers = new Headers({
+      "Content-Type": "text/html; charset=utf-8",
     });
+    if (
+      temporalAuthRequired &&
+      temporalAuthed &&
+      !request.headers
+        .get("cookie")
+        ?.includes(`${TEMPORAL_BFF_SESSION_COOKIE}=`)
+    ) {
+      const secure =
+        url.protocol === "https:" ||
+        request.headers.get("x-forwarded-proto")?.toLowerCase() === "https";
+      headers.set(
+        "Set-Cookie",
+        buildTemporalSessionSetCookieHeader(temporalBffToken, {
+          secure,
+          sessionSecret: TEMPORAL_SESSION_SECRET,
+        }),
+      );
+    }
+    return new Response(getHtmlDocument(), { headers });
   }
 
   if (url.pathname === "/api/config") {
+    const exposeTemporal = Boolean(temporalRuntime) && temporalAuthed;
     return Response.json(
       buildDemoConfig({
         aiEnabled: AI_ENABLED,
@@ -432,8 +497,8 @@ async function handleRequest(request: Request): Promise<Response> {
         queryInsightsEnabled: postgresExecutor != null,
         seededAt,
         streamsUrl: streamsServerUrl ? STREAMS_PROXY_BASE_PATH : undefined,
-        temporalAddress: temporalRuntime?.address,
-        temporalUrl: temporalRuntime ? TEMPORAL_PROXY_BASE_PATH : undefined,
+        temporalAddress: exposeTemporal ? temporalRuntime?.address : undefined,
+        temporalUrl: exposeTemporal ? TEMPORAL_PROXY_BASE_PATH : undefined,
       }),
     );
   }
@@ -462,6 +527,10 @@ async function handleRequest(request: Request): Promise<Response> {
       request,
       subPath,
       url,
+      {
+        peerAddress,
+        sessionSecret: TEMPORAL_SESSION_SECRET,
+      },
     );
   }
 
@@ -868,6 +937,29 @@ async function runSerializedQuery<T>(runner: () => Promise<T>): Promise<T> {
     () => undefined,
   );
   return await queued;
+}
+
+function getTemporalAuthHtmlDocument(hasError: boolean): string {
+  return `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Studio Temporal Authorization</title>
+  </head>
+  <body style="margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; background: #0f172a; color: #f8fafc; font-family: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;">
+    <form method="POST" action="${TEMPORAL_PROXY_BASE_PATH}/v1/session" style="width: 100%; max-width: 380px; background: #111827; border: 1px solid #1f2937; border-radius: 10px; padding: 24px; display: flex; flex-direction: column; gap: 12px;">
+      <h1 style="margin: 0; font-size: 16px; font-weight: 600;">Authorize Temporal Workbench</h1>
+      <p style="margin: 0; font-size: 13px; color: #94a3b8;">Enter the configured <code>STUDIO_TEMPORAL_BFF_TOKEN</code> to start an authenticated same-origin Studio session.</p>
+      ${hasError ? '<p role="alert" style="margin: 0; font-size: 13px; color: #f87171;">Invalid authorization token. Please try again.</p>' : ""}
+      <label style="display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: #cbd5e1;">
+        BFF Token
+        <input type="password" name="token" required autocomplete="current-password" style="padding: 8px 10px; border-radius: 6px; border: 1px solid #334155; background: #0f172a; color: #f8fafc; font-size: 13px;" />
+      </label>
+      <button type="submit" style="padding: 8px 12px; border-radius: 6px; border: 0; background: #2563eb; color: #ffffff; font-size: 13px; font-weight: 500; cursor: pointer;">Continue</button>
+    </form>
+  </body>
+</html>`;
 }
 
 function getHtmlDocument(): string {

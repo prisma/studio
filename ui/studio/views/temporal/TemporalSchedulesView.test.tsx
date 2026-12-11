@@ -1,4 +1,4 @@
-import { act } from "react";
+import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -7,12 +7,18 @@ import type {
   TemporalScheduleSummary,
 } from "@/data/temporal";
 
+import { TemporalConfirmDialog } from "./TemporalPrimitives";
 import {
   ScheduleFormSheet,
   TemporalSchedulesView,
 } from "./TemporalSchedulesView";
 
 const patchSchedule = vi.fn().mockResolvedValue({ ok: true });
+const bulkScheduleAction = vi
+  .fn()
+  .mockResolvedValue({ failed: 0, succeeded: 1 });
+const toastError = vi.fn();
+const toastSuccess = vi.fn();
 const hour = 3_600_000;
 
 function schedule(
@@ -69,12 +75,26 @@ const navigation = {
   temporalScheduleParam: null as string | null,
 };
 
+vi.mock("sonner", () => ({
+  toast: {
+    error: (...args: unknown[]) => {
+      toastError(...args);
+    },
+    success: (...args: unknown[]) => {
+      toastSuccess(...args);
+    },
+  },
+}));
+
 vi.mock("@/ui/hooks/use-temporal", () => {
   const idle = { isPending: false, mutateAsync: vi.fn() };
 
   return {
     useTemporalScheduleActions: () => ({
-      bulkScheduleAction: idle,
+      bulkScheduleAction: {
+        isPending: false,
+        mutateAsync: bulkScheduleAction,
+      },
       createSchedule: idle,
       deleteSchedule: idle,
       patchSchedule: { isPending: false, mutateAsync: patchSchedule },
@@ -384,5 +404,132 @@ describe("TemporalSchedulesView", () => {
       container.querySelector('[data-testid="temporal-refresh-error"]'),
     ).not.toBeNull();
     expect(row(container, "restock")).not.toBeNull();
+  });
+
+  it("keeps the bulk confirmation dialog open and preserves the note on failure", async () => {
+    bulkScheduleAction.mockRejectedValueOnce(new Error("permission denied"));
+    const container = mount(view);
+
+    act(() => {
+      row(container, "restock")
+        .querySelector<HTMLElement>('[aria-label="Select schedule restock"]')!
+        .click();
+    });
+
+    const bulkPauseButton = [
+      ...container.querySelectorAll<HTMLButtonElement>("button"),
+    ].find((button) => button.textContent?.trim() === "Pause")!;
+
+    act(() => {
+      bulkPauseButton.click();
+    });
+
+    const dialog = document.querySelector('[role="alertdialog"]')!;
+    expect(dialog).not.toBeNull();
+    type("temporal-confirm-reason", "Deploy freeze #42");
+
+    await act(async () => {
+      [...dialog.querySelectorAll("button")]
+        .find((button) => button.textContent === "Pause 1 Schedule")!
+        .click();
+      await settle();
+    });
+
+    expect(toastError).toHaveBeenCalledWith(
+      expect.stringContaining("permission denied"),
+    );
+    expect(document.querySelector('[role="alertdialog"]')).not.toBeNull();
+    expect(field("temporal-confirm-reason").value).toBe("Deploy freeze #42");
+
+    // Retrying once the server recovers closes the dialog.
+    bulkScheduleAction.mockResolvedValueOnce({ failed: 0, succeeded: 1 });
+
+    await act(async () => {
+      [
+        ...document
+          .querySelector('[role="alertdialog"]')!
+          .querySelectorAll("button"),
+      ]
+        .find((button) => button.textContent === "Pause 1 Schedule")!
+        .click();
+      await settle();
+    });
+
+    expect(bulkScheduleAction).toHaveBeenCalledTimes(2);
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+  });
+});
+
+describe("TemporalConfirmDialog", () => {
+  it("synchronously blocks repeated confirmations while onConfirm is in flight and allows retry after rejection", async () => {
+    let resolveFirst!: () => void;
+    let rejectFirst!: (err: Error) => void;
+    const onConfirm = vi.fn(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          resolveFirst = resolve;
+          rejectFirst = reject;
+        }),
+    );
+
+    function Harness() {
+      const [open, setOpen] = useState(true);
+
+      return (
+        <TemporalConfirmDialog
+          confirmLabel="Run Backfill"
+          description="Backfill the selected window."
+          onConfirm={onConfirm}
+          onOpenChange={setOpen}
+          open={open}
+          title="Backfill schedule?"
+        />
+      );
+    }
+
+    mount(<Harness />);
+
+    const confirmButton = () =>
+      [...document.querySelectorAll<HTMLButtonElement>("button")].find(
+        (button) => button.textContent === "Run Backfill",
+      )!;
+    const cancelButton = () =>
+      [...document.querySelectorAll<HTMLButtonElement>("button")].find(
+        (button) => button.textContent === "Cancel",
+      )!;
+
+    // Two synchronous clicks in the same turn must only invoke onConfirm once.
+    act(() => {
+      confirmButton().click();
+      confirmButton().click();
+    });
+
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+    expect(confirmButton().disabled).toBe(true);
+    expect(cancelButton().disabled).toBe(true);
+
+    // Rejecting clears the in-flight guard and keeps the dialog open for retry.
+    await act(async () => {
+      rejectFirst(new Error("transient error"));
+      await Promise.resolve();
+    });
+
+    expect(document.querySelector('[role="alertdialog"]')).not.toBeNull();
+    expect(confirmButton().disabled).toBe(false);
+    expect(cancelButton().disabled).toBe(false);
+
+    // Second attempt succeeds and closes the dialog.
+    act(() => {
+      confirmButton().click();
+    });
+    expect(onConfirm).toHaveBeenCalledTimes(2);
+    expect(confirmButton().disabled).toBe(true);
+
+    await act(async () => {
+      resolveFirst();
+      await Promise.resolve();
+    });
+
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
   });
 });

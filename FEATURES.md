@@ -50,11 +50,11 @@ Every Temporal screen shows the active namespace, and actions that stop, delete,
 The Workflows grid sorts by Status, Type, Workflow ID, Task Queue, Started, Ended, Duration, or Events (Run ID, Memo, and Search Attribute columns are not sortable) and pages through every match, with 50, 100 or 250 rows per page and a "Rows 51–100 of 6,012" counter.
 In the Workflows grid, j and k move the cursor, the right arrow opens the cursor row's fold-out and the left arrow or Escape closes it. While a fold-out is open, j and k move it to the next run, so the runs' input, result and steps can be read one after another. The fold-out shows input and result as the same field list as the run screen.
 Temporal servers sort by at most one fixed order, so Studio's BFF reads every matching run (up to 10,000), sorts them, and keeps the result for a few seconds; above that limit the grid says so and lists the runs in the server's order.
-The default order depends on the server: standard Temporal servers report `open-first`, which the grid uses without a sort arrow, while `slate-temporal-next` defaults to newest first by start time. An explicit sort is part of the URL, and Type and Workflow ID are separate columns.
+The default order depends on the server: standard Temporal servers report `open-first`, which the grid uses without a sort arrow, while `slate-temporal-next` reports `newest-first` (by start time) when visibility records are present (or when no Admin URL is configured to probe) and `workflow-id` when the admin probe finds no visibility records (in which case the grid defaults to sorting by Start Time descending). An explicit sort is part of the URL, and Type and Workflow ID are separate columns.
 
 ## Temporal Attention
 
-The Attention view lists the running workflows that will not finish without help: Workflow Tasks that keep failing, tasks that no Worker picks up, Activities that are retrying (with attempt count, last error and next attempt), and runs that take three times longer than 95% of closed runs of their type. It also lists the failures of the last hour.
+The Attention view lists the running workflows that will not finish without help: Workflow Tasks that keep failing, tasks that no Worker picks up, Activities that are retrying (with attempt count, last error and next attempt), and runs that have lasted longer than the greater of three times the 95th-percentile duration and that baseline plus 60 seconds, computed from `Completed` and `ContinuedAsNew` runs of their type (at least 20 such runs). It also lists the failures of the last hour.
 No Temporal filter can find these, so the BFF describes up to the 150 oldest running workflows and caches the answer for at least 30 seconds (longer when the previous fetch was slow). The sidebar shows the count.
 
 ## Temporal One-Click Queries, Signals and Updates
@@ -140,7 +140,7 @@ Typing in the command palette finds workflows by workflow ID, run ID or type, an
 
 ## Temporal Task Queues
 
-Task Queues lists the queues of the namespace with exact counts of running, retrying and failed workflows when all runs fit in Studio's copy. It discovers Activity-only queues (with their Activity Types and pending Activities) from sampled runs and their workflow histories, so an Activity-only queue outside that sample can be missing.
+Task Queues lists the queues of the namespace with exact counts of running and failed workflows when all runs fit in Studio's copy. Retrying Activity counts come from the Attention check, which describes at most 150 running workflows, so a retrying Activity outside that sample can be missing even when all runs fit in the copy. It discovers Activity-only queues (with their Activity Types and pending Activities) from sampled runs and their workflow histories, so an Activity-only queue outside that sample can be missing.
 On servers that report them it also shows the Workers polling each queue, and it says so when the server does not.
 In a namespace with more runs than Studio copies, it counts the running runs only. The running counts are exact while the namespace has 10,000 or fewer running runs; above that limit, they come from the first 1,000 running runs, and the screen says so. The failed and total counts stay empty. Each count links to the same runs in Workflows.
 

@@ -73,17 +73,34 @@ export function formatScheduleSpecSummary(
   spec?: proto.temporal.api.schedule.v1.IScheduleSpec | null,
 ): string {
   if (!spec) return "Custom schedule";
-  if (spec.cronString && spec.cronString.length > 0) {
-    if (spec.cronString.length > 1) {
-      return `${spec.cronString.length} cron expressions`;
-    }
-    return `Cron ${spec.cronString[0]}`;
+
+  const hasCron = (spec.cronString?.length ?? 0) > 0;
+  const hasInterval = (spec.interval?.length ?? 0) > 0;
+  const hasStructuredCal = (spec.structuredCalendar?.length ?? 0) > 0;
+  const hasLegacyCal = (spec.calendar?.length ?? 0) > 0;
+  const hasExclusions =
+    (spec.excludeCalendar?.length ?? 0) > 0 ||
+    (spec.excludeStructuredCalendar?.length ?? 0) > 0;
+  const componentKinds =
+    Number(hasCron) +
+    Number(hasInterval) +
+    Number(hasStructuredCal || hasLegacyCal);
+
+  if (componentKinds > 1 || hasExclusions) {
+    return "Custom schedule";
   }
-  if (spec.interval && spec.interval.length > 0) {
-    if (spec.interval.length > 1) {
-      return `${spec.interval.length} intervals`;
+
+  if (hasCron) {
+    if (spec.cronString!.length > 1) {
+      return `${spec.cronString!.length} cron expressions`;
     }
-    const secs = decodeDurationSeconds(spec.interval[0]?.interval as never);
+    return `Cron ${spec.cronString![0]}`;
+  }
+  if (hasInterval) {
+    if (spec.interval!.length > 1) {
+      return `${spec.interval!.length} intervals`;
+    }
+    const secs = decodeDurationSeconds(spec.interval![0]?.interval as never);
     if (secs) {
       if (secs % 86400 === 0) return `Every ${secs / 86400}d`;
       if (secs % 3600 === 0) return `Every ${secs / 3600}h`;
@@ -91,9 +108,15 @@ export function formatScheduleSpecSummary(
       return `Every ${secs}s`;
     }
   }
-  if (spec.structuredCalendar && spec.structuredCalendar.length > 0) {
-    if (spec.structuredCalendar.length > 1) {
-      return `${spec.structuredCalendar.length} calendars`;
+  if (hasStructuredCal) {
+    if (spec.structuredCalendar!.length > 1) {
+      return `${spec.structuredCalendar!.length} calendars`;
+    }
+    return "Calendar spec";
+  }
+  if (hasLegacyCal) {
+    if (spec.calendar!.length > 1) {
+      return `${spec.calendar!.length} calendars`;
     }
     return "Calendar spec";
   }

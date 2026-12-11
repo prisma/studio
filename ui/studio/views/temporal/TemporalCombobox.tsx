@@ -1,5 +1,5 @@
 import { Check, ChevronDown } from "lucide-react";
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 
 import { Button } from "@/ui/components/ui/button";
 import { Input } from "@/ui/components/ui/input";
@@ -68,9 +68,22 @@ export function TemporalCombobox(props: {
   const [chosenIndex, setChosenIndex] = useState(-1);
   const items = hasTyped ? filterComboboxOptions(options, value) : options;
   const isShown = isOpen && items.length > 0;
+  // Ignore a stale highlight if the available options shrank below it.
+  const activeChosenIndex =
+    chosenIndex >= 0 && chosenIndex < items.length ? chosenIndex : -1;
   // What Enter and Tab take: the chosen item, or the first match of typed text.
   const takenIndex =
-    chosenIndex >= 0 ? chosenIndex : hasTyped && value.trim() !== "" ? 0 : -1;
+    activeChosenIndex >= 0
+      ? activeChosenIndex
+      : hasTyped && value.trim() !== ""
+        ? 0
+        : -1;
+
+  useEffect(() => {
+    if (chosenIndex >= items.length) {
+      setChosenIndex(-1);
+    }
+  }, [chosenIndex, items.length]);
 
   const open = () => {
     setIsOpen(true);
@@ -140,25 +153,40 @@ export function TemporalCombobox(props: {
                   return;
                 }
 
-                setChosenIndex((index) =>
-                  event.key === "ArrowDown"
-                    ? (index + 1) % items.length
-                    : (index <= 0 ? items.length : index) - 1,
-                );
+                setChosenIndex((index) => {
+                  const current =
+                    index >= 0 && index < items.length ? index : -1;
+
+                  return event.key === "ArrowDown"
+                    ? (current + 1) % items.length
+                    : (current <= 0 ? items.length : current) - 1;
+                });
+              } else if (
+                isShown &&
+                event.key === "Enter" &&
+                !event.metaKey &&
+                !event.ctrlKey &&
+                !event.altKey
+              ) {
+                event.preventDefault();
+
+                const option = takenIndex >= 0 ? items[takenIndex] : undefined;
+
+                if (option) {
+                  take(option);
+                } else {
+                  close();
+                }
               } else if (
                 isShown &&
                 takenIndex >= 0 &&
-                (event.key === "Enter" ||
-                  (event.key === "Tab" && !event.shiftKey))
+                event.key === "Tab" &&
+                !event.shiftKey
               ) {
                 const option = items[takenIndex];
 
                 if (option) {
                   // Tab goes on to the next field with the item taken.
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                  }
-
                   take(option);
                 }
               }

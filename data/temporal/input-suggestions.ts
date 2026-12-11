@@ -1,3 +1,5 @@
+import { containsPayloadMarker } from "./history-grouping";
+
 /**
  * Suggestions for the input of a new Workflow run, from the inputs of recent
  * runs of the same Workflow Type. An input is the list of arguments, so a
@@ -151,6 +153,7 @@ function findTokenEnd(
   text: string,
   cursor: number,
   open: { isString: boolean; resumeAt: number; start: number } | null,
+  isKey: boolean,
 ): number {
   if (!open) {
     return cursor;
@@ -164,6 +167,17 @@ function findTokenEnd(
     }
 
     return end;
+  }
+
+  // When completing an object key with an incomplete trailing escape right
+  // before its closing quote and colon (e.g. `[{"pl\|": ",old"}]`), keep the
+  // colon and existing value outside the replacement range.
+  if (isKey && open.resumeAt > cursor && text[cursor] === '"') {
+    const afterQuote = text.slice(cursor + 1).trimStart()[0];
+
+    if (afterQuote === ":") {
+      return cursor + 1;
+    }
   }
 
   // Scan from `resumeAt` (which may be `cursor + 1` if `cursor` sits after `\`)
@@ -411,7 +425,8 @@ function scanInputContext(text: string, cursor: number): ScannedInputContext {
   const typed = open
     ? text.slice(open.start + (open.isString ? 1 : 0), cursor)
     : "";
-  const to = findTokenEnd(text, cursor, open);
+  const isKey = Boolean(top && !top.isArray && top.state === "key");
+  const to = findTokenEnd(text, cursor, open, isKey);
   const base = { from, presentKeys: [] as string[], to, typed };
   const none = (overrideBase: typeof base = base): ScannedInputContext => ({
     context: { ...overrideBase, hasColon: false, kind: "none", path: [] },
@@ -561,13 +576,24 @@ function canonicalJson(value: unknown): string {
   return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`).join(",")}}`;
 }
 
-const sampleIndexCache = new WeakMap<unknown[][], Map<string, PathFacts>>();
+interface SampleIndex {
+  editableCount: number;
+  index: Map<string, PathFacts>;
+}
 
-/** What the samples hold at every path, counted once per sample. */
-function indexSamples(samples: unknown[][]): Map<string, PathFacts> {
+const sampleIndexCache = new WeakMap<unknown[][], SampleIndex>();
+
+/** What the samples hold at every path, counted once per editable sample. */
+function indexSamples(samples: unknown[][]): SampleIndex {
   const index = new Map<string, PathFacts>();
+  let editableCount = 0;
 
   for (const sample of samples) {
+    if (containsPayloadMarker(sample)) {
+      continue;
+    }
+
+    editableCount++;
     const seen = new Set<string>();
     const once = (mark: string, count: () => void) => {
       if (!seen.has(mark)) {
@@ -623,10 +649,10 @@ function indexSamples(samples: unknown[][]): Map<string, PathFacts> {
     visit(sample, []);
   }
 
-  return index;
+  return { editableCount, index };
 }
 
-function getSampleIndex(samples: unknown[][]): Map<string, PathFacts> {
+function getSampleIndex(samples: unknown[][]): SampleIndex {
   const cached = sampleIndexCache.get(samples);
 
   if (cached) {
@@ -680,10 +706,10 @@ export function suggestInputCompletions(args: {
 }): InputCompletions | null {
   const { cursor, samples, text } = args;
   const { context, isStringToken, pathKey } = scanInputContext(text, cursor);
-  const facts =
-    context.kind === "none" ? undefined : getSampleIndex(samples).get(pathKey);
+  const { editableCount, index } = getSampleIndex(samples);
+  const facts = context.kind === "none" ? undefined : index.get(pathKey);
 
-  if (!facts) {
+  if (!facts || editableCount === 0) {
     return null;
   }
 
@@ -712,7 +738,7 @@ export function suggestInputCompletions(args: {
     .sort((a, b) => a.rank - b.rank || b.count - a.count)
     .slice(0, MAX_OPTIONS)
     .map<InputCompletion>(({ count, item, value }) => ({
-      detail: `${count} of ${samples.length} runs`,
+      detail: `${count} of ${editableCount} runs`,
       insert:
         context.kind === "key"
           ? `${JSON.stringify(item)}${context.hasColon ? "" : ": "}`
@@ -744,8 +770,12 @@ export function compareInputWithSamples(
   input: unknown[],
   samples: unknown[][],
 ): InputDifferences {
-  const index = getSampleIndex(samples);
+  const { editableCount, index } = getSampleIndex(samples);
   const differences: InputDifferences = { missing: [], unknown: [] };
+
+  if (editableCount === 0) {
+    return differences;
+  }
 
   input.forEach((argument, position) => {
     const facts = index.get(JSON.stringify([["a", position]]));
@@ -764,7 +794,7 @@ export function compareInputWithSamples(
       input.length > 1 ? `${key} (argument ${position + 1})` : key;
 
     for (const [key, count] of facts.keys) {
-      if (count === samples.length && !Object.hasOwn(argument, key)) {
+      if (count === editableCount && !Object.hasOwn(argument, key)) {
         differences.missing.push(name(key));
       }
     }

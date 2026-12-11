@@ -24,13 +24,14 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
-import type {
-  TemporalActivityOperation,
-  TemporalExecutionDetail,
-  TemporalFollowMode,
-  TemporalGroupedSpan,
-  TemporalPendingActivity,
-  TemporalTypeMapResponse,
+import {
+  containsPayloadMarker,
+  type TemporalActivityOperation,
+  type TemporalExecutionDetail,
+  type TemporalFollowMode,
+  type TemporalGroupedSpan,
+  type TemporalPendingActivity,
+  type TemporalTypeMapResponse,
 } from "@/data/temporal";
 import {
   extractRunBuildId,
@@ -646,7 +647,7 @@ export function TemporalExecutionDebugger(
 
   const handleClone = () => {
     if (!execution) return;
-    const args =
+    const rawArgs =
       data?.inputArgs !== undefined
         ? data.inputArgs
         : data?.input === undefined
@@ -654,8 +655,14 @@ export function TemporalExecutionDebugger(
           : Array.isArray(data.input)
             ? data.input
             : [data.input];
+    const hasNonJsonArgs = containsPayloadMarker(rawArgs);
+    if (hasNonJsonArgs) {
+      toast.info(
+        "Original arguments contain binary or encoded payloads and were not pre-filled.",
+      );
+    }
     onClone({
-      args,
+      args: hasNonJsonArgs ? [] : rawArgs,
       clonedFromWorkflowId: execution.workflowId,
       taskQueue: execution.taskQueue,
       workflowType: execution.workflowType,

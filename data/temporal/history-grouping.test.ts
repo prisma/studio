@@ -3,12 +3,15 @@ import { describe, expect, it, vi } from "vitest";
 import {
   buildExecutionDetail,
   buildExecutionDetailFromHistory,
+  containsPayloadMarker,
   decodeAttributePayloads,
   decodeFailure,
   decodePayloads,
   decodeSinglePayload,
   decodeTimestampIso,
   enumName,
+  isBinaryPayloadMarker,
+  isEncodedPayloadMarker,
   normalizeWorkflowStatus,
   toProto3Json,
 } from "./history-grouping";
@@ -1161,7 +1164,7 @@ describe("Temporal history grouping & payload decoding", () => {
         ],
         status: "Running",
       },
-      nowMs: Date.parse("2026-11-22T10:01:00.000Z"),
+      nowMs: Date.parse("2026-11-22T10:05:00.000Z"),
       rawEvents: [
         {
           eventId: 1,
@@ -1194,7 +1197,17 @@ describe("Temporal history grouping & payload decoding", () => {
         },
       ],
     });
+    expect(staleDescribeClosed.execution.status).toBe("Completed");
+    expect(staleDescribeClosed.execution.closeTime).toBe(
+      "2026-11-22T10:01:00.000Z",
+    );
+    expect(staleDescribeClosed.execution.durationMs).toBe(60_000);
+    expect(staleDescribeClosed.execution.pendingActivities).toBeUndefined();
+    expect(staleDescribeClosed.totalDurationMs).toBe(60_000);
     expect(staleDescribeClosed.spans[0]?.status).toBe("canceled");
+    expect(staleDescribeClosed.spans[0]?.durationMs).toBe(59_000);
+    expect(staleDescribeClosed.spans[1]?.status).toBe("canceled");
+    expect(staleDescribeClosed.spans[1]?.durationMs).toBe(58_000);
     expect(
       staleDescribeClosed.spans[0]?.nextAttemptScheduleTime,
     ).toBeUndefined();
@@ -1258,6 +1271,7 @@ describe("Temporal history grouping & payload decoding", () => {
             event_time: "2026-11-22T10:00:02Z",
             event_type: "EVENT_TYPE_WORKFLOW_TASK_FAILED",
             workflow_task_failed_event_attributes: {
+              failure: { message: "café timeout" },
               new_run_id: "run-reset-B",
             },
           },
@@ -1308,7 +1322,7 @@ describe("Temporal history grouping & payload decoding", () => {
       JSON.stringify(detail.rawHistoryJson.events),
     ).byteLength;
     expect(detail.execution.historySizeBytes).toBe(utf8Length);
-    expect(utf8Length).toBeGreaterThanOrEqual(utf16Length);
+    expect(utf8Length).toBeGreaterThan(utf16Length);
 
     // Reimporting a Studio download with an omitted middle detects the gap.
     const gapped = buildExecutionDetailFromHistory({
@@ -1381,5 +1395,158 @@ describe("Temporal history grouping & payload decoding", () => {
     expect(numericRetry.spans[0]?.error?.retryState).toBe(
       "NON_RETRYABLE_FAILURE",
     );
+  });
+
+  it("preserves empty binary payloads when ProtoJSON omits data and detects payload markers", () => {
+    expect(decodeSinglePayload(undefined)).toBeUndefined();
+    expect(decodeSinglePayload(null)).toBeUndefined();
+
+    const emptyPlain = decodeSinglePayload({
+      metadata: {
+        encoding: Buffer.from("binary/plain", "utf8").toString("base64"),
+      },
+    });
+    expect(emptyPlain).toEqual({
+      $binaryPayload: {
+        base64: "",
+        encoding: "binary/plain",
+        sizeBytes: 0,
+      },
+    });
+
+    const emptyProto = decodeSinglePayload({
+      metadata: {
+        encoding: Buffer.from("binary/protobuf", "utf8").toString("base64"),
+        messageType: Buffer.from("acme.v1.Empty", "utf8").toString("base64"),
+      },
+    });
+    expect(emptyProto).toEqual({
+      $binaryPayload: {
+        base64: "",
+        encoding: "binary/protobuf",
+        messageType: "acme.v1.Empty",
+        sizeBytes: 0,
+      },
+    });
+
+    expect(isBinaryPayloadMarker(emptyPlain)).toBe(true);
+    expect(isEncodedPayloadMarker(emptyPlain)).toBe(false);
+    expect(containsPayloadMarker([emptyPlain])).toBe(true);
+    expect(
+      containsPayloadMarker({
+        nested: { $encodedPayload: { encoding: "binary/encrypted" } },
+      }),
+    ).toBe(true);
+    expect(containsPayloadMarker([{ orderId: "ord-1" }])).toBe(false);
+  });
+
+  it("decodes payload maps with a user key named metadata before testing single-payload shape", () => {
+    const decoded = decodeAttributePayloads({
+      failure: {
+        applicationFailureInfo: {
+          details: {
+            payloads: [jsonPayload({ code: "E_DECLINED" })],
+          },
+        },
+      },
+      header: {
+        fields: {
+          metadata: {
+            data: Buffer.from('"trace-123"', "utf8"),
+          },
+        },
+      },
+    });
+
+    expect(decoded).toEqual({
+      failure: {
+        applicationFailureInfo: {
+          details: { code: "E_DECLINED" },
+        },
+      },
+      header: {
+        fields: {
+          metadata: "trace-123",
+        },
+      },
+    });
+  });
+
+  it("preserves Nexus completion callback header map keys while normalizing Temporal Header messages", () => {
+    const enc = Buffer.from("json/plain", "utf8").toString("base64");
+    const detail = buildExecutionDetailFromHistory({
+      history: {
+        events: [
+          {
+            event_id: "1",
+            event_time: "2026-11-22T10:00:00Z",
+            event_type: "EVENT_TYPE_WORKFLOW_EXECUTION_STARTED",
+            workflow_execution_started_event_attributes: {
+              completion_callbacks: [
+                {
+                  nexus: {
+                    header: {
+                      content_type: "application/json",
+                      x_trace_id: "trace-abc",
+                    },
+                    url: "https://example.com/callback",
+                  },
+                },
+              ],
+              header: {
+                fields: {
+                  x_custom_field: {
+                    data: Buffer.from('"v1"', "utf8").toString("base64"),
+                    metadata: { encoding: enc },
+                  },
+                },
+              },
+              task_queue: { name: "orders" },
+              workflow_type: { name: "OrderWorkflow" },
+            },
+          },
+        ],
+      },
+      workflowId: "wf-nexus-cb",
+    });
+
+    const firstEvent = detail.rawHistoryJson.events[0] as
+      | Record<string, unknown>
+      | undefined;
+    const startedAttrs = firstEvent?.workflowExecutionStartedEventAttributes as
+      | Record<string, unknown>
+      | undefined;
+
+    expect(startedAttrs?.completionCallbacks).toEqual([
+      {
+        nexus: {
+          header: {
+            content_type: "application/json",
+            x_trace_id: "trace-abc",
+          },
+          url: "https://example.com/callback",
+        },
+      },
+    ]);
+    expect(
+      (startedAttrs?.header as { fields?: Record<string, unknown> } | undefined)
+        ?.fields,
+    ).toHaveProperty("x_custom_field");
+    expect(
+      toProto3Json(detail.rawHistoryJson.events[0]) as Record<string, unknown>,
+    ).toMatchObject({
+      workflowExecutionStartedEventAttributes: {
+        completionCallbacks: [
+          {
+            nexus: {
+              header: {
+                content_type: "application/json",
+                x_trace_id: "trace-abc",
+              },
+            },
+          },
+        ],
+      },
+    });
   });
 });

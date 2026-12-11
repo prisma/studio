@@ -135,19 +135,26 @@ function openQuoteStart(text: string): number {
   return quote ? start : -1;
 }
 
-/** Length through the next unescaped closing quote, or 0 if none follows. */
+/** Length through the closing quote of the open value, or 0 if the value has none. */
 function quotedSuffixLength(after: string, quote: string): number {
+  let closing = 0;
+  let count = 0;
+
   for (let index = 0; index < after.length; index++) {
     const char = after[index]!;
 
     if (char === "\\") {
       index++;
     } else if (char === quote) {
-      return index + 1;
+      if (count === 0) {
+        closing = index + 1;
+      }
+      count++;
     }
   }
 
-  return 0;
+  // Later clauses hold balanced quotes, so an odd count means the first quote closes this value.
+  return count % 2 === 1 ? closing : 0;
 }
 
 function valueCandidates(

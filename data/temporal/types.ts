@@ -504,6 +504,7 @@ export interface TemporalListSchedulesResponse {
 }
 
 export interface TemporalScheduleDetail extends TemporalScheduleSummary {
+  argsBinary?: boolean;
   argsEncoded?: boolean;
   catchupWindowSeconds?: number;
   codec?: { decoded: number; encoded: number; error?: string };
@@ -607,6 +608,12 @@ export interface TemporalTaskQueueSummary {
 }
 
 export interface TemporalTaskQueuesResponse {
+  activityObservation?: {
+    checkedRunning: number;
+    failedChecks: number;
+    status: "complete" | "partial" | "unavailable";
+    totalRunning: number;
+  };
   /** How old the copy of the runs is that the counts come from. */
   ageMs: number;
   ageUnknown?: boolean;

@@ -43,6 +43,7 @@ import {
   join,
   relative,
   resolve,
+  sep,
 } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -298,7 +299,10 @@ console.log("[build] Done!");
 
 function isPathInsideDir(targetPath: string, dirPath: string): boolean {
   const rel = relative(dirPath, targetPath);
-  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+  return (
+    rel === "" ||
+    (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
+  );
 }
 
 function contentTypeForExt(ext: string): string {

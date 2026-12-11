@@ -9,7 +9,7 @@ import {
   type LucideIcon,
   XCircle,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import type {
   TemporalFollowMode,
@@ -527,6 +527,17 @@ export function TemporalConfirmDialog(props: {
   } = props;
 
   const [reason, setReason] = useState(defaultReason);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const submittingRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (open) {
@@ -534,8 +545,18 @@ export function TemporalConfirmDialog(props: {
     }
   }, [defaultReason, open]);
 
+  const busy = isPending || isSubmitting;
+
   return (
-    <AlertDialog open={open} onOpenChange={onOpenChange}>
+    <AlertDialog
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen && (submittingRef.current || isPending)) {
+          return;
+        }
+        onOpenChange(nextOpen);
+      }}
+    >
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{title}</AlertDialogTitle>
@@ -546,6 +567,7 @@ export function TemporalConfirmDialog(props: {
             <Label htmlFor="temporal-confirm-reason">{reasonLabel}</Label>
             <Input
               id="temporal-confirm-reason"
+              disabled={busy}
               value={reason}
               onChange={(e) => setReason(e.target.value)}
               placeholder={reasonPlaceholder}
@@ -553,17 +575,43 @@ export function TemporalConfirmDialog(props: {
           </div>
         ) : null}
         <AlertDialogFooter>
-          <AlertDialogCancel disabled={isPending}>Cancel</AlertDialogCancel>
+          <AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel>
           <AlertDialogAction
-            disabled={isPending}
+            disabled={busy}
             variant={variant}
             onClick={(e) => {
               e.preventDefault();
-              void Promise.resolve(onConfirm(reason.trim()))
+              if (submittingRef.current || isPending) {
+                return;
+              }
+
+              submittingRef.current = true;
+              setIsSubmitting(true);
+
+              let result: void | Promise<void>;
+              try {
+                result = onConfirm(reason.trim());
+              } catch {
+                submittingRef.current = false;
+                if (mountedRef.current) {
+                  setIsSubmitting(false);
+                }
+                return;
+              }
+
+              void Promise.resolve(result)
                 .then(() => {
+                  submittingRef.current = false;
+                  if (mountedRef.current) {
+                    setIsSubmitting(false);
+                  }
                   onOpenChange(false);
                 })
                 .catch(() => {
+                  submittingRef.current = false;
+                  if (mountedRef.current) {
+                    setIsSubmitting(false);
+                  }
                   // Keep the dialog open; the caller surfaces the failure.
                 });
             }}

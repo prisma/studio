@@ -205,6 +205,13 @@ function startDemoTemporalWorker(
 
     let input: Record<string, unknown> = {};
     let cancelRequested = false;
+    let workflowTerminalState:
+      | "canceled"
+      | "completed"
+      | "failed"
+      | "terminated"
+      | "timed_out"
+      | null = null;
     const completedActivities = new Map<string, unknown>();
     const failedActivities = new Map<
       string,
@@ -323,20 +330,41 @@ function startDemoTemporalWorker(
           ),
           name: evt.workflowExecutionSignaledEventAttributes.signalName ?? "",
         });
+      } else if (evt.workflowExecutionCompletedEventAttributes) {
+        workflowTerminalState = "completed";
+      } else if (evt.workflowExecutionFailedEventAttributes) {
+        workflowTerminalState = "failed";
+      } else if (evt.workflowExecutionCanceledEventAttributes) {
+        workflowTerminalState = "canceled";
+      } else if (evt.workflowExecutionTerminatedEventAttributes) {
+        workflowTerminalState = "terminated";
+      } else if (evt.workflowExecutionTimedOutEventAttributes) {
+        workflowTerminalState = "timed_out";
       }
     }
 
     const evaluateQuery = (qName: string): unknown => {
       if (qName === "__temporal_workflow_metadata") {
-        const phase = completedActivities.has("deposit")
-          ? "Completed"
-          : failedActivities.has("deposit")
-            ? "Failed"
-            : scheduledActivities.has("deposit")
-              ? "Retrying depositFunds after withdrawFunds"
-              : startedTimers.has("fraudHoldTimer")
-                ? "Waiting on fraudHoldTimer"
-                : "Running withdrawFunds";
+        const phase =
+          workflowTerminalState === "completed"
+            ? "Completed"
+            : workflowTerminalState === "failed"
+              ? "Failed"
+              : workflowTerminalState === "canceled"
+                ? "Canceled"
+                : workflowTerminalState === "terminated"
+                  ? "Terminated"
+                  : workflowTerminalState === "timed_out"
+                    ? "Timed Out"
+                    : completedActivities.has("deposit")
+                      ? "Completed"
+                      : failedActivities.has("deposit")
+                        ? "Failed"
+                        : scheduledActivities.has("deposit")
+                          ? "Retrying depositFunds after withdrawFunds"
+                          : startedTimers.has("fraudHoldTimer")
+                            ? "Waiting on fraudHoldTimer"
+                            : "Running withdrawFunds";
 
         if (wfType === "MoneyTransfer") {
           return {
@@ -437,15 +465,17 @@ function startDemoTemporalWorker(
             (s) => s.name === "approveDeposit" || s.name === "skipRetry",
           ),
           fraudHoldCleared: firedTimers.has("fraudHoldTimer"),
-          phase: completedActivities.has("deposit")
-            ? "completed"
-            : failedActivities.has("deposit")
-              ? "failed"
-              : scheduledActivities.has("deposit")
-                ? "depositing"
-                : startedTimers.has("fraudHoldTimer")
-                  ? "fraud_hold"
-                  : "withdrawing",
+          phase:
+            workflowTerminalState ??
+            (completedActivities.has("deposit")
+              ? "completed"
+              : failedActivities.has("deposit")
+                ? "failed"
+                : scheduledActivities.has("deposit")
+                  ? "depositing"
+                  : startedTimers.has("fraudHoldTimer")
+                    ? "fraud_hold"
+                    : "withdrawing"),
           query: qName,
           refundable: completedActivities.has("withdraw"),
           withdrawn: completedActivities.has("withdraw"),
@@ -1361,6 +1391,9 @@ export async function startDemoTemporalRuntime(
       "default",
     ]);
     await seedDemoWorkflows(client);
+    if (childExited || child.exitCode !== null || child.signalCode !== null) {
+      throw new Error("Local Temporal server exited during demo seeding.");
+    }
   } catch (error) {
     stopWorker?.();
     client?.close();
