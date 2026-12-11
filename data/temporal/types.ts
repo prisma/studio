@@ -510,7 +510,10 @@ export interface TemporalPatchScheduleInput {
 }
 
 export type TemporalBulkScheduleActionKind =
-  "pause" | "unpause" | "trigger" | "delete";
+  | "pause"
+  | "unpause"
+  | "trigger"
+  | "delete";
 
 export interface TemporalBulkScheduleRequest {
   action: TemporalBulkScheduleActionKind;

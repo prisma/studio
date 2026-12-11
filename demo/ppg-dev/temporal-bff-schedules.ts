@@ -104,7 +104,9 @@ const CRON_FIELD_BOUNDS = {
  */
 export function structuredCalendarToCron(
   calendar:
-    proto.temporal.api.schedule.v1.IStructuredCalendarSpec | null | undefined,
+    | proto.temporal.api.schedule.v1.IStructuredCalendarSpec
+    | null
+    | undefined,
 ): string | undefined {
   if (!calendar) {
     return undefined;

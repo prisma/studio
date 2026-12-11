@@ -21,7 +21,9 @@ const navigation = {
 
 const capabilities = {
   nativeListOrder: "open-first" as
-    "newest-first" | "open-first" | "workflow-id",
+    | "newest-first"
+    | "open-first"
+    | "workflow-id",
   persistenceStore: "sqlite",
   serverKind: "temporal",
   shardCount: 1,

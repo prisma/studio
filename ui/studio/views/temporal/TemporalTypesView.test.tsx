@@ -275,7 +275,7 @@ describe("TemporalTypesView", () => {
 
     const button = (label: string) =>
       [...versions.querySelectorAll<HTMLButtonElement>("button")].find((item) =>
-        item.textContent!.startsWith(label),
+        item.textContent.startsWith(label),
       )!;
 
     act(() => button("No Build ID").click());

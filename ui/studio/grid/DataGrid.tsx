@@ -78,6 +78,7 @@ import {
   getRangeCellCount,
   type GridCellCoordinate,
   type GridPasteChange,
+  type GridSelectionRange,
   isCellInRange,
   parseClipboardMatrix,
 } from "./cell-selection";
@@ -107,6 +108,8 @@ import {
   focusedCellsAreEqual,
   getFocusedCellScrollLeft,
   type GridFocusedCell,
+  isFocusedCellInView,
+  isKeyboardFocusInGrid,
 } from "./focused-cell";
 import {
   getCellSelectionAnchor,
@@ -1706,12 +1709,47 @@ export function DataGrid(props: DataGridProps) {
       );
     };
 
+    const getWritableFocusedCellRange = (): GridSelectionRange | null => {
+      if (!focusedCellCopyTarget) {
+        return null;
+      }
+
+      const row = rows[focusedCellCopyTarget.rowIndex];
+      const columnId = selectableColumnIds[focusedCellCopyTarget.columnIndex];
+
+      if (!row || !columnId || canWriteToCell?.({ columnId, row }) === false) {
+        return null;
+      }
+
+      return {
+        columnEnd: focusedCellCopyTarget.columnIndex,
+        columnStart: focusedCellCopyTarget.columnIndex,
+        rowEnd: focusedCellCopyTarget.rowIndex,
+        rowStart: focusedCellCopyTarget.rowIndex,
+      };
+    };
+
     const handlePaste = (event: ClipboardEvent) => {
       if (!onPasteSelection) {
         return;
       }
 
-      if (!selectionRange) {
+      // With no cell range, the focused cell is the paste target, the same
+      // way copy falls back to it. Like typing to edit, that needs keyboard
+      // focus in the grid and the focused cell on screen, and the cell must
+      // be writable, so a paste from elsewhere on the page, into a cell the
+      // user can't see, or into a read-only cell does nothing.
+      const isFocusedCellFallback = selectionRange == null;
+      const range =
+        selectionRange ??
+        (hasRowSelection ||
+        !focusedCell ||
+        !isKeyboardFocusInGrid() ||
+        !isFocusedCellInView(focusedCell)
+          ? null
+          : getWritableFocusedCellRange());
+
+      if (!range) {
         return;
       }
 
@@ -1730,6 +1768,18 @@ export function DataGrid(props: DataGridProps) {
       }
 
       const matrix = parseClipboardMatrix(plainText);
+
+      // The focused-cell fallback writes one value into one cell. A clipboard
+      // with several rows or columns (a copied range, or text with line
+      // breaks or tabs) would spread into cells the user never selected, so
+      // that still needs a selected range.
+      if (
+        isFocusedCellFallback &&
+        (matrix.length !== 1 || matrix[0]?.length !== 1)
+      ) {
+        return;
+      }
+
       const changes = buildPasteChanges({
         canWrite: ({ columnId, rowIndex }) => {
           const row = rows[rowIndex];
@@ -1746,7 +1796,7 @@ export function DataGrid(props: DataGridProps) {
         },
         columnIds: selectableColumnIds,
         matrix,
-        range: selectionRange,
+        range,
         rowCount: rows.length,
       });
 
@@ -2688,6 +2738,22 @@ export function DataGrid(props: DataGridProps) {
         cellSelectionMode: true,
       };
       return;
+    }
+
+    // A plain click outside the current range clears the range, so the
+    // clicked cell is only focused again. Clearing here, not in the cell's
+    // click handler, keeps the old range from surviving when the browser never
+    // fires that click (PRS-1263), which made a paste land in cells the user
+    // had already clicked away from. A click inside the range keeps it.
+    if (
+      selectionRange != null &&
+      !isCellInRange({
+        columnIndex: coordinate.columnIndex,
+        range: selectionRange,
+        rowIndex,
+      })
+    ) {
+      clearCellSelectionState();
     }
 
     pointerSelectionRef.current = {

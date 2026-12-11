@@ -240,7 +240,9 @@ describe("PopoverCell", () => {
   });
 
   async function renderKeyboardEditor(actions: {
-    onNavigate?: (direction: "down" | "left" | "right" | "tab" | "up") => void;
+    onNavigate?: (
+      direction: "down" | "left" | "right" | "shift-tab" | "tab" | "up",
+    ) => void;
     onSave: () => boolean | "block";
   }) {
     function Editor() {
@@ -284,7 +286,7 @@ describe("PopoverCell", () => {
     return {
       input,
       openChanges,
-      pressKey(key: string) {
+      pressKey(key: string, modifiers: { shiftKey?: boolean } = {}) {
         let defaultPrevented = false;
 
         act(() => {
@@ -292,6 +294,7 @@ describe("PopoverCell", () => {
             bubbles: true,
             cancelable: true,
             key,
+            ...modifiers,
           });
 
           input.dispatchEvent(event);
@@ -324,6 +327,46 @@ describe("PopoverCell", () => {
     expect(editor.pressKey("Tab")).toBe(true);
 
     expect(onNavigate).not.toHaveBeenCalled();
+    editor.unmount();
+  });
+
+  it("navigates forward with Tab", async () => {
+    const onNavigate = vi.fn();
+    const editor = await renderKeyboardEditor({
+      onNavigate,
+      onSave: () => true,
+    });
+
+    expect(editor.pressKey("Tab")).toBe(true);
+
+    expect(onNavigate).toHaveBeenCalledExactlyOnceWith("tab");
+    editor.unmount();
+  });
+
+  it("saves and navigates backwards with Shift+Tab", async () => {
+    const onNavigate = vi.fn();
+    const onSave = vi.fn(() => true);
+    const editor = await renderKeyboardEditor({ onNavigate, onSave });
+
+    expect(editor.pressKey("Tab", { shiftKey: true })).toBe(true);
+
+    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(onNavigate).toHaveBeenCalledExactlyOnceWith("shift-tab");
+    editor.unmount();
+  });
+
+  it("does not navigate with Shift+Tab when the save is rejected", async () => {
+    const onNavigate = vi.fn();
+    const editor = await renderKeyboardEditor({
+      onNavigate,
+      onSave: () => "block",
+    });
+
+    expect(editor.pressKey("Tab", { shiftKey: true })).toBe(true);
+
+    expect(onNavigate).not.toHaveBeenCalled();
+    expect(editor.openChanges).toEqual([]);
+    expect(document.activeElement).toBe(editor.input);
     editor.unmount();
   });
 

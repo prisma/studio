@@ -47,14 +47,12 @@ describe("TemporalCombobox", () => {
   }
 
   function type(input: HTMLInputElement, text: string) {
-    const setValue = Object.getOwnPropertyDescriptor(
-      HTMLInputElement.prototype,
-      "value",
-    )!.set!;
-
     act(() => {
       input.focus();
-      setValue.call(input, text);
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        "value",
+      )?.set?.call(input, text);
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
   }

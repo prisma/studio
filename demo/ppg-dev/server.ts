@@ -15,7 +15,12 @@ import {
 import type { Query } from "../../data/query";
 import pkg from "../../package.json" with { type: "json" };
 import { AnthropicOutputLimitError, runAnthropicLlmRequest } from "./anthropic";
-import { buildDemoConfig, resolveDemoAiEnabled } from "./config";
+import {
+  buildDemoConfig,
+  resolveDemoAiEnabled,
+  resolveDemoDatabaseLabel,
+  resolveDemoDocumentTitle,
+} from "./config";
 import {
   OrcaRouterOutputLimitError,
   runOrcaRouterLlmRequest,
@@ -103,6 +108,9 @@ const isProduction = prebuiltAssets !== null;
 const APP_PORT =
   prebuiltAssets?.appPort ??
   Number.parseInt(process.env.STUDIO_DEMO_PORT ?? "4310", 10);
+const DOCUMENT_TITLE_ENABLED = resolveDemoDocumentTitle(
+  process.env.STUDIO_DEMO_DOCUMENT_TITLE,
+);
 const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY ?? "";
 const ORCAROUTER_API_KEY = process.env.ORCAROUTER_API_KEY ?? "";
 const AI_ENABLED = resolveDemoAiEnabled({
@@ -160,6 +168,8 @@ const BUILD_DEFINE = {
 let postgresClient: Sql | null = null;
 let postgresExecutor: PostgresExecutor | null = null;
 let seededAt: string | null = null;
+// Stripped of credentials here, so the raw URL never reaches the browser.
+let databaseLabel: string | null = null;
 let streamsServerUrl: string | null = null;
 let temporalRuntime: DemoTemporalRuntime | null = null;
 let appScript = "";
@@ -297,6 +307,10 @@ async function main(): Promise<void> {
   postgresClient = runtime.postgresClient;
   postgresExecutor = runtime.postgresExecutor;
   seededAt = runtime.seededAt;
+  databaseLabel = resolveDemoDatabaseLabel({
+    connectionString: runtime.databaseConnectionString,
+    envValue: process.env.STUDIO_DEMO_DATABASE_LABEL,
+  });
   streamsServerUrl = runtime.streamsServerUrl;
 
   // A bundled server has no local Temporal binary, so this connects only when
@@ -387,6 +401,8 @@ async function handleRequest(request: Request): Promise<Response> {
         aiEnabled: AI_ENABLED,
         bootId: BOOT_ID,
         databaseEnabled: postgresExecutor != null,
+        databaseLabel,
+        documentTitle: DOCUMENT_TITLE_ENABLED,
         queryInsightsEnabled: postgresExecutor != null,
         seededAt,
         streamsUrl: streamsServerUrl ? STREAMS_PROXY_BASE_PATH : undefined,

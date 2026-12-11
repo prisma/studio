@@ -196,7 +196,9 @@ export function usePopoverActions(actions: {
    */
   onSave?: () => boolean | "block" | void;
   onCancel?: () => void;
-  onNavigate?: (direction: "down" | "left" | "right" | "tab" | "up") => void;
+  onNavigate?: (
+    direction: "down" | "left" | "right" | "shift-tab" | "tab" | "up",
+  ) => void;
 }) {
   const { onCancel, onNavigate, onSave } = actions;
 
@@ -300,7 +302,7 @@ export function usePopoverActions(actions: {
 
         event.preventDefault();
         event.stopPropagation();
-        onNavigate("tab");
+        onNavigate(event.shiftKey ? "shift-tab" : "tab");
         return;
       }
 

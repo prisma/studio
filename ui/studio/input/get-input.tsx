@@ -15,6 +15,7 @@ export type CellEditNavigationDirection =
   | "down"
   | "left"
   | "right"
+  | "shift-tab"
   | "tab"
   | "up";
 

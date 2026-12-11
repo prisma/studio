@@ -13,7 +13,7 @@ A standalone `sslmode` without SSL file parameters is left in the connection str
 
 ## Live Introspection and Schema Discovery
 
-Studio introspects connected databases to build schemas, tables, columns, relationships, filter operators, and timezone metadata.
+Studio introspects connected databases to build schemas, tables, columns, relationships, filter operators, timezone metadata, and the name of the connected database.
 This gives users an accurate live model of the database and keeps table navigation grounded in current structure.
 A fresh Studio mount performs this discovery once, while actual adapter or database-availability changes invalidate cached metadata and load it again.
 Introspection is refreshable, not frozen: cached schema is allowed to go stale and is re-introspected when the user returns to Studio (window focus), when the user clicks "Refresh schema", or when a row write fails with a PostgreSQL type-mismatch error.
@@ -243,6 +243,13 @@ The database service is named after the connected engine (Postgres, MySQL, or SQ
 Every location in every service is one URL, so a link can lead from any service to any other: a workflow links to its stream events and table rows, and a table links to its change history in Streams.
 Following such a link, or pasting it into a new tab, opens the target service in the sidebar and scrolls its list to the target without moving the rest of the sidebar.
 Studio remembers the last location of each service for the session. Switching to another service and back returns to the same table, stream, or workflow run, and the browser Back button returns across services too.
+
+## Connected Database Label
+
+People run Studio against local, dev, staging and production databases, often in several tabs at once, so the sidebar names the database each tab is connected to under a `Database` heading above the schema picker (`template1 · localhost:51214`, database name first so it survives truncation), with the full cleaned label, engine and the database's own name in a tooltip that opens on hover or keyboard focus.
+The name comes from introspection at no extra cost (`current_database()` on PostgreSQL, `database()` on MySQL, the file name on SQLite), and embedders can pass a `databaseLabel` such as a host and port or a Console project and branch, which takes priority because many databases share a name like `postgres`.
+Labels never show credentials: `formatDatabaseLabel` reduces connection URLs and key=value connection strings (`Host=db;Password=…`) to `host:port/database`, and cuts other text at the first secret: a `password`, `pass`, `pw`, `secret`, `token`, `auth`, `key`, `credentials`, `access_key` or `api_key` key, a user-name key, a `Bearer` token, or a keyless token such as a JWT (the format of Prisma API keys); invisible and look-alike characters can't hide a secret, labels without secrets are shown exactly as written (emoji, full-width letters and every script intact, minus direction overrides), and labels over 2,000 characters are dropped, both on the embedder's server and again inside Studio.
+Embedders that own their page can pass `documentTitle` to put the database in the browser tab title, database name first (`template1 · localhost:51214 · Prisma Studio`) so narrow tabs still show the part that differs; the previous title comes back when Studio unmounts.
 
 ## Sidebar Schema and Table Navigation
 
@@ -505,7 +512,7 @@ Screen readers hear the same state: each row's first cell reads "Selected" or "N
 ## Clipboard and Context Menu Workflows
 
 Studio supports copy for individual cells, row-level selections, and rectangular cell ranges using tabular clipboard formats.
-Paste operations map matrix values into selected writable cells, enabling spreadsheet-style bulk update workflows.
+Paste operations map matrix values into selected writable cells, enabling spreadsheet-style bulk update workflows. With no cells or rows selected, pasting a single value goes into the focused cell, so pasting after clicking or arrowing to a cell works like a spreadsheet. That only happens while keyboard focus is in the grid, the focused cell is on screen and writable, and the clipboard holds one value: text with line breaks or tabs would spread into cells you never selected, so it still needs a selected range. A plain click outside a range clears the range as the mouse button goes down, so a paste never lands in cells you have already clicked away from.
 
 ## Selection Export Formats
 
@@ -526,13 +533,13 @@ Numeric editing never writes `NaN`: input is only coerced to a number when it ac
 ## Staged Multi-Cell Editing
 
 Existing rows can stage edits across multiple cells and rows before anything is written to the database.
-Staged cells stay visible with a warm staged tint and preserved amber border, `Tab` and `Cmd/Ctrl` + arrow keys move editing directly into neighboring cells, and the toolbar promotes a shared `Save x rows` action once edits are pending.
+Staged cells stay visible with a warm staged tint and preserved amber border, `Tab`, `Shift+Tab` and `Cmd/Ctrl` + arrow keys move editing directly into neighboring cells (`Tab` forward and `Shift+Tab` back, wrapping between rows like a spreadsheet), and the toolbar promotes a shared `Save x rows` action once edits are pending.
 Clicking away from an edited cell still stages that change, so you can move around the grid with the mouse without having to press `Enter` first.
 A muted blue focused-cell border keeps keyboard navigation anchored even outside edit mode: arrow keys move that focus like a spreadsheet, `Shift` + arrow starts cell-range selection from it, and insert-row drafts focus their first cell immediately.
 Editing works like a spreadsheet: the first click only focuses a cell, so clicking around to read, copy or select never opens an editor by accident. Click the focused cell again, double-click, press `Enter` or `F2`, or just start typing to edit, and `Backspace` or `Delete` opens the editor empty (boolean and enum cells open their usual pick list), so you can clear a cell or retype it; the change is staged when you save the edit as usual (`Enter`, `Tab` or clicking away) and `Escape` cancels it. Typing only counts when the focused cell is on screen and focus didn't just arrive from elsewhere, so stray keystrokes stay out of cells. `Escape` cancels an edit without staging it.
 Shift-click on a cell selects the block from the focused cell, `Cmd/Ctrl+A` selects every cell on the page for copying, and `Cmd/Ctrl+Shift` + arrow extends a range to the edge of the loaded data. Because one copied value fills the whole selection, a paste that would change more than 20 cells asks first.
 That same focused-cell model also powers keyboard copy fallback, so `Cmd/Ctrl+C` still copies the current cell value even when focus has moved with arrow keys but no explicit cell range is selected.
-Committing those staged edits is guarded by a compact confirmation dialog, so batch writes stay explicit before Studio sends the transaction to the database.
+Saving those staged edits is guarded by a compact confirmation dialog that says in plain words what will be written, counting new rows and changed rows separately (for example "Insert 1 row and update 2 rows in the database?"), so a new row is never described as an update and batch writes stay explicit before Studio sends them to the database.
 While staged edits exist, row-changing controls like filter, search, sort, and pagination lock in place so the visible result set cannot drift away from the staged cells. An applied global search stays applied (read-only) until the edits are saved or discarded. Those blocked interactions kick the yellow `Discard edits` button into a short CSS wiggle instead of silently doing nothing.
 When a cell is staged from page 2+ and the active row-search term has not changed, Studio now keeps that same page index instead of jumping back to page 1, so the edited row stays visible and the shared save action can commit immediately.
 The same staged-edit actions also appear in `Cmd/Ctrl+K`, so you can save or discard without leaving the keyboard and without learning a second set of labels.

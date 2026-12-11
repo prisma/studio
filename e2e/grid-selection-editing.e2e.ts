@@ -11,9 +11,6 @@
  *
  * First run on a new machine: `pnpm exec playwright install chromium`.
  */
-import { type ChildProcess, spawn } from "node:child_process";
-import { createServer } from "node:net";
-
 import {
   type Browser,
   type BrowserContext,
@@ -23,63 +20,13 @@ import {
 } from "playwright";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
-const DEMO_START_TIMEOUT_MS = 240_000;
+import { DEMO_START_TIMEOUT_MS, type RunningDemo, startDemo } from "./demo";
 
 let baseUrl = process.env.STUDIO_E2E_URL ?? "";
-let demo: ChildProcess | undefined;
+let demo: RunningDemo | undefined;
 let browser: Browser;
 let context: BrowserContext;
 let page: Page;
-
-function getFreePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const server = createServer();
-    server.once("error", reject);
-    server.listen(0, () => {
-      const address = server.address();
-      server.close(() => {
-        if (address && typeof address === "object") {
-          resolve(address.port);
-        } else {
-          reject(new Error("Could not find a free port"));
-        }
-      });
-    });
-  });
-}
-
-async function startDemo(): Promise<string> {
-  const port = await getFreePort();
-  const child = spawn("pnpm", ["demo:ppg"], {
-    detached: true,
-    env: { ...process.env, STUDIO_DEMO_PORT: String(port) },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  demo = child;
-
-  return await new Promise((resolve, reject) => {
-    let output = "";
-    const timer = setTimeout(() => {
-      reject(new Error(`Demo did not start in time:\n${output}`));
-    }, DEMO_START_TIMEOUT_MS);
-    const onData = (chunk: Buffer) => {
-      output += chunk.toString();
-      const match = /Studio demo running at (http:\/\/\S+)/.exec(output);
-
-      if (match?.[1]) {
-        clearTimeout(timer);
-        resolve(match[1]);
-      }
-    };
-
-    child.stdout?.on("data", onData);
-    child.stderr?.on("data", onData);
-    child.once("exit", (code) => {
-      clearTimeout(timer);
-      reject(new Error(`Demo exited early (${code}):\n${output}`));
-    });
-  });
-}
 
 const cell = (row: number, column: string): Locator =>
   page.locator(
@@ -124,7 +71,8 @@ async function focusCell(row: number, column: string) {
 
 beforeAll(async () => {
   if (!baseUrl) {
-    baseUrl = await startDemo();
+    demo = await startDemo();
+    baseUrl = demo.url;
   }
 
   browser = await chromium.launch();
@@ -133,9 +81,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await browser?.close();
 
-  if (demo?.pid) {
-    process.kill(-demo.pid, "SIGTERM");
-  }
+  demo?.stop();
 });
 
 afterEach(async () => {
@@ -177,6 +123,56 @@ describe("cell editing", () => {
     await editorInput().waitFor();
     await editorInput().fill("changed");
     await page.keyboard.press("Escape");
+    await page.waitForTimeout(300);
+
+    expect(await editorInput().count()).toBe(0);
+    expect(await stagedCellCount()).toBe(0);
+    await expect(cell(3, "name").textContent()).resolves.toBe(
+      "Harbor Logistics",
+    );
+  });
+
+  it("Escape cancels a cleared edit instead of staging it", async () => {
+    await newPage();
+    await openTable();
+
+    await cell(3, "name").dblclick();
+    await editorInput().waitFor();
+    await editorInput().fill("");
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(300);
+
+    expect(await editorInput().count()).toBe(0);
+    expect(await stagedCellCount()).toBe(0);
+    await expect(cell(3, "name").textContent()).resolves.toBe(
+      "Harbor Logistics",
+    );
+  });
+
+  it("Escape cancels a changed numeric edit instead of staging it", async () => {
+    await newPage();
+    await page.goto(`${baseUrl}/#table=feature_flags&schema=public&view=table`);
+    await cell(0, "rollout").waitFor();
+
+    await cell(0, "rollout").dblclick();
+    await editorInput().waitFor();
+    await editorInput().fill("50");
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(300);
+
+    expect(await editorInput().count()).toBe(0);
+    expect(await stagedCellCount()).toBe(0);
+    await expect(cell(0, "rollout").textContent()).resolves.toBe("25");
+  });
+
+  it("the editor footer's Cancel changes button cancels without staging", async () => {
+    await newPage();
+    await openTable();
+
+    await cell(3, "name").dblclick();
+    await editorInput().waitFor();
+    await editorInput().fill("changed");
+    await page.getByRole("button", { name: /cancel changes/i }).click();
     await page.waitForTimeout(300);
 
     expect(await editorInput().count()).toBe(0);
@@ -521,6 +517,86 @@ describe("cell ranges", () => {
     await expect(selectedCellCoordinates()).resolves.toEqual(
       block([1, 2, 3, 4]),
     );
+  });
+
+  it("a plain click after a drag clears the range, so a paste lands in the clicked cell", async () => {
+    await newPage();
+    await openTable();
+
+    // Drag-select rows 0-2 of the name column.
+    const startBox = await cell(0, "name").boundingBox();
+    const endBox = await cell(2, "name").boundingBox();
+    await page.mouse.move(
+      startBox!.x + startBox!.width / 2,
+      startBox!.y + startBox!.height / 2,
+    );
+    await page.mouse.down();
+    await page.mouse.move(
+      endBox!.x + endBox!.width / 2,
+      endBox!.y + endBox!.height / 2,
+      { steps: 8 },
+    );
+    await page.mouse.up();
+    await expect(selectedCellCoordinates()).resolves.toEqual([
+      "0:name",
+      "1:name",
+      "2:name",
+    ]);
+
+    // Plain click on a cell in a different row, then paste at human speed,
+    // with no settle wait. The click clears the range and only focuses the
+    // clicked cell, so the paste lands there.
+    await cell(4, "name").click();
+    await expect(selectedCellCoordinates()).resolves.toEqual([]);
+    await page.evaluate(() => navigator.clipboard.writeText("PASTED"));
+    await page.keyboard.press("ControlOrMeta+v");
+    await cell(4, "name").and(page.locator(".ps-staged-cell")).waitFor();
+    await expect(cell(4, "name").textContent()).resolves.toContain("PASTED");
+
+    // The paste must never land in the cells the user stopped looking at.
+    expect(await stagedCellCount()).toBe(1);
+  });
+
+  it("a paste does nothing once the focused cell has scrolled under the sticky header", async () => {
+    await newPage({ height: 400, width: 900 });
+    await openTable();
+
+    await focusCell(0, "name");
+    // Scroll row 0 fully underneath the sticky header row.
+    await page
+      .locator('[data-grid-scroll-container="true"]')
+      .evaluate((container) => {
+        const header = container.querySelector("thead th");
+        const row = container.querySelector(
+          'td[data-grid-row-index="0"][data-grid-column-id="name"]',
+        );
+        container.scrollTop =
+          (row?.getBoundingClientRect().bottom ?? 0) -
+          (header?.getBoundingClientRect().bottom ?? 0) +
+          2;
+      });
+    await page.evaluate(() => navigator.clipboard.writeText("PASTED"));
+    await page.keyboard.press("ControlOrMeta+v");
+    await page.waitForTimeout(500);
+
+    expect(await stagedCellCount()).toBe(0);
+  });
+
+  it("a paste after moving focus with the arrow keys lands in the focused cell", async () => {
+    await newPage();
+    await openTable();
+
+    await focusCell(2, "name");
+    await page.keyboard.press("ArrowDown");
+    await expect(cell(3, "name").getAttribute("data-focused")).resolves.toBe(
+      "true",
+    );
+    await page.evaluate(() => navigator.clipboard.writeText("PASTED"));
+    await page.keyboard.press("ControlOrMeta+v");
+    await cell(3, "name").and(page.locator(".ps-staged-cell")).waitFor();
+    await expect(cell(3, "name").textContent()).resolves.toContain("PASTED");
+
+    expect(await stagedCellCount()).toBe(1);
   });
 });
 

@@ -104,6 +104,13 @@ describe("postgres-core/dml", () => {
         );
         insert into "public"."enum_array_users" ("roles")
         values (array['ADMIN', 'VISIT']::"public"."studio_role"[]);
+        create table "public"."decimals" (
+          "id" serial primary key,
+          "price" numeric(30, 6),
+          "amount" numeric,
+          "visitor_count" bigint
+        );
+        insert into "public"."decimals" ("price", "amount", "visitor_count") values (0, 0, 0);
     `);
   });
 
@@ -391,6 +398,103 @@ describe("postgres-core/dml", () => {
         },
       },
       name: "enum_array_users",
+      schema: "public",
+    };
+  }
+
+  function createDecimalTable(): Table {
+    return {
+      columns: {
+        id: {
+          datatype: {
+            group: "numeric",
+            isArray: false,
+            isNative: true,
+            name: "int4",
+            options: [],
+            schema: "pg_catalog",
+          },
+          defaultValue: "nextval('decimals_id_seq'::regclass)",
+          fkColumn: null,
+          fkSchema: null,
+          fkTable: null,
+          isAutoincrement: true,
+          isComputed: false,
+          isRequired: false,
+          name: "id",
+          nullable: false,
+          pkPosition: 1,
+          schema: "public",
+          table: "decimals",
+        },
+        price: {
+          datatype: {
+            group: "numeric",
+            isArray: false,
+            isNative: true,
+            name: "numeric",
+            options: [],
+            schema: "pg_catalog",
+          },
+          defaultValue: null,
+          fkColumn: null,
+          fkSchema: null,
+          fkTable: null,
+          isAutoincrement: false,
+          isComputed: false,
+          isRequired: false,
+          name: "price",
+          nullable: true,
+          pkPosition: null,
+          schema: "public",
+          table: "decimals",
+        },
+        amount: {
+          datatype: {
+            group: "numeric",
+            isArray: false,
+            isNative: true,
+            name: "numeric",
+            options: [],
+            schema: "pg_catalog",
+          },
+          defaultValue: null,
+          fkColumn: null,
+          fkSchema: null,
+          fkTable: null,
+          isAutoincrement: false,
+          isComputed: false,
+          isRequired: false,
+          name: "amount",
+          nullable: true,
+          pkPosition: null,
+          schema: "public",
+          table: "decimals",
+        },
+        visitor_count: {
+          datatype: {
+            group: "numeric",
+            isArray: false,
+            isNative: true,
+            name: "int8",
+            options: [],
+            schema: "pg_catalog",
+          },
+          defaultValue: null,
+          fkColumn: null,
+          fkSchema: null,
+          fkTable: null,
+          isAutoincrement: false,
+          isComputed: false,
+          isRequired: false,
+          name: "visitor_count",
+          nullable: true,
+          pkPosition: null,
+          schema: "public",
+          table: "decimals",
+        },
+      },
+      name: "decimals",
       schema: "public",
     };
   }
@@ -1167,6 +1271,58 @@ describe("postgres-core/dml", () => {
         ]
       `);
     });
+
+    it("persists precise numeric text inserts without rounding them through a 64-bit float", async () => {
+      const table = createDecimalTable();
+      const query = getInsertQuery({
+        rows: [
+          {
+            price: "12345678901234.123456",
+            amount: "0.1234567890123456789",
+          },
+        ],
+        table,
+      });
+
+      expect(query).toMatchInlineSnapshot(`
+        {
+          "parameters": [
+            "12345678901234.123456",
+            "0.1234567890123456789",
+            1000,
+          ],
+          "sql": "insert into "public"."decimals" ("price", "amount") values ($1, $2) returning "id", "price", "amount", "visitor_count", cast(floor(extract(epoch from now()) * $3) as text) as "__ps_inserted_at__"",
+          "transformations": undefined,
+        }
+      `);
+
+      const [error, results] = await executor.execute(query);
+
+      expect(error).toBeNull();
+      expect(results).toHaveLength(1);
+
+      const persisted = await pglite.query<{
+        amount: string;
+        price: string;
+      }>(
+        `
+          select "price"::text as "price", "amount"::text as "amount"
+          from "public"."decimals"
+          where "id" = $1
+        `,
+        [Number(results![0]!.id)],
+      );
+
+      // the staged text is stored as-is (subject only to the column's own
+      // scale) instead of being rounded through a 64-bit float, which cannot
+      // represent most decimals beyond ~15-17 significant digits (PRS-1211)
+      expect(persisted.rows).toEqual([
+        {
+          price: "12345678901234.123456",
+          amount: "0.1234567890123456789",
+        },
+      ]);
+    });
   });
 
   describe("getUpdateQuery", () => {
@@ -1398,6 +1554,59 @@ describe("postgres-core/dml", () => {
       `);
 
       expect(persisted.rows).toEqual([{ roles: "{ADMIN,MANAGE}" }]);
+    });
+
+    it("persists precise numeric text updates without rounding them through a 64-bit float", async () => {
+      const table = createDecimalTable();
+      const query = getUpdateQuery({
+        changes: {
+          price: "12345678901234.123456",
+          amount: "12345678901234567890.123456789",
+          visitor_count: "9007199254740993",
+        },
+        row: { id: 1 },
+        table,
+      });
+
+      expect(query).toMatchInlineSnapshot(`
+        {
+          "parameters": [
+            "12345678901234.123456",
+            "12345678901234567890.123456789",
+            "9007199254740993",
+            1,
+            1000,
+          ],
+          "sql": "update "public"."decimals" set "price" = $1, "amount" = $2, "visitor_count" = $3 where "id" = $4 returning "id", "price", "amount", "visitor_count", cast(floor(extract(epoch from now()) * $5) as text) as "__ps_updated_at__"",
+          "transformations": undefined,
+        }
+      `);
+
+      const [error] = await executor.execute(query);
+
+      expect(error).toBeNull();
+
+      const persisted = await pglite.query<{
+        amount: string;
+        price: string;
+        visitor_count: string;
+      }>(`
+        select "price"::text as "price", "amount"::text as "amount", "visitor_count"::text as "visitor_count"
+        from "public"."decimals"
+        where "id" = 1
+      `);
+
+      // the staged text is stored as-is (subject only to the column's own
+      // scale) instead of being rounded through a 64-bit float, which cannot
+      // represent most decimals beyond ~15-17 significant digits or integers
+      // above 2^53 (PRS-1210, PRS-1211)
+      expect(persisted.rows).toEqual([
+        {
+          price: "12345678901234.123456",
+          amount: "12345678901234567890.123456789",
+          visitor_count: "9007199254740993",
+        },
+      ]);
     });
   });
 

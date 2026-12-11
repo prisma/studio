@@ -164,15 +164,14 @@ describe("TemporalStartSheet", () => {
 
   function type(id: string, text: string) {
     const element = field(id);
-    const setValue = Object.getOwnPropertyDescriptor(
-      element instanceof HTMLTextAreaElement
-        ? HTMLTextAreaElement.prototype
-        : HTMLInputElement.prototype,
-      "value",
-    )!.set!;
 
     act(() => {
-      setValue.call(element, text);
+      Object.getOwnPropertyDescriptor(
+        element instanceof HTMLTextAreaElement
+          ? HTMLTextAreaElement.prototype
+          : HTMLInputElement.prototype,
+        "value",
+      )?.set?.call(element, text);
       element.dispatchEvent(new Event("input", { bubbles: true }));
     });
   }

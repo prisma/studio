@@ -74,6 +74,9 @@ export function DemoApp(props: {
   adapter: Adapter;
   aiEnabled: boolean;
   bootId: string;
+  databaseLabel?: string;
+  /** Whether Studio may name the database in the tab title. Defaults to on. */
+  documentTitle?: boolean;
   hasDatabase: boolean;
   seededAt?: string;
   streamsUrl?: string;
@@ -83,6 +86,8 @@ export function DemoApp(props: {
     adapter,
     aiEnabled,
     bootId,
+    databaseLabel,
+    documentTitle = true,
     hasDatabase,
     seededAt,
     streamsUrl,
@@ -177,6 +182,10 @@ export function DemoApp(props: {
       >
         <Studio
           adapter={adapter}
+          databaseLabel={databaseLabel}
+          // The demo owns its page, so Studio may name the database in the tab,
+          // unless STUDIO_DEMO_DOCUMENT_TITLE=0 asks it to behave like an embed.
+          documentTitle={documentTitle}
           hasDatabase={hasDatabase}
           llm={llm}
           streamsUrl={streamsUrl}

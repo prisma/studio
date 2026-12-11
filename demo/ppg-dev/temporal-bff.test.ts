@@ -1160,20 +1160,24 @@ describe("TemporalGrpcBffClient rolling sparkline history", () => {
       });
       let lag = 2;
 
-      vi.spyOn(client, "adminFetch").mockImplementation((async (
+      vi.spyOn(client, "adminFetch").mockImplementation(((
         adminPath: string,
       ) => {
         if (adminPath === "/readyz") {
-          return { phase: "serving", ready: true, subsystems: {} };
+          return Promise.resolve({
+            phase: "serving",
+            ready: true,
+            subsystems: {},
+          });
         }
         if (adminPath === "/v1/info") {
-          return { shard_count: 1, version: "0.1.0" };
+          return Promise.resolve({ shard_count: 1, version: "0.1.0" });
         }
         if (adminPath === "/v1/storage") {
-          return { active_bytes: 1024, shards: [] };
+          return Promise.resolve({ active_bytes: 1024, shards: [] });
         }
         if (adminPath.startsWith("/v1/load")) {
-          return {
+          return Promise.resolve({
             health: { reasons: [], state: "ok", tags: [] },
             shards: [
               {
@@ -1188,9 +1192,9 @@ describe("TemporalGrpcBffClient rolling sparkline history", () => {
               },
             ],
             worker_hint: { matcher_oldest_ready_ms: lag * 10 },
-          };
+          });
         }
-        return null;
+        return Promise.resolve(null);
       }) as never);
 
       const first = await client.getClusterOverview();
