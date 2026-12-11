@@ -1,5 +1,5 @@
 import { act } from "react";
-import { createRoot } from "react-dom/client";
+import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { payloadSizeText, TemporalPayloadView } from "./TemporalPayloadView";
@@ -8,10 +8,13 @@ import { payloadSizeText, TemporalPayloadView } from "./TemporalPayloadView";
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true;
 
+const mountedRoots: Root[] = [];
+
 function render(value: unknown) {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
+  mountedRoots.push(root);
 
   act(() => {
     root.render(<TemporalPayloadView value={value} />);
@@ -22,6 +25,12 @@ function render(value: unknown) {
 
 describe("TemporalPayloadView", () => {
   afterEach(() => {
+    while (mountedRoots.length > 0) {
+      const root = mountedRoots.pop()!;
+      act(() => {
+        root.unmount();
+      });
+    }
     document.body.innerHTML = "";
   });
 

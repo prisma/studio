@@ -33,6 +33,8 @@ interface Frame {
   state: "colon" | "comma" | "key" | "value";
 }
 
+type IndexSegment = ["a", number | "*"] | ["k", string];
+
 function pathOf(frames: Frame[], withLast: boolean): string[] {
   return frames.flatMap((frame, depth) => {
     if (!withLast && depth === frames.length - 1) {
@@ -45,6 +47,18 @@ function pathOf(frames: Frame[], withLast: boolean): string[] {
   });
 }
 
+function indexPathOf(frames: Frame[], withLast: boolean): IndexSegment[] {
+  return frames.flatMap((frame, depth): IndexSegment[] => {
+    if (!withLast && depth === frames.length - 1) {
+      return [];
+    }
+
+    return frame.isArray
+      ? [["a", depth === 0 ? frame.index : "*"]]
+      : [["k", frame.key ?? ""]];
+  });
+}
+
 function decodeJsonString(raw: string): string {
   try {
     const parsed: unknown = JSON.parse(raw);
@@ -53,6 +67,171 @@ function decodeJsonString(raw: string): string {
   } catch {
     return raw.slice(1, -1);
   }
+}
+
+/**
+ * Decodes complete JSON string escapes in a typed prefix so matching compares
+ * decoded characters against decoded sample values, while tolerating an
+ * incomplete trailing escape as the user types.
+ */
+function decodePartialJsonString(raw: string): string {
+  let out = "";
+  let index = 0;
+
+  while (index < raw.length) {
+    const char = raw[index]!;
+
+    if (char !== "\\") {
+      out += char;
+      index++;
+      continue;
+    }
+
+    if (index + 1 >= raw.length) {
+      // Incomplete trailing backslash while typing.
+      break;
+    }
+
+    const next = raw[index + 1]!;
+
+    switch (next) {
+      case '"':
+      case "\\":
+      case "/":
+        out += next;
+        index += 2;
+        break;
+      case "b":
+        out += "\b";
+        index += 2;
+        break;
+      case "f":
+        out += "\f";
+        index += 2;
+        break;
+      case "n":
+        out += "\n";
+        index += 2;
+        break;
+      case "r":
+        out += "\r";
+        index += 2;
+        break;
+      case "t":
+        out += "\t";
+        index += 2;
+        break;
+      case "u": {
+        const tail = raw.slice(index + 2);
+
+        if (/^[0-9a-fA-F]{4}/.test(tail)) {
+          out += String.fromCharCode(Number.parseInt(tail.slice(0, 4), 16));
+          index += 6;
+        } else if (/^[0-9a-fA-F]{0,3}$/.test(tail)) {
+          // Incomplete \uXXXX escape while typing.
+          index = raw.length;
+        } else {
+          out += char;
+          index++;
+        }
+        break;
+      }
+      default:
+        out += char;
+        index++;
+        break;
+    }
+  }
+
+  return out;
+}
+
+/** Finds the replacement end offset for an open JSON string or primitive token. */
+function findTokenEnd(
+  text: string,
+  cursor: number,
+  open: { isString: boolean; resumeAt: number; start: number } | null,
+): number {
+  if (!open) {
+    return cursor;
+  }
+
+  if (!open.isString) {
+    let end = cursor;
+
+    while (end < text.length && !/[\s,:{}[\]"]/.test(text[end]!)) {
+      end++;
+    }
+
+    return end;
+  }
+
+  // Scan from `resumeAt` (which may be `cursor + 1` if `cursor` sits after `\`)
+  // to the closing quote on the same line, respecting JSON escapes.
+  let scan = open.resumeAt;
+
+  while (scan < text.length && text[scan] !== "\n" && text[scan] !== "\r") {
+    const ch = text[scan]!;
+
+    if (ch === "\\") {
+      scan += 2;
+      continue;
+    }
+
+    if (ch === '"') {
+      const afterQuote = text.slice(scan + 1).trimStart()[0];
+
+      // Only treat this quote as the closing quote of the current string if it
+      // ends at a JSON delimiter or end of input (not the opening quote of a
+      // following sibling property when the current string is unclosed).
+      if (
+        afterQuote === undefined ||
+        afterQuote === ":" ||
+        afterQuote === "," ||
+        afterQuote === "}" ||
+        afterQuote === "]"
+      ) {
+        return scan + 1;
+      }
+
+      break;
+    }
+
+    scan++;
+  }
+
+  // If the cursor sits right between a trailing `\` and the string's original
+  // closing quote (e.g. `"a\|"` while typing an escape), include that closing
+  // quote when no later closing quote exists on the line.
+  if (open.resumeAt > cursor && text[cursor] === '"') {
+    const afterQuote = text.slice(cursor + 1).trimStart()[0];
+
+    if (
+      afterQuote === undefined ||
+      afterQuote === ":" ||
+      afterQuote === "," ||
+      afterQuote === "}" ||
+      afterQuote === "]"
+    ) {
+      return cursor + 1;
+    }
+  }
+
+  // Unclosed string: only consume trailing non-delimiter characters so we do
+  // not eat into following delimiters or properties.
+  let end = cursor;
+
+  while (end < text.length && !/[\s,:{}[\]"]/.test(text[end]!)) {
+    end++;
+  }
+
+  return end;
+}
+
+function hasExistingValueAhead(text: string, from: number): boolean {
+  const next = text.slice(from).trimStart()[0];
+
+  return next !== undefined && next !== "," && next !== "}" && next !== "]";
 }
 
 /** Collects sibling keys that appear after the cursor in the same JSON object. */
@@ -131,14 +310,16 @@ function scanRemainingObjectKeys(
   return keys;
 }
 
-/**
- * Reads JSON text up to the cursor and says whether the cursor is where a key
- * or a value goes, and where in the input that is. The text need not be valid:
- * the user is in the middle of writing it.
- */
-export function inputContextAt(text: string, cursor: number): InputContext {
+interface ScannedInputContext {
+  context: InputContext;
+  isStringToken: boolean;
+  pathKey: string;
+}
+
+function scanInputContext(text: string, cursor: number): ScannedInputContext {
   const frames: Frame[] = [];
-  let open: { isString: boolean; start: number } | null = null;
+  let open: { isString: boolean; resumeAt: number; start: number } | null =
+    null;
   let index = 0;
 
   while (index < cursor) {
@@ -155,7 +336,7 @@ export function inputContextAt(text: string, cursor: number): InputContext {
       }
 
       if (end >= cursor) {
-        open = { isString: true, start: index };
+        open = { isString: true, resumeAt: end, start: index };
         break;
       }
 
@@ -212,7 +393,7 @@ export function inputContextAt(text: string, cursor: number): InputContext {
       }
 
       if (end >= cursor) {
-        open = { isString: false, start: index };
+        open = { isString: false, resumeAt: end, start: index };
         break;
       }
 
@@ -226,31 +407,85 @@ export function inputContextAt(text: string, cursor: number): InputContext {
 
   const top = frames.at(-1);
   const from = open?.start ?? cursor;
+  const isStringToken = open?.isString ?? false;
   const typed = open
     ? text.slice(open.start + (open.isString ? 1 : 0), cursor)
     : "";
-  // The rest of a string the cursor is in, up to its closing quote.
-  const rest = open?.isString
-    ? (/^(?:[^"\\\n,:{}[\]]|\\.)*"/.exec(text.slice(cursor))?.[0] ?? "")
-    : "";
-  const to = cursor + rest.length;
+  const to = findTokenEnd(text, cursor, open);
   const base = { from, presentKeys: [] as string[], to, typed };
+  const none = (overrideBase: typeof base = base): ScannedInputContext => ({
+    context: { ...overrideBase, hasColon: false, kind: "none", path: [] },
+    isStringToken,
+    pathKey: "[]",
+  });
 
   if (!top) {
-    // Outside every bracket: the whole list of arguments goes here.
-    return frames.length === 0 && text.slice(0, from).trim() === ""
-      ? { ...base, hasColon: false, kind: "value", path: [] }
-      : { ...base, hasColon: false, kind: "none", path: [] };
+    // Outside every bracket: offer a whole argument list only in a blank
+    // document, or replace an existing empty `[]` list.
+    const before = text.slice(0, from).trim();
+    const after = text.slice(to).trim();
+
+    if (frames.length === 0 && before === "") {
+      if (after === "") {
+        return {
+          context: { ...base, hasColon: false, kind: "value", path: [] },
+          isStringToken,
+          pathKey: JSON.stringify([]),
+        };
+      }
+
+      if (!open && /^\[\s*\]$/.test(after)) {
+        return {
+          context: {
+            ...base,
+            from: 0,
+            hasColon: false,
+            kind: "value",
+            path: [],
+            to: text.length,
+          },
+          isStringToken,
+          pathKey: JSON.stringify([]),
+        };
+      }
+    }
+
+    return none();
   }
 
   if (top.isArray) {
-    return top.state === "value"
-      ? { ...base, hasColon: false, kind: "value", path: pathOf(frames, true) }
-      : { ...base, hasColon: false, kind: "none", path: [] };
+    if (top.state !== "value" || (!open && hasExistingValueAhead(text, to))) {
+      return none();
+    }
+
+    return {
+      context: {
+        ...base,
+        hasColon: false,
+        kind: "value",
+        path: pathOf(frames, true),
+      },
+      isStringToken,
+      pathKey: JSON.stringify(indexPathOf(frames, true)),
+    };
   }
 
   if (top.state === "key") {
-    const hasColon = /^\s*:/.test(text.slice(to));
+    const remaining = text.slice(to);
+    const hasColon = /^\s*:/.test(remaining);
+    const nextChar = remaining.trimStart()[0];
+    const hasValidKeyEnd =
+      hasColon ||
+      nextChar === undefined ||
+      nextChar === "}" ||
+      nextChar === ",";
+
+    // Do not insert a key before another property when no separating comma
+    // exists, because that would produce invalid adjacent properties.
+    if (!hasValidKeyEnd) {
+      return none();
+    }
+
     const afterKeys = scanRemainingObjectKeys(
       text,
       to,
@@ -258,17 +493,47 @@ export function inputContextAt(text: string, cursor: number): InputContext {
     );
 
     return {
-      ...base,
-      hasColon,
-      kind: "key",
-      path: pathOf(frames, false),
-      presentKeys: Array.from(new Set([...top.keys, ...afterKeys])),
+      context: {
+        ...base,
+        hasColon,
+        kind: "key",
+        path: pathOf(frames, false),
+        presentKeys: Array.from(new Set([...top.keys, ...afterKeys])),
+      },
+      isStringToken,
+      pathKey: JSON.stringify(indexPathOf(frames, false)),
     };
   }
 
-  return top.state === "value"
-    ? { ...base, hasColon: false, kind: "value", path: pathOf(frames, true) }
-    : { ...base, hasColon: false, kind: "none", path: [] };
+  if (top.state === "value" && (open || !hasExistingValueAhead(text, to))) {
+    return {
+      context: {
+        ...base,
+        hasColon: false,
+        kind: "value",
+        path: pathOf(frames, true),
+      },
+      isStringToken,
+      pathKey: JSON.stringify(indexPathOf(frames, true)),
+    };
+  }
+
+  return none();
+}
+
+/**
+ * Reads JSON text up to the cursor and says whether the cursor is where a key
+ * or a value goes, and where in the input that is. The text need not be valid:
+ * the user is in the middle of writing it.
+ */
+export function inputContextAt(text: string, cursor: number): InputContext {
+  return scanInputContext(text, cursor).context;
+}
+
+interface ValueFact {
+  count: number;
+  json: string;
+  value: unknown;
 }
 
 interface PathFacts {
@@ -276,9 +541,27 @@ interface PathFacts {
   keys: Map<string, number>;
   /** How many samples have an object at this path. */
   objectCount: number;
-  /** The distinct values at this path, as JSON, with how many samples have each. */
-  values: Map<string, number>;
+  /** The distinct values at this path, keyed by canonical JSON. */
+  values: Map<string, ValueFact>;
 }
+
+function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== "object") {
+    return JSON.stringify(value) ?? "null";
+  }
+
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => (item === undefined ? "null" : canonicalJson(item))).join(",")}]`;
+  }
+
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, child]) => child !== undefined)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+
+  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`).join(",")}}`;
+}
+
+const sampleIndexCache = new WeakMap<unknown[][], Map<string, PathFacts>>();
 
 /** What the samples hold at every path, counted once per sample. */
 function indexSamples(samples: unknown[][]): Map<string, PathFacts> {
@@ -292,7 +575,7 @@ function indexSamples(samples: unknown[][]): Map<string, PathFacts> {
         count();
       }
     };
-    const factsOf = (path: string[]) => {
+    const factsOf = (path: IndexSegment[]) => {
       const id = JSON.stringify(path);
       let facts = index.get(id);
 
@@ -303,17 +586,27 @@ function indexSamples(samples: unknown[][]): Map<string, PathFacts> {
 
       return { facts, id };
     };
-    const visit = (value: unknown, path: string[]) => {
+    const visit = (value: unknown, path: IndexSegment[]) => {
       const { facts, id } = factsOf(path);
       const json = JSON.stringify(value);
 
-      once(`v\n${id}\n${json}`, () =>
-        facts.values.set(json, (facts.values.get(json) ?? 0) + 1),
-      );
+      if (json !== undefined) {
+        const canonical = canonicalJson(value);
+
+        once(`v\n${id}\n${canonical}`, () => {
+          const existing = facts.values.get(canonical);
+
+          if (existing) {
+            existing.count++;
+          } else {
+            facts.values.set(canonical, { count: 1, json, value });
+          }
+        });
+      }
 
       if (Array.isArray(value)) {
         value.forEach((item, position) =>
-          visit(item, [...path, path.length === 0 ? String(position) : "*"]),
+          visit(item, [...path, ["a", path.length === 0 ? position : "*"]]),
         );
       } else if (value !== null && typeof value === "object") {
         once(`o\n${id}`, () => facts.objectCount++);
@@ -322,7 +615,7 @@ function indexSamples(samples: unknown[][]): Map<string, PathFacts> {
           once(`k\n${id}\n${key}`, () =>
             facts.keys.set(key, (facts.keys.get(key) ?? 0) + 1),
           );
-          visit(child, [...path, key]);
+          visit(child, [...path, ["k", key]]);
         }
       }
     };
@@ -331,6 +624,20 @@ function indexSamples(samples: unknown[][]): Map<string, PathFacts> {
   }
 
   return index;
+}
+
+function getSampleIndex(samples: unknown[][]): Map<string, PathFacts> {
+  const cached = sampleIndexCache.get(samples);
+
+  if (cached) {
+    return cached;
+  }
+
+  const built = indexSamples(samples);
+
+  sampleIndexCache.set(samples, built);
+
+  return built;
 }
 
 export interface InputCompletion {
@@ -372,32 +679,35 @@ export function suggestInputCompletions(args: {
   text: string;
 }): InputCompletions | null {
   const { cursor, samples, text } = args;
-  const context = inputContextAt(text, cursor);
+  const { context, isStringToken, pathKey } = scanInputContext(text, cursor);
   const facts =
-    context.kind === "none"
-      ? undefined
-      : indexSamples(samples).get(JSON.stringify(context.path));
+    context.kind === "none" ? undefined : getSampleIndex(samples).get(pathKey);
 
   if (!facts) {
     return null;
   }
 
-  const counted =
+  const typedPrefix = isStringToken
+    ? decodePartialJsonString(context.typed)
+    : context.typed;
+  const candidates =
     context.kind === "key"
-      ? [...facts.keys].filter(([key]) => !context.presentKeys.includes(key))
-      : [...facts.values];
-  const options = counted
-    .map(([item, count]) => {
-      const value: unknown =
-        context.kind === "value" ? JSON.parse(item) : undefined;
-      // A text value is matched by what it says, without its quotes.
-      const rank = matches(
-        typeof value === "string" ? value : item,
-        context.typed,
-      );
-
-      return { count, item, rank, value };
-    })
+      ? [...facts.keys]
+          .filter(([key]) => !context.presentKeys.includes(key))
+          .map(([key, count]) => ({
+            count,
+            item: key,
+            rank: matches(key, typedPrefix),
+            value: undefined as unknown,
+          }))
+      : [...facts.values.values()].map(({ count, json, value }) => ({
+          count,
+          item: json,
+          // A text value is matched by what it says, without its quotes.
+          rank: matches(typeof value === "string" ? value : json, typedPrefix),
+          value,
+        }));
+  const options = candidates
     .filter(({ rank }) => rank >= 0)
     .sort((a, b) => a.rank - b.rank || b.count - a.count)
     .slice(0, MAX_OPTIONS)
@@ -434,11 +744,11 @@ export function compareInputWithSamples(
   input: unknown[],
   samples: unknown[][],
 ): InputDifferences {
-  const index = indexSamples(samples);
+  const index = getSampleIndex(samples);
   const differences: InputDifferences = { missing: [], unknown: [] };
 
   input.forEach((argument, position) => {
-    const facts = index.get(JSON.stringify([String(position)]));
+    const facts = index.get(JSON.stringify([["a", position]]));
 
     if (
       !facts ||
@@ -454,7 +764,7 @@ export function compareInputWithSamples(
       input.length > 1 ? `${key} (argument ${position + 1})` : key;
 
     for (const [key, count] of facts.keys) {
-      if (count === facts.objectCount && !(key in argument)) {
+      if (count === samples.length && !Object.hasOwn(argument, key)) {
         differences.missing.push(name(key));
       }
     }

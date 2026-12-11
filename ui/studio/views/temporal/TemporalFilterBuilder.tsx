@@ -42,6 +42,7 @@ const STATUSES = LIST_FILTER_STATUSES;
 const TIME_PRESETS = LIST_FILTER_TIME_PRESETS;
 
 const OPERATORS: Record<ListFilterAttributeKind, ListFilterOperator[]> = {
+  boolean: ["=", "!="],
   number: ["=", ">", "<", "!="],
   status: ["=", "!="],
   text: ["=", "STARTS_WITH", "!="],
@@ -82,8 +83,14 @@ export function TemporalFilterBuilder(props: {
   const [open, setOpen] = useState(false);
   const [conditions, setConditions] = useState<ListFilterCondition[]>([]);
   const attributes = listFilterAttributes(facets);
-  const kindOf = (name: string): ListFilterAttributeKind =>
-    attributes.find((attribute) => attribute.name === name)?.kind ?? "text";
+  const knownKindOf = (name: string): ListFilterAttributeKind | undefined =>
+    attributes.find((attribute) => attribute.name === name)?.kind;
+  const kindOf = (
+    name: string,
+    operator?: ListFilterOperator,
+  ): ListFilterAttributeKind =>
+    knownKindOf(name) ??
+    (operator === "<" || operator === ">" ? "number" : "text");
 
   useEffect(() => {
     if (!open) {
@@ -105,7 +112,7 @@ export function TemporalFilterBuilder(props: {
         position === index ? { ...condition, ...change } : condition,
       ),
     );
-  const filter = buildListFilter(conditions);
+  const filter = buildListFilter(conditions, knownKindOf);
   const cannotRead = open && parseListFilter(query) === null;
   // Text that is not a filter finds IDs and types that start with it.
   const isPlainTextSearch = toVisibilityQuery(query) !== query.trim();
@@ -150,7 +157,17 @@ export function TemporalFilterBuilder(props: {
           ) : null}
           <div className="flex flex-col gap-2">
             {conditions.map((condition, index) => {
-              const kind = kindOf(condition.attribute);
+              const kind = kindOf(condition.attribute, condition.operator);
+              const hasAttribute = attributes.some(
+                (attribute) => attribute.name === condition.attribute,
+              );
+              const rowAttributes =
+                hasAttribute || !condition.attribute
+                  ? attributes
+                  : [...attributes, { kind, name: condition.attribute }];
+              const rowOperators = OPERATORS[kind].includes(condition.operator)
+                ? OPERATORS[kind]
+                : [...OPERATORS[kind], condition.operator];
               const suggestions =
                 condition.attribute === "WorkflowType"
                   ? (facets?.workflowTypes ?? []).map((type) => type.name)
@@ -183,7 +200,7 @@ export function TemporalFilterBuilder(props: {
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      {attributes.map((attribute) => (
+                      {rowAttributes.map((attribute) => (
                         <SelectItem
                           key={attribute.name}
                           className="font-mono text-xs"
@@ -209,7 +226,7 @@ export function TemporalFilterBuilder(props: {
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      {OPERATORS[kind].map((operator) => (
+                      {rowOperators.map((operator) => (
                         <SelectItem
                           key={operator}
                           className="text-xs"

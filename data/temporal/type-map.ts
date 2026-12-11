@@ -13,14 +13,28 @@ import type {
 } from "./types";
 
 /**
- * The Worker Build ID that started a run: the first one recorded on its
- * `WorkflowTaskCompleted` events (`deploymentVersion`, `deployment`,
- * `workerVersion` or `workerVersionStamp`). A run keeps the steps of the code
- * that started it, even after a newer Worker takes it over.
+ * The Worker version that started a run, separated by kind and parts so legacy
+ * Build IDs such as `"orders:v2"` or `"unversioned"` cannot collide with
+ * deployment versions or runs without a Build ID.
  */
-export function extractRunBuildId(
+export interface TemporalRunVersion {
+  buildId: string;
+  /** Unambiguous grouping key combining version kind and component parts. */
+  key: string;
+  kind: "deployment" | "deployment-version" | "legacy";
+  /** Display label for the UI (e.g. `billing:v2` or `v1`). */
+  label: string;
+  name?: string;
+}
+
+/**
+ * Extracts the structured Worker version that started a run from its first
+ * `WorkflowTaskCompleted` event (`deploymentVersion`, `deployment`,
+ * `workerVersion` or `workerVersionStamp`).
+ */
+export function extractRunVersion(
   rawEvents: readonly TemporalHistoryEvent[],
-): string | undefined {
+): TemporalRunVersion | undefined {
   for (const event of rawEvents) {
     if (event.eventType !== "WorkflowTaskCompleted") {
       continue;
@@ -34,27 +48,70 @@ export function extractRunBuildId(
     };
     const depVersion = attrs.deploymentVersion;
     if (typeof depVersion?.buildId === "string" && depVersion.buildId) {
-      return typeof depVersion.deploymentName === "string" &&
+      const name =
+        typeof depVersion.deploymentName === "string" &&
         depVersion.deploymentName
-        ? `${depVersion.deploymentName}:${depVersion.buildId}`
-        : depVersion.buildId;
+          ? depVersion.deploymentName
+          : undefined;
+      return {
+        buildId: depVersion.buildId,
+        key: JSON.stringify([
+          "deployment-version",
+          name ?? "",
+          depVersion.buildId,
+        ]),
+        kind: "deployment-version",
+        label: name ? `${name}:${depVersion.buildId}` : depVersion.buildId,
+        ...(name ? { name } : {}),
+      };
     }
 
     const dep = attrs.deployment;
     if (typeof dep?.buildId === "string" && dep.buildId) {
-      return typeof dep.seriesName === "string" && dep.seriesName
-        ? `${dep.seriesName}:${dep.buildId}`
-        : dep.buildId;
+      const name =
+        typeof dep.seriesName === "string" && dep.seriesName
+          ? dep.seriesName
+          : undefined;
+      return {
+        buildId: dep.buildId,
+        key: JSON.stringify(["deployment", name ?? "", dep.buildId]),
+        kind: "deployment",
+        label: name ? `${name}:${dep.buildId}` : dep.buildId,
+        ...(name ? { name } : {}),
+      };
     }
 
     const stamp = attrs.workerVersion ?? attrs.workerVersionStamp;
+    if (typeof stamp?.buildId === "string" && stamp.buildId) {
+      return {
+        buildId: stamp.buildId,
+        key: JSON.stringify(["legacy", stamp.buildId]),
+        kind: "legacy",
+        label: stamp.buildId,
+      };
+    }
 
-    return typeof stamp?.buildId === "string" && stamp.buildId
-      ? stamp.buildId
-      : undefined;
+    return undefined;
   }
 
   return undefined;
+}
+
+/** Grouping key for a run's Worker version, keeping unversioned runs distinct from legacy `"unversioned"`. */
+export function runVersionKey(version: TemporalRunVersion | undefined): string {
+  return version?.key ?? JSON.stringify(["unversioned"]);
+}
+
+/**
+ * The Worker Build ID label that started a run: the first one recorded on its
+ * `WorkflowTaskCompleted` events (`deploymentVersion`, `deployment`,
+ * `workerVersion` or `workerVersionStamp`). A run keeps the steps of the code
+ * that started it, even after a newer Worker takes it over.
+ */
+export function extractRunBuildId(
+  rawEvents: readonly TemporalHistoryEvent[],
+): string | undefined {
+  return extractRunVersion(rawEvents)?.label;
 }
 
 export { formatTimerLength };
@@ -75,24 +132,51 @@ const MAX_OUTCOMES = 5;
 const MAX_OUTCOME_LENGTH = 40;
 
 type RunForTypeMap = Pick<TemporalExecutionDetail, "execution" | "spans"> &
-  Partial<Pick<TemporalExecutionDetail, "result">>;
+  Partial<Pick<TemporalExecutionDetail, "historyTruncated" | "result">>;
 
 /** How the spans of runs become nodes; stored on a diagram, so one run is drawn the same way. */
 interface TypeMapRules {
+  legacySplitIds?: boolean;
+  legacyTimerIds?: boolean;
   outcomeField?: string;
   splitSteps: Set<string>;
   timersMerged: boolean;
 }
 
 function rulesOf(
-  map: Pick<TemporalTypeMap, "outcomeField" | "splitSteps" | "timersMerged">,
+  map: Pick<TemporalTypeMap, "outcomeField" | "splitSteps" | "timersMerged"> &
+    Partial<Pick<TemporalTypeMap, "nodes">>,
 ): TypeMapRules {
+  const nodes = map.nodes ?? [];
+  const legacyTimerIds = nodes.some(
+    (node) =>
+      node.kind === "timer" &&
+      node.id !== "timer:Timer" &&
+      !node.id.startsWith("timer:summary:") &&
+      !node.id.startsWith("timer:ms:"),
+  );
+  const legacySplitIds = nodes.some(
+    (node) => Boolean(node.implementation) && !node.id.startsWith("split:"),
+  );
+
   return {
+    ...(legacySplitIds ? { legacySplitIds: true } : {}),
+    ...(legacyTimerIds ? { legacyTimerIds: true } : {}),
     ...(map.outcomeField ? { outcomeField: map.outcomeField } : {}),
     // A diagram from an older server has no split steps.
     splitSteps: new Set(map.splitSteps ?? []),
     timersMerged: map.timersMerged,
   };
+}
+
+function edgeKey(from: string, to: string): string {
+  return JSON.stringify([from, to]);
+}
+
+function edgeIdFor(from: string, to: string): string {
+  return from.includes("\n") || to.includes("\n")
+    ? edgeKey(from, to)
+    : `${from}\n${to}`;
 }
 
 function isStep(span: TemporalGroupedSpan): boolean {
@@ -138,11 +222,33 @@ function stepOf(
   rules: TypeMapRules,
 ): { id: string; implementation?: string; label: string } {
   if (span.kind === "timer") {
-    // A named Timer is a business step; unnamed ones merge when there are many lengths.
-    const label =
-      summaryOf(span) ?? (rules.timersMerged ? "Timer" : timerLabel(span));
+    const summary = summaryOf(span);
 
-    return { id: `timer:${label}`, label };
+    if (summary !== undefined) {
+      return {
+        id: rules.legacyTimerIds
+          ? `timer:${summary}`
+          : `timer:summary:${summary}`,
+        label: summary,
+      };
+    }
+
+    if (rules.timersMerged) {
+      return { id: "timer:Timer", label: "Timer" };
+    }
+
+    const label = timerLabel(span);
+
+    if (span.timerMs) {
+      return {
+        id: rules.legacyTimerIds
+          ? `timer:${label}`
+          : `timer:ms:${span.timerMs}`,
+        label,
+      };
+    }
+
+    return { id: "timer:Timer", label: "Timer" };
   }
 
   const summary = summaryOf(span);
@@ -150,7 +256,9 @@ function stepOf(
 
   if (summary && rules.splitSteps.has(base)) {
     return {
-      id: `${base}:${summary}`,
+      id: rules.legacySplitIds
+        ? `${base}:${summary}`
+        : `split:${span.kind}:${encodeURIComponent(span.label)}:${encodeURIComponent(summary)}`,
       implementation: span.label.replace(/^Child: /, ""),
       label: summary,
     };
@@ -217,7 +325,7 @@ function rulesFor(runs: RunForTypeMap[]): TypeMapRules {
     for (const span of run.spans) {
       if (span.kind === "timer") {
         if (!summaryOf(span)) {
-          unnamedTimers.add(timerLabel(span));
+          unnamedTimers.add(span.timerMs ? `ms:${span.timerMs}` : "unnamed");
         }
       } else if (isFlowStep(span)) {
         const summary = summaryOf(span);
@@ -280,11 +388,21 @@ function stepAtStart(
   steps: Array<{ end: number; id: string; start: number }>,
   start: number,
 ): string | null {
-  const open = steps.filter((step) => step.start < start && step.end > start);
-  const at =
-    open.at(-1) ?? steps.filter((step) => step.end < start).at(-1) ?? null;
+  let latestOpen: { end: number; id: string; start: number } | null = null;
+  let latestClosed: { end: number; id: string; start: number } | null = null;
 
-  return at?.id ?? null;
+  for (const step of steps) {
+    if (step.start < start && step.end > start) {
+      latestOpen = step;
+    } else if (
+      step.end < start &&
+      (!latestClosed || step.end >= latestClosed.end)
+    ) {
+      latestClosed = step;
+    }
+  }
+
+  return (latestOpen ?? latestClosed)?.id ?? null;
 }
 
 /**
@@ -322,7 +440,10 @@ export function buildTypeMap(
     }
   >();
   const edges = new Map<string, TemporalTypeMapEdge>();
-  const during = new Map<string, number>();
+  const during = new Map<
+    string,
+    { at: string; runCount: number; starts: string }
+  >();
   const messages = new Map<string, TemporalTypeMapMessage>();
   const statusCounts: TemporalTypeMap["statusCounts"] = {};
   const nodeOf = (
@@ -381,8 +502,8 @@ export function buildTypeMap(
         start: span.startedEventId,
       }))
       .sort((a, b) => a.start - b.start);
-    const runEdges = new Set<string>();
-    const runDuring = new Set<string>();
+    const runEdges = new Map<string, { from: string; to: string }>();
+    const runDuring = new Map<string, { at: string; starts: string }>();
     const runMessages = new Set<string>();
     const runMessagesAt = new Set<string>();
     const followed = new Set<number>();
@@ -392,11 +513,43 @@ export function buildTypeMap(
     const addEdge = (from: string, to: string) => {
       // A step that follows itself is a repeat of the step, not a path.
       if (from !== to) {
-        runEdges.add(`${from}\n${to}`);
+        const key = edgeKey(from, to);
+
+        if (!runEdges.has(key)) {
+          runEdges.set(key, { from, to });
+        }
+      }
+    };
+    const addDuring = (at: string, starts: string) => {
+      if (at !== starts) {
+        const key = edgeKey(at, starts);
+
+        if (!runDuring.has(key)) {
+          runDuring.set(key, { at, starts });
+        }
       }
     };
 
     statusCounts[status] = (statusCounts[status] ?? 0) + 1;
+
+    // Indices of closed steps sorted by close event ID for event-order sweep.
+    const closedOrder: number[] = [];
+
+    for (let i = 0; i < steps.length; i++) {
+      if (Number.isFinite(steps[i]!.end)) {
+        closedOrder.push(i);
+      }
+    }
+
+    closedOrder.sort((a, b) => steps[a]!.end - steps[b]!.end);
+
+    const closedQueue: number[] = [];
+    let closePtr = 0;
+    let eligibleHead = 0;
+    let maxClosedStart = Number.NEGATIVE_INFINITY;
+    const openIndices = new Set<number>();
+    let openClosePtr = 0;
+    let openAddPtr = 0;
 
     steps.forEach((step, index) => {
       const node = nodeOf(step.id, step.span.kind as never, step.label, index);
@@ -426,30 +579,60 @@ export function buildTypeMap(
         retried.add(step.id);
       }
 
-      const before = steps
-        .map((other, otherIndex) => ({ index: otherIndex, other }))
-        .filter(({ other }) => other.end < step.start);
-      const latestStart = Math.max(...before.map(({ other }) => other.start));
+      // Advance closed predecessors strictly before `step.start`.
+      while (
+        closePtr < closedOrder.length &&
+        steps[closedOrder[closePtr]!]!.end < step.start
+      ) {
+        const closedIdx = closedOrder[closePtr]!;
 
-      if (before.length === 0) {
+        closedQueue.push(closedIdx);
+        if (steps[closedIdx]!.start > maxClosedStart) {
+          maxClosedStart = steps[closedIdx]!.start;
+        }
+        closePtr++;
+      }
+
+      // Prune predecessors that ended strictly before the latest-started prior step.
+      while (
+        eligibleHead < closedQueue.length &&
+        steps[closedQueue[eligibleHead]!]!.end < maxClosedStart
+      ) {
+        eligibleHead++;
+      }
+
+      if (closedQueue.length === 0) {
         addEdge(TYPE_MAP_START_ID, step.id);
-      }
+      } else {
+        for (let k = eligibleHead; k < closedQueue.length; k++) {
+          const beforeIndex = closedQueue[k]!;
 
-      for (const other of steps) {
-        if (
-          other.id !== step.id &&
-          other.start < step.start &&
-          other.end > step.start
-        ) {
-          runDuring.add(`${other.id}\n${step.id}`);
-        }
-      }
-
-      for (const { index: beforeIndex, other } of before) {
-        if (other.end >= latestStart) {
           followed.add(beforeIndex);
-          addEdge(other.id, step.id);
+          addEdge(steps[beforeIndex]!.id, step.id);
         }
+      }
+
+      // Track spans open at `step.start` (started before and ending after).
+      while (
+        openClosePtr < closedOrder.length &&
+        steps[closedOrder[openClosePtr]!]!.end <= step.start
+      ) {
+        openIndices.delete(closedOrder[openClosePtr]!);
+        openClosePtr++;
+      }
+
+      while (
+        openAddPtr < steps.length &&
+        steps[openAddPtr]!.start < step.start
+      ) {
+        if (steps[openAddPtr]!.end > step.start) {
+          openIndices.add(openAddPtr);
+        }
+        openAddPtr++;
+      }
+
+      for (const openIdx of openIndices) {
+        addDuring(steps[openIdx]!.id, step.id);
       }
     });
 
@@ -457,7 +640,7 @@ export function buildTypeMap(
     for (const span of run.spans.filter(isMessage)) {
       const kind = span.kind as TemporalTypeMapMessage["kind"];
       const name = span.label.replace(/^(?:Signal|Update): /, "");
-      const key = `${kind}:${name}`;
+      const key = JSON.stringify([kind, name]);
       const at = stepAtStart(steps, span.startedEventId) ?? TYPE_MAP_START_ID;
 
       if (!runMessages.has(key)) {
@@ -468,8 +651,10 @@ export function buildTypeMap(
         messages.set(key, total);
       }
 
-      if (!runMessagesAt.has(`${at}\n${key}`)) {
-        runMessagesAt.add(`${at}\n${key}`);
+      const atKey = JSON.stringify([at, kind, name]);
+
+      if (!runMessagesAt.has(atKey)) {
+        runMessagesAt.add(atKey);
         const node = nodes.get(at);
 
         if (node) {
@@ -488,11 +673,28 @@ export function buildTypeMap(
     const last = steps.filter((_, index) => !followed.has(index));
 
     if (isOpen) {
-      // An open run is at its open steps, or after the last one it finished.
+      // An open run is at its genuinely open steps, or else the single step
+      // that closed last (greatest close event ID).
       const open = last.filter((step) => step.end === Number.POSITIVE_INFINITY);
-      const at = new Set(
-        (open.length > 0 ? open : last).map((step) => step.id),
-      );
+      let currentSteps: typeof last;
+
+      if (open.length > 0) {
+        currentSteps = open;
+      } else if (last.length > 0) {
+        let latestClosed = last[0]!;
+
+        for (let i = 1; i < last.length; i++) {
+          if (last[i]!.end > latestClosed.end) {
+            latestClosed = last[i]!;
+          }
+        }
+
+        currentSteps = [latestClosed];
+      } else {
+        currentSteps = [];
+      }
+
+      const at = new Set(currentSteps.map((step) => step.id));
 
       for (const id of at.size > 0 ? at : [TYPE_MAP_START_ID]) {
         const node = nodes.get(id)!;
@@ -512,12 +714,15 @@ export function buildTypeMap(
 
       end.runCount++;
 
-      for (const step of last) {
-        addEdge(step.id, endAt.id);
-      }
+      // Omit inferred terminal edges when the end of the run's history was not read.
+      if (!run.historyTruncated) {
+        for (const step of last) {
+          addEdge(step.id, endAt.id);
+        }
 
-      if (steps.length === 0) {
-        addEdge(TYPE_MAP_START_ID, endAt.id);
+        if (steps.length === 0) {
+          addEdge(TYPE_MAP_START_ID, endAt.id);
+        }
       }
     }
 
@@ -536,16 +741,27 @@ export function buildTypeMap(
       }
     }
 
-    for (const pair of runDuring) {
-      during.set(pair, (during.get(pair) ?? 0) + 1);
+    for (const [key, pair] of runDuring) {
+      const existing = during.get(key) ?? {
+        at: pair.at,
+        runCount: 0,
+        starts: pair.starts,
+      };
+
+      existing.runCount++;
+      during.set(key, existing);
     }
 
-    for (const edgeId of runEdges) {
-      const [from, to] = edgeId.split("\n") as [string, string];
-      const edge = edges.get(edgeId) ?? { from, id: edgeId, runCount: 0, to };
+    for (const [key, pair] of runEdges) {
+      const edge = edges.get(key) ?? {
+        from: pair.from,
+        id: edgeIdFor(pair.from, pair.to),
+        runCount: 0,
+        to: pair.to,
+      };
 
       edge.runCount++;
-      edges.set(edgeId, edge);
+      edges.set(key, edge);
     }
   }
 
@@ -553,11 +769,7 @@ export function buildTypeMap(
     b.runCount - a.runCount || a.name.localeCompare(b.name);
 
   return {
-    during: [...during].map(([pair, runCount]) => {
-      const [at, starts] = pair.split("\n") as [string, string];
-
-      return { at, runCount, starts };
-    }),
+    during: [...during.values()],
     edges: [...edges.values()],
     ...(messages.size > 0
       ? { messages: [...messages.values()].sort(byRuns) }
@@ -596,8 +808,10 @@ export interface TypeMapRunPath {
   steps: Record<
     string,
     {
-      /** The span of this run that is open at the step now. */
+      /** The first span of this run that is open at the step now. */
       openSpan?: TemporalGroupedSpan;
+      /** All spans of this run that are open at the step now. */
+      openSpans?: TemporalGroupedSpan[];
       state: "done" | "failed" | "now";
       /** How often the run took the step. */
       times: number;
@@ -629,16 +843,19 @@ export function runPathOnTypeMap(
       continue;
     }
 
+    const openSpans =
+      node.waitingRunCount > 0
+        ? run.spans.filter(
+            (span) =>
+              span.closedEventId === undefined &&
+              isFlowStep(span) &&
+              stepOf(span, rules).id === node.id,
+          )
+        : [];
+
     path.steps[node.id] = {
-      openSpan:
-        node.waitingRunCount > 0
-          ? run.spans.find(
-              (span) =>
-                span.closedEventId === undefined &&
-                isFlowStep(span) &&
-                stepOf(span, rules).id === node.id,
-            )
-          : undefined,
+      openSpan: openSpans[0],
+      ...(openSpans.length > 0 ? { openSpans } : {}),
       state:
         node.waitingRunCount > 0
           ? "now"
@@ -652,6 +869,37 @@ export function runPathOnTypeMap(
   path.edgeIds = own.edges.map((edge) => edge.id);
 
   return path;
+}
+
+const fullRunPathCache = new WeakMap<
+  RunForTypeMap,
+  WeakMap<object, TypeMapRunPath>
+>();
+
+function cachedRunPathOnTypeMap(
+  run: RunForTypeMap,
+  map: Pick<
+    TemporalTypeMap,
+    "nodes" | "outcomeField" | "splitSteps" | "timersMerged"
+  >,
+): TypeMapRunPath {
+  let byMap = fullRunPathCache.get(run);
+  const cached = byMap?.get(map);
+
+  if (cached) {
+    return cached;
+  }
+
+  const built = runPathOnTypeMap(run, map);
+
+  if (!byMap) {
+    byMap = new WeakMap();
+    fullRunPathCache.set(run, byMap);
+  }
+
+  byMap.set(map, built);
+
+  return built;
 }
 
 /**
@@ -685,6 +933,8 @@ export interface TypeMapRunMoment extends TypeMapRunPath {
   next: Record<string, TypeMapNextStep>;
   /** The arrows from the step the run is at to those steps. */
   nextEdgeIds: string[];
+  /** The arrows from the step(s) the run is at that this run actually took next. */
+  takenNextEdgeIds: string[];
 }
 
 /**
@@ -706,8 +956,9 @@ export function runMomentOnTypeMap(
   >,
   position: number | null,
 ): TypeMapRunMoment {
+  const rules = rulesOf(map);
   const steps = runSteps(run);
-  const full = runPathOnTypeMap(run, map);
+  const full = cachedRunPathOnTypeMap(run, map);
   const isAtEnd = position === null || position >= steps.length;
   const cursor = isAtEnd ? null : steps[position]!.startedEventId;
   const path =
@@ -741,16 +992,71 @@ export function runMomentOnTypeMap(
   const takenNextId = isAtEnd
     ? undefined
     : nextStep
-      ? typeMapStepId(nextStep, map)!
-      : isOpen
+      ? stepOf(nextStep, rules).id
+      : isOpen || run.historyTruncated
         ? undefined
-        : endOf(run, rulesOf(map)).id;
+        : endOf(run, rules).id;
   const nodes = new Map(map.nodes.map((node) => [node.id, node]));
   const nowIds = Object.entries(path.steps)
     .filter(([, step]) => step.state === "now")
     .map(([id]) => id);
   const next: TypeMapRunMoment["next"] = {};
   const nextEdgeIds: string[] = [];
+  const takenNextEdgeIds: string[] = [];
+
+  // Identify which current node(s) in `nowIds` actually preceded `takenNextId`
+  // in this run so parallel open branches do not all highlight as taken.
+  const takenFromIds = new Set<string>();
+
+  if (takenNextId !== undefined && nowIds.length > 0) {
+    if (nextStep) {
+      const priorFlowSteps = run.spans
+        .filter(
+          (span) =>
+            isFlowStep(span) &&
+            span.closedEventId !== undefined &&
+            span.closedEventId < nextStep.startedEventId,
+        )
+        .map((span) => ({
+          end: span.closedEventId!,
+          id: stepOf(span, rules).id,
+          start: span.startedEventId,
+        }));
+
+      if (priorFlowSteps.length === 0) {
+        if (nowIds.includes(TYPE_MAP_START_ID)) {
+          takenFromIds.add(TYPE_MAP_START_ID);
+        }
+      } else {
+        let latestStart = Number.NEGATIVE_INFINITY;
+
+        for (const s of priorFlowSteps) {
+          if (s.start > latestStart) {
+            latestStart = s.start;
+          }
+        }
+
+        for (const s of priorFlowSteps) {
+          if (s.end >= latestStart && nowIds.includes(s.id)) {
+            takenFromIds.add(s.id);
+          }
+        }
+      }
+    } else {
+      const fullEdgeIdSet = new Set(full.edgeIds);
+
+      for (const edge of map.edges) {
+        if (
+          nowIds.includes(edge.from) &&
+          edge.to === takenNextId &&
+          (fullEdgeIdSet.has(edge.id) ||
+            fullEdgeIdSet.has(edgeIdFor(edge.from, edge.to)))
+        ) {
+          takenFromIds.add(edge.from);
+        }
+      }
+    }
+  }
 
   // A closed run at the end of its history has no next step.
   if (!isAtEnd || isOpen) {
@@ -763,6 +1069,10 @@ export function runMomentOnTypeMap(
 
       nextEdgeIds.push(edge.id);
 
+      if (edge.to === takenNextId && takenFromIds.has(edge.from)) {
+        takenNextEdgeIds.push(edge.id);
+      }
+
       if (!known || edge.runCount > known.runCount) {
         next[edge.to] = {
           isTaken: edge.to === takenNextId,
@@ -773,11 +1083,11 @@ export function runMomentOnTypeMap(
     }
 
     // A step that sampled runs started while this one was open can also come
-    // next: a Signal that arrives while a Timer runs.
+    // next: allow a repeated occurrence when it is the actual `takenNextId`.
     for (const pair of map.during) {
       if (
         nowIds.includes(pair.at) &&
-        !(pair.starts in path.steps) &&
+        (!(pair.starts in path.steps) || pair.starts === takenNextId) &&
         !(pair.starts in next)
       ) {
         next[pair.starts] = {
@@ -787,6 +1097,23 @@ export function runMomentOnTypeMap(
         };
       }
     }
+
+    // Consecutive repeats (e.g. Charge -> Charge) have no self-edge in the
+    // aggregate graph; fall back to the actual next occurrence so it is marked.
+    if (
+      takenNextId !== undefined &&
+      !(takenNextId in next) &&
+      nodes.has(takenNextId)
+    ) {
+      const fromNode = nowIds.length === 1 ? nodes.get(nowIds[0]!) : undefined;
+      const targetNode = nodes.get(takenNextId)!;
+
+      next[takenNextId] = {
+        isTaken: true,
+        ofRuns: fromNode?.runCount ?? targetNode.runCount,
+        runCount: 0,
+      };
+    }
   }
 
   return {
@@ -794,6 +1121,7 @@ export function runMomentOnTypeMap(
     laterStepIds: Object.keys(full.steps).filter((id) => !(id in path.steps)),
     next,
     nextEdgeIds,
+    takenNextEdgeIds,
   };
 }
 
@@ -831,7 +1159,7 @@ export function typeMapNodeIdOfSpan(
     }))
     .sort((a, b) => a.start - b.start);
 
-  return stepAtStart(steps, span.startedEventId);
+  return stepAtStart(steps, span.startedEventId) ?? TYPE_MAP_START_ID;
 }
 
 /**
@@ -870,24 +1198,25 @@ export function timerProgress(
 } | null {
   const startedMs = Date.parse(span.timestamp);
 
-  if (!span.timerMs || !Number.isFinite(startedMs)) {
+  if (!span.timerMs || span.timerMs <= 0 || !Number.isFinite(startedMs)) {
     return null;
   }
 
   const firesAtMs = startedMs + span.timerMs;
+  const elapsedMs = Math.min(span.timerMs, Math.max(0, nowMs - startedMs));
 
   return {
     firesAtMs,
-    leftMs: Math.max(0, firesAtMs - nowMs),
+    leftMs: span.timerMs - elapsedMs,
     lengthMs: span.timerMs,
-    share: Math.min(1, Math.max(0, (nowMs - startedMs) / span.timerMs)),
+    share: elapsedMs / span.timerMs,
   };
 }
 
 /**
- * Ensures every step and transition that `run` actually took exists in `map`.
- * Nodes and edges added solely from `run` carry `runCount: 0` so sampled counts
- * stay accurate. Returns `map` unchanged when nothing is missing.
+ * Ensures every step, transition, and overlap relation that `run` actually took
+ * exists in `map`. Items added solely from `run` carry `runCount: 0` so sampled
+ * counts stay accurate. Returns `map` unchanged when nothing is missing.
  */
 export function mergeRunIntoTypeMap<T extends TemporalTypeMap>(
   map: T,
@@ -895,11 +1224,16 @@ export function mergeRunIntoTypeMap<T extends TemporalTypeMap>(
 ): T {
   const own = buildTypeMap([run], { rules: rulesOf(map) });
   const knownNodes = new Set(map.nodes.map((node) => node.id));
-  const knownEdges = new Set(map.edges.map((edge) => edge.id));
+  const knownEdges = new Set(
+    map.edges.map((edge) => edgeKey(edge.from, edge.to)),
+  );
+  const knownDuring = new Set(
+    map.during.map((pair) => edgeKey(pair.at, pair.starts)),
+  );
   const missingNodes = own.nodes
     .filter((node) => !knownNodes.has(node.id))
     .map((node): TemporalTypeMapNode => {
-      const { medianDurationMs: _median, ...rest } = node;
+      const { medianDurationMs: _median, messages: _messages, ...rest } = node;
 
       return {
         ...rest,
@@ -913,10 +1247,17 @@ export function mergeRunIntoTypeMap<T extends TemporalTypeMap>(
       };
     });
   const missingEdges = own.edges
-    .filter((edge) => !knownEdges.has(edge.id))
+    .filter((edge) => !knownEdges.has(edgeKey(edge.from, edge.to)))
     .map((edge): TemporalTypeMapEdge => ({ ...edge, runCount: 0 }));
+  const missingDuring = own.during
+    .filter((pair) => !knownDuring.has(edgeKey(pair.at, pair.starts)))
+    .map((pair) => ({ ...pair, runCount: 0 }));
 
-  if (missingNodes.length === 0 && missingEdges.length === 0) {
+  if (
+    missingNodes.length === 0 &&
+    missingEdges.length === 0 &&
+    missingDuring.length === 0
+  ) {
     return map;
   }
 
@@ -935,6 +1276,7 @@ export function mergeRunIntoTypeMap<T extends TemporalTypeMap>(
 
   return {
     ...map,
+    during: [...map.during, ...missingDuring],
     edges: [...map.edges, ...missingEdges],
     nodes,
   };
@@ -974,17 +1316,30 @@ export function pickTypeMapSample(
     return timeDiff !== 0 ? timeDiff : b.startTime.localeCompare(a.startTime);
   });
   const statuses = [...new Set(byActivity.map((run) => run.status))];
+  const openByProgress = byActivity
+    .filter((run) => isOpenStatus(run.status))
+    .sort(
+      (a, b) =>
+        b.historyLength - a.historyLength ||
+        activityTime(b).localeCompare(activityTime(a)),
+    );
+  const progressedOpenQuota = Math.min(
+    Math.floor(limit / 4),
+    openByProgress.length,
+  );
+  const statusLimit = limit - progressedOpenQuota;
   const sample = new Set<TemporalWorkflowExecution>();
 
   // Take at least one run per status before taking the second and third so
-  // small limits still represent every status.
+  // small limits still represent every status, while keeping reserved slots
+  // for progressed open runs.
   for (
     let slot = 0;
-    slot < MIN_RUNS_PER_STATUS && sample.size < limit;
+    slot < MIN_RUNS_PER_STATUS && sample.size < statusLimit;
     slot++
   ) {
     for (const status of statuses) {
-      if (sample.size >= limit) {
+      if (sample.size >= statusLimit) {
         break;
       }
 
@@ -998,14 +1353,6 @@ export function pickTypeMapSample(
 
   // Reserve up to a quarter of the sample for the furthest-progressed open
   // runs so long-lived workflows draw steps beyond their initial Timer/wait.
-  const openByProgress = byActivity
-    .filter((run) => isOpenStatus(run.status))
-    .sort(
-      (a, b) =>
-        b.historyLength - a.historyLength ||
-        activityTime(b).localeCompare(activityTime(a)),
-    );
-  const progressedOpenQuota = Math.floor(limit / 4);
   let progressedAdded = 0;
 
   for (const run of openByProgress) {
@@ -1063,8 +1410,7 @@ export function nextTypeMapSampleSize(
   >,
 ): number {
   const current = map.sampleSize ?? TYPE_MAP_SAMPLE_STEPS[0]!;
-  const hasMoreRuns =
-    !map.candidatesComplete || map.candidateCount > map.runCount;
+  const hasMoreRuns = !map.candidatesComplete || map.candidateCount > current;
   const next = TYPE_MAP_SAMPLE_STEPS.find((size) => size > current);
 
   return hasMoreRuns && next ? next : current;

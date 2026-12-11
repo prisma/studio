@@ -60,44 +60,79 @@ export function buildTimelineScale(
   const total = Math.max(1, totalDurationMs);
   const boundaries = new Set<number>([0, total]);
 
+  const workEvents: Array<{ at: number; delta: 1 | -1 }> = [];
+  let minIntervalEnd = Number.POSITIVE_INFINITY;
+  let maxIntervalStart = Number.NEGATIVE_INFINITY;
+
   for (const interval of intervals) {
-    const start = Math.min(total, Math.max(0, interval.startOffsetMs));
-    const end = Math.min(total, start + Math.max(0, interval.durationMs));
+    const rawDuration = Math.max(0, interval.durationMs);
+    const rawStart = interval.startOffsetMs;
+    const rawEnd = rawStart + rawDuration;
+    const start = Math.min(total, Math.max(0, rawStart));
+    const end = Math.min(total, Math.max(0, rawEnd));
 
     boundaries.add(start);
     boundaries.add(end);
+
+    if (rawEnd < minIntervalEnd) {
+      minIntervalEnd = rawEnd;
+    }
+
+    if (rawStart > maxIntervalStart) {
+      maxIntervalStart = rawStart;
+    }
+
+    if (options.collapseIdle && !interval.idle && end > start) {
+      workEvents.push({ at: start, delta: 1 }, { at: end, delta: -1 });
+    }
   }
 
   const points = [...boundaries].sort((a, b) => a - b);
-  const work = intervals
-    .filter((interval) => !interval.idle && interval.durationMs > 0)
-    .map((interval) => ({
-      end: interval.startOffsetMs + interval.durationMs,
-      start: interval.startOffsetMs,
-    }));
   const pieces: Piece[] = [];
 
-  for (let index = 1; index < points.length; index++) {
-    const startMs = points[index - 1]!;
-    const endMs = points[index]!;
+  if (options.collapseIdle) {
+    workEvents.sort((a, b) => a.at - b.at);
+    let eventIndex = 0;
+    let activeWork = 0;
 
-    pieces.push({
-      collapsed: false,
-      endMs,
-      startMs,
-      waiting: !work.some((span) => span.start < endMs && span.end > startMs),
-      weight: endMs - startMs,
-    });
+    for (let index = 1; index < points.length; index++) {
+      const startMs = points[index - 1]!;
+      const endMs = points[index]!;
+
+      while (
+        eventIndex < workEvents.length &&
+        workEvents[eventIndex]!.at <= startMs
+      ) {
+        activeWork += workEvents[eventIndex]!.delta;
+        eventIndex++;
+      }
+
+      pieces.push({
+        collapsed: false,
+        endMs,
+        startMs,
+        waiting: activeWork === 0,
+        weight: endMs - startMs,
+      });
+    }
+  } else {
+    for (let index = 1; index < points.length; index++) {
+      const startMs = points[index - 1]!;
+      const endMs = points[index]!;
+
+      pieces.push({
+        collapsed: false,
+        endMs,
+        startMs,
+        waiting: false,
+        weight: endMs - startMs,
+      });
+    }
   }
 
   // Shortening a stretch only helps when another span lies outside it.
   const hasSpanOutside = (piece: Piece) =>
-    intervals.some((interval) => {
-      const start = interval.startOffsetMs;
-      const end = start + Math.max(0, interval.durationMs);
-
-      return end <= piece.startMs || start >= piece.endMs;
-    });
+    minIntervalEnd <= piece.startMs || maxIntervalStart >= piece.endMs;
 
   if (options.collapseIdle) {
     const workMs = pieces
@@ -132,7 +167,7 @@ export function buildTimelineScale(
         break;
       }
 
-      if (!hasSpanOutside(piece)) {
+      if (restMs <= 0 || !hasSpanOutside(piece)) {
         continue;
       }
 
@@ -140,15 +175,37 @@ export function buildTimelineScale(
       busyMs = restMs;
     }
 
-    const gapCount = pieces.filter((piece) => piece.collapsed).length;
-    const gapWeight = Math.max(
-      1,
-      busyMs * Math.min(GAP_WIDTH_SHARE, MAX_GAPS_WIDTH_SHARE / gapCount),
-    );
+    let gapCount = pieces.filter((piece) => piece.collapsed).length;
+    let gapWeight = 0;
 
-    for (const piece of pieces) {
-      if (piece.collapsed) {
-        piece.weight = gapWeight;
+    while (gapCount > 0) {
+      gapWeight =
+        busyMs * Math.min(GAP_WIDTH_SHARE, MAX_GAPS_WIDTH_SHARE / gapCount);
+      let uncollapsed = false;
+
+      for (const piece of pieces) {
+        const length = piece.endMs - piece.startMs;
+
+        if (piece.collapsed && length <= gapWeight) {
+          piece.collapsed = false;
+          busyMs += length;
+          gapCount--;
+          uncollapsed = true;
+        }
+      }
+
+      if (!uncollapsed) {
+        break;
+      }
+    }
+
+    if (gapCount > 0) {
+      const positiveGapWeight = Math.max(Number.MIN_VALUE, gapWeight);
+
+      for (const piece of pieces) {
+        if (piece.collapsed) {
+          piece.weight = positiveGapWeight;
+        }
       }
     }
   }

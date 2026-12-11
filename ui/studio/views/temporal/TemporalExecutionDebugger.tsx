@@ -71,6 +71,7 @@ import { cn } from "@/ui/lib/utils";
 import { useStudio } from "../../context";
 import { StudioHeader } from "../../StudioHeader";
 import {
+  markTemporalListStep,
   temporalListPosition,
   useTemporalListContext,
 } from "./temporal-list-context";
@@ -120,6 +121,21 @@ type InspectorTab = "interact" | "pending" | "related" | "stack" | "meta";
 
 const NEWEST_FIRST = { direction: "desc", field: "StartTime" } as const;
 
+const FAILED_SPAN_KIND_LABEL: Record<TemporalGroupedSpan["kind"], string> = {
+  activity: "Activity",
+  "child-workflow": "Child Workflow",
+  signal: "Signal",
+  timer: "Timer",
+  update: "Update",
+  workflow: "Workflow",
+  "workflow-task": "Workflow Task",
+};
+
+/** Quotes one argument for POSIX shells (sh/bash/zsh) using single quotes. */
+function quotePosixShellArg(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
 interface TemporalExecutionDebuggerProps {
   followMode: TemporalFollowMode;
   /**
@@ -130,7 +146,11 @@ interface TemporalExecutionDebuggerProps {
   namespace: string;
   onClone: (preset: TemporalStartPreset) => void;
   onFollowModeChange: (mode: TemporalFollowMode) => void;
-  onOpenExecution: (workflowId: string, runId?: string) => void;
+  onOpenExecution: (
+    workflowId: string,
+    runId?: string,
+    targetNamespace?: string,
+  ) => void;
   runId?: string;
   workflowId: string;
 }
@@ -168,13 +188,16 @@ export function TemporalExecutionDebugger(
   const { data: capabilities } = useTemporalCapabilities();
   // Every run of this Workflow ID, newest first: the path in the header and
   // the Related tab both show them. A server finds them by ID without a scan.
-  // Stop polling sibling runs once the inspected run has closed.
+  // Stop polling sibling runs once a pinned inspected run has closed.
+  // An unpinned route follows the latest run and keeps polling while Live.
   const isOpenRun =
     !data ||
     data.execution.status === "Running" ||
     data.execution.status === "Paused";
   const runsFollowMode =
-    followMode === "paused" || !isOpenRun ? "paused" : "live";
+    followMode === "paused" || (Boolean(runId) && !isOpenRun)
+      ? "paused"
+      : "live";
   const runsFilter = `WorkflowId = ${quoteFilterValue(workflowId)}`;
   const runsQuery = useTemporalWorkflows({
     enabled: !imported,
@@ -198,22 +221,42 @@ export function TemporalExecutionDebugger(
   const runCount = hasMoreRuns ? runCounts.data?.totalCount : runsOfId?.length;
   // Most Workflow IDs have one run; only an ID with several has a Runs tab.
   const hasSeveralRuns = hasMoreRuns || (runsOfId?.length ?? 0) > 1;
-  const listContext = useTemporalListContext();
+  const {
+    createUrl,
+    schemaParam,
+    setTemporalEventParam,
+    setTemporalRunParam,
+    setTemporalWfParam,
+    streamParam,
+    tableParam,
+    temporalEventParam,
+    temporalFollowParam,
+  } = useNavigation();
+  const listContext = useTemporalListContext({
+    namespace,
+    runId,
+    workflowId,
+  });
   const listPosition =
     listContext && !imported
-      ? temporalListPosition(listContext, workflowId, runId)
+      ? temporalListPosition(listContext, workflowId, runId, namespace)
       : -1;
   const openListItem = (index: number) => {
     const item = listContext?.items[index];
 
-    if (item) {
-      onOpenExecution(item.workflowId, item.runId);
+    if (!item) {
+      return;
     }
+
+    markTemporalListStep(namespace, item.workflowId, item.runId);
+    const replace = { history: "replace" } as const;
+    // Replace the current history entry so Back returns to the originating list.
+    void setTemporalWfParam(item.workflowId, replace);
+    void setTemporalRunParam(item.runId ?? null, replace);
+    void setTemporalEventParam(null, replace);
   };
-  const { temporalEventParam, setTemporalEventParam } = useNavigation();
 
   const { hasDatabase, streamsUrl } = useStudio();
-  const { createUrl, schemaParam, streamParam, tableParam } = useNavigation();
   const { streams } = useStreams();
   const targetStream =
     streamParam ??
@@ -240,6 +283,9 @@ export function TemporalExecutionDebugger(
     "compare" | "diagram" | "grouped" | "raw" | "runs"
   >("grouped");
   const [diagramNodeId, setDiagramNodeId] = useState<string | null>(null);
+  const [pendingDiagramSpanId, setPendingDiagramSpanId] = useState<
+    string | null
+  >(null);
   const [diagramSpanIds, setDiagramSpanIds] = useState<string[]>([]);
   // The span the run page is on, in every history view and on the timeline: the stepper moves it.
   const [selectedSpanId, setSelectedSpanId] = useState<string | null>(null);
@@ -292,12 +338,28 @@ export function TemporalExecutionDebugger(
   const selectSpan = (spanId: string | null) => {
     setSelectedSpanId(spanId);
 
-    const span = spanId ? spans.find((item) => item.id === spanId) : undefined;
+    if (!spanId) {
+      setPendingDiagramSpanId(null);
+      setDiagramNodeId(null);
+      return;
+    }
+
+    const span = spans.find((item) => item.id === spanId);
+    if (!span) {
+      setPendingDiagramSpanId(null);
+      return;
+    }
+
+    if (!runTypeMap || !data) {
+      // Clear any stale diagram node and resolve this span once the type map arrives.
+      setDiagramNodeId(null);
+      setPendingDiagramSpanId(spanId);
+      return;
+    }
+
+    setPendingDiagramSpanId(null);
     // A Signal or Update has no node; the diagram shows the step the run was at.
-    const nodeId =
-      span && runTypeMap && data
-        ? typeMapNodeIdOfSpan(data, span, runTypeMap)
-        : null;
+    const nodeId = typeMapNodeIdOfSpan(data, span, runTypeMap);
 
     if (nodeId) {
       setDiagramNodeId(nodeId);
@@ -307,12 +369,28 @@ export function TemporalExecutionDebugger(
   const [hiddenEventTypes, setHiddenEventTypes] = useState<string[]>([]);
   // The open event is in the URL, so the page's link points at it.
   const expandedRawId = temporalEventParam ? Number(temporalEventParam) : null;
-  const setExpandedRawId = (eventId: number | null) =>
+  const localEventToggleRef = useRef<number | null | undefined>(undefined);
+  const setExpandedRawId = (eventId: number | null) => {
+    localEventToggleRef.current = eventId;
     void setTemporalEventParam(eventId === null ? null : String(eventId));
-  const [terminateConfirmOpen, setTerminateConfirmOpen] = useState(false);
-  const [cancelConfirmOpen, setCancelConfirmOpen] = useState(false);
-  const [resetEventId, setResetEventId] = useState<number | null>(null);
-  const [resetActivityId, setResetActivityId] = useState<string | null>(null);
+  };
+  const [terminateTargetRunId, setTerminateTargetRunId] = useState<
+    string | null
+  >(null);
+  const [cancelTargetRunId, setCancelTargetRunId] = useState<string | null>(
+    null,
+  );
+  const [resetStickyTargetRunId, setResetStickyTargetRunId] = useState<
+    string | null
+  >(null);
+  const [resetTarget, setResetTarget] = useState<{
+    eventId: number;
+    runId: string;
+  } | null>(null);
+  const [resetActivityTarget, setResetActivityTarget] = useState<{
+    activityId: string;
+    runId?: string;
+  } | null>(null);
   const actionsButtonRef = useRef<HTMLButtonElement>(null);
   const historyListRef = useRef<HTMLDivElement>(null);
   // A dialog that code opens has no trigger to give focus back to, so the page remembers where focus was.
@@ -359,21 +437,51 @@ export function TemporalExecutionDebugger(
   const canReset =
     canAct && capabilities?.supportsReset === true && resetPoints.length > 0;
 
+  const hasExpandedRawEvent =
+    expandedRawId !== null &&
+    rawEvents.some((evt) => evt.eventId === expandedRawId);
+
   useEffect(() => {
-    if (expandedRawId === null || rawEvents.length === 0) {
+    if (expandedRawId === null) {
+      if (localEventToggleRef.current === null) {
+        localEventToggleRef.current = undefined;
+      }
       return;
     }
 
-    // A link to one event opens the raw list at that event.
+    if (localEventToggleRef.current === expandedRawId) {
+      localEventToggleRef.current = undefined;
+      return;
+    }
+
+    if (!hasExpandedRawEvent) {
+      return;
+    }
+
+    // A URL-driven link to one event opens the raw list at that event.
     setHistoryTab("raw");
-    requestAnimationFrame(() => {
+    const frame = requestAnimationFrame(() => {
       document
         .querySelector(`[data-temporal-event="${expandedRawId}"]`)
         ?.scrollIntoView({ block: "start" });
     });
-    // Only when the page opens on an event, or the events first arrive.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rawEvents.length > 0]);
+
+    return () => cancelAnimationFrame(frame);
+  }, [expandedRawId, hasExpandedRawEvent]);
+
+  useEffect(() => {
+    if (!pendingDiagramSpanId || !runTypeMap || !data) {
+      return;
+    }
+
+    const span = spans.find((item) => item.id === pendingDiagramSpanId);
+    const nodeId = span ? typeMapNodeIdOfSpan(data, span, runTypeMap) : null;
+
+    setPendingDiagramSpanId(null);
+    if (nodeId) {
+      setDiagramNodeId(nodeId);
+    }
+  }, [data, pendingDiagramSpanId, runTypeMap, spans]);
 
   useEffect(() => {
     if (!selectedSpanId || (historyTab !== "grouped" && historyTab !== "raw")) {
@@ -404,16 +512,20 @@ export function TemporalExecutionDebugger(
   const sendActivityOperation = (
     activityId: string,
     operation: TemporalActivityOperation,
+    targetRunId?: string,
   ) =>
     activityOperation
       .mutateAsync({
         activityId,
         operation,
-        runId: execution?.runId,
+        runId: targetRunId ?? execution?.runId,
         workflowId,
       })
       .then(() => toast.success(`Activity ${activityId}: ${operation} done`))
-      .catch((e) => toast.error(e instanceof Error ? e.message : String(e)));
+      .catch((e) => {
+        toast.error(e instanceof Error ? e.message : String(e));
+        throw e;
+      });
   const runActivityOperation = (
     activityId: string,
     operation: TemporalActivityOperation,
@@ -421,11 +533,11 @@ export function TemporalExecutionDebugger(
     // A reset drops the attempts made so far and runs the Activity at once, so it asks first.
     if (operation === "reset") {
       rememberDialogOpener();
-      setResetActivityId(activityId);
+      setResetActivityTarget({ activityId, runId: execution?.runId });
       return;
     }
 
-    void sendActivityOperation(activityId, operation);
+    void sendActivityOperation(activityId, operation).catch(() => undefined);
   };
   // The arrow keys step through the rows of the span list and the event list.
   const moveBetweenHistoryRows = (
@@ -450,6 +562,7 @@ export function TemporalExecutionDebugger(
     }
   };
   const showInspectorTab = (tab: InspectorTab) => {
+    setIsInspectorOpen(true);
     setInspectorTab(tab);
     // On a narrow page the inspector is under the history, out of view.
     requestAnimationFrame(() =>
@@ -508,7 +621,7 @@ export function TemporalExecutionDebugger(
   }, [hiddenEventTypes, rawEvents, rawFilter]);
 
   const handleDownloadReplayJson = () => {
-    if (!data) return;
+    if (!data || data.replayHistoryUnavailableReason) return;
     const blob = new Blob([JSON.stringify(data.rawHistoryJson, null, 2)], {
       type: "application/json",
     });
@@ -522,10 +635,10 @@ export function TemporalExecutionDebugger(
   };
 
   const handleCopyCli = async () => {
-    const cmd = `temporal workflow show --namespace ${namespace} --workflow-id ${workflowId}${execution?.runId ? ` --run-id ${execution.runId}` : ""}`;
+    const cmd = `temporal workflow show --namespace ${quotePosixShellArg(namespace)} --workflow-id ${quotePosixShellArg(workflowId)}${execution?.runId ? ` --run-id ${quotePosixShellArg(execution.runId)}` : ""}`;
     try {
       await navigator.clipboard.writeText(cmd);
-      toast.success("Copied temporal CLI command");
+      toast.success("Copied Temporal CLI command (POSIX sh/bash/zsh)");
     } catch {
       toast.error("Failed to copy to clipboard");
     }
@@ -534,11 +647,13 @@ export function TemporalExecutionDebugger(
   const handleClone = () => {
     if (!execution) return;
     const args =
-      data?.input === undefined
-        ? []
-        : Array.isArray(data.input)
-          ? data.input
-          : [data.input];
+      data?.inputArgs !== undefined
+        ? data.inputArgs
+        : data?.input === undefined
+          ? []
+          : Array.isArray(data.input)
+            ? data.input
+            : [data.input];
     onClone({
       args,
       clonedFromWorkflowId: execution.workflowId,
@@ -549,25 +664,27 @@ export function TemporalExecutionDebugger(
 
   // A closed run has no pending Activity and no call stack, and its result is what people open it for.
   const isClosed = Boolean(execution) && !isRunning && !isPaused;
-  const inspectorTabs: Array<{ id: InspectorTab; label: string }> = [
-    { id: "interact", label: "Interact" },
-    ...(isClosed
-      ? []
-      : [
-          {
-            id: "pending" as const,
-            label: `Pending ${pendingActivities.length}`,
-          },
-        ]),
-    {
-      id: "related",
-      label: execution
-        ? `Related ${relatedRunCount({ execution, spans })}`
-        : "Related",
-    },
-    ...(isClosed ? [] : [{ id: "stack" as const, label: "Stack" }]),
-    { id: "meta", label: isClosed ? "Input & Result" : "Input" },
-  ];
+  const inspectorTabs: Array<{ id: InspectorTab; label: string }> = imported
+    ? [{ id: "meta", label: isClosed ? "Input & Result" : "Input" }]
+    : [
+        { id: "interact", label: "Interact" },
+        ...(isClosed
+          ? []
+          : [
+              {
+                id: "pending" as const,
+                label: `Pending ${pendingActivities.length}`,
+              },
+            ]),
+        {
+          id: "related",
+          label: execution
+            ? `Related ${relatedRunCount({ execution, spans })}`
+            : "Related",
+        },
+        ...(isClosed ? [] : [{ id: "stack" as const, label: "Stack" }]),
+        { id: "meta", label: isClosed ? "Input & Result" : "Input" },
+      ];
   const inspectorTab: InspectorTab =
     chosenTab && !imported && inspectorTabs.some((tab) => tab.id === chosenTab)
       ? chosenTab
@@ -636,13 +753,19 @@ export function TemporalExecutionDebugger(
                 </DropdownMenuItem>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem
-                  disabled={!data}
+                  disabled={
+                    !data || Boolean(data.replayHistoryUnavailableReason)
+                  }
+                  title={data?.replayHistoryUnavailableReason}
                   onClick={handleDownloadReplayJson}
                 >
                   <Download />
                   Download Replay JSON
                 </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => void handleCopyCli()}>
+                <DropdownMenuItem
+                  title="Copies a POSIX shell (sh/bash/zsh) command"
+                  onClick={() => void handleCopyCli()}
+                >
                   <Terminal />
                   Copy Temporal CLI Command
                 </DropdownMenuItem>
@@ -688,12 +811,15 @@ export function TemporalExecutionDebugger(
                     </a>
                   </DropdownMenuItem>
                 ) : null}
-                {canReset ? (
+                {canReset && execution ? (
                   <>
                     <DropdownMenuItem
                       onClick={() => {
                         rememberDialogOpener();
-                        setResetEventId(resetPoints.at(-1)!);
+                        setResetTarget({
+                          eventId: resetPoints.at(-1)!,
+                          runId: execution.runId,
+                        });
                       }}
                     >
                       <History />
@@ -702,7 +828,10 @@ export function TemporalExecutionDebugger(
                     <DropdownMenuItem
                       onClick={() => {
                         rememberDialogOpener();
-                        setResetEventId(resetPoints[0]!);
+                        setResetTarget({
+                          eventId: resetPoints[0]!,
+                          runId: execution.runId,
+                        });
                       }}
                     >
                       <History />
@@ -715,6 +844,7 @@ export function TemporalExecutionDebugger(
                 execution &&
                 (isRunning || isPaused) ? (
                   <DropdownMenuItem
+                    disabled={setWorkflowPaused.isPending}
                     onClick={() =>
                       void setWorkflowPaused
                         .mutateAsync({
@@ -741,18 +871,10 @@ export function TemporalExecutionDebugger(
                 {/* Only an open run has Workflow Tasks left to route. */}
                 {canAct && execution && (isRunning || isPaused) ? (
                   <DropdownMenuItem
-                    onClick={() =>
-                      void resetStickyTaskQueue
-                        .mutateAsync({ runId: execution.runId, workflowId })
-                        .then(() =>
-                          toast.success(`Sticky queue reset for ${workflowId}`),
-                        )
-                        .catch((e) =>
-                          toast.error(
-                            e instanceof Error ? e.message : String(e),
-                          ),
-                        )
-                    }
+                    onClick={() => {
+                      rememberDialogOpener();
+                      setResetStickyTargetRunId(execution.runId);
+                    }}
                   >
                     <RotateCcw />
                     Reset Sticky Queue
@@ -764,7 +886,7 @@ export function TemporalExecutionDebugger(
                     <DropdownMenuItem
                       onClick={() => {
                         rememberDialogOpener();
-                        setCancelConfirmOpen(true);
+                        setCancelTargetRunId(execution.runId);
                       }}
                     >
                       <XCircle />
@@ -774,7 +896,7 @@ export function TemporalExecutionDebugger(
                       className="text-destructive focus:text-destructive"
                       onClick={() => {
                         rememberDialogOpener();
-                        setTerminateConfirmOpen(true);
+                        setTerminateTargetRunId(execution.runId);
                       }}
                     >
                       <StopCircle />
@@ -875,7 +997,7 @@ export function TemporalExecutionDebugger(
                   viewParam: "temporal",
                 })}
               >
-                Open Executions
+                Open Workflows
               </a>
             </Button>
           </TemporalLoadError>
@@ -1000,7 +1122,9 @@ export function TemporalExecutionDebugger(
               <div className="flex min-w-0 items-center gap-2">
                 <AlertTriangle className="size-3.5 shrink-0 text-destructive" />
                 <span className="truncate text-foreground">
-                  <span className="font-medium">Activity failed</span>{" "}
+                  <span className="font-medium">
+                    {FAILED_SPAN_KIND_LABEL[failedSpan.kind]} failed
+                  </span>{" "}
                   <code className="font-mono">{failedSpan.label}</code>
                   {failedSpan.error ? `: ${failedSpan.error.message}` : ""}
                 </span>
@@ -1243,11 +1367,13 @@ export function TemporalExecutionDebugger(
                 ) : historyTab === "diagram" ? (
                   <TemporalRunDiagram
                     detail={data}
+                    error={typeMap.error}
                     isError={typeMap.isError}
                     map={versionTypeMap}
                     onActiveSpanIdsChange={setDiagramSpanIds}
                     onRetry={() => void typeMap.refetch()}
                     onSelectNode={(nodeId) => {
+                      setPendingDiagramSpanId(null);
                       setDiagramNodeId(nodeId);
 
                       // A step this run took moves the run to its latest visit.
@@ -1398,12 +1524,29 @@ export function TemporalExecutionDebugger(
                                   size="xs"
                                   className="text-muted-foreground"
                                   onClick={() => {
-                                    void navigator.clipboard.writeText(
-                                      window.location.href,
-                                    );
-                                    toast.success(
-                                      `Copied a link to event ${evt.eventId}`,
-                                    );
+                                    const hash = createUrl({
+                                      ...(temporalFollowParam
+                                        ? { temporalFollowParam }
+                                        : {}),
+                                      temporalEventParam: String(evt.eventId),
+                                      temporalNsParam: namespace,
+                                      temporalRunParam: execution.runId,
+                                      temporalWfParam: execution.workflowId,
+                                      viewParam: "temporal",
+                                    });
+                                    const eventUrl = `${window.location.origin}${window.location.pathname}${window.location.search}${hash}`;
+                                    void navigator.clipboard
+                                      .writeText(eventUrl)
+                                      .then(
+                                        () =>
+                                          toast.success(
+                                            `Copied a link to event ${evt.eventId}`,
+                                          ),
+                                        () =>
+                                          toast.error(
+                                            "Failed to copy link to clipboard",
+                                          ),
+                                      );
                                   }}
                                 >
                                   <Link2 />
@@ -1414,12 +1557,18 @@ export function TemporalExecutionDebugger(
                                   size="xs"
                                   className="text-muted-foreground"
                                   onClick={() => {
-                                    void navigator.clipboard.writeText(
-                                      safeJsonPretty(evt.attributes),
-                                    );
-                                    toast.success(
-                                      `Copied the attributes of event ${evt.eventId}`,
-                                    );
+                                    void navigator.clipboard
+                                      .writeText(safeJsonPretty(evt.attributes))
+                                      .then(
+                                        () =>
+                                          toast.success(
+                                            `Copied the attributes of event ${evt.eventId}`,
+                                          ),
+                                        () =>
+                                          toast.error(
+                                            "Failed to copy JSON to clipboard",
+                                          ),
+                                      );
                                   }}
                                 >
                                   <Copy />
@@ -1432,7 +1581,10 @@ export function TemporalExecutionDebugger(
                                     size="xs"
                                     onClick={() => {
                                       rememberDialogOpener();
-                                      setResetEventId(evt.eventId);
+                                      setResetTarget({
+                                        eventId: evt.eventId,
+                                        runId: execution.runId,
+                                      });
                                     }}
                                   >
                                     <History />
@@ -1620,22 +1772,29 @@ export function TemporalExecutionDebugger(
         description={`This stops ${workflowId} immediately, without running cleanup logic.`}
         isPending={terminateWorkflow.isPending}
         onConfirm={async (reason) => {
-          if (!execution) return;
-          await terminateWorkflow.mutateAsync({
-            reason: reason || "Terminated via Prisma Studio",
-            runId: execution.runId,
-            workflowId,
-          });
-          toast.success(`Terminated ${workflowId}`);
-        }}
-        onOpenChange={(open) => {
-          setTerminateConfirmOpen(open);
+          if (!terminateTargetRunId) return;
 
-          if (!open) {
-            restoreFocusAfterDialog();
+          try {
+            await terminateWorkflow.mutateAsync({
+              reason: reason || "Terminated via Prisma Studio",
+              runId: terminateTargetRunId,
+              workflowId,
+            });
+            toast.success(`Terminated ${workflowId}`);
+          } catch (e) {
+            toast.error(e instanceof Error ? e.message : String(e));
+            throw e;
           }
         }}
-        open={terminateConfirmOpen}
+        onOpenChange={(open) => {
+          if (open) {
+            return;
+          }
+
+          setTerminateTargetRunId(null);
+          restoreFocusAfterDialog();
+        }}
+        open={terminateTargetRunId !== null}
         reasonLabel="Termination reason"
         showReasonInput
         title="Terminate workflow?"
@@ -1644,22 +1803,23 @@ export function TemporalExecutionDebugger(
       <TemporalConfirmDialog
         confirmLabel="Reset Execution"
         defaultReason="Reset via Prisma Studio"
-        description={`This starts a new run of ${workflowId} from the history up to event ${resetEventId ?? ""}, and terminates this run if it is still open. Activities after that event run again.`}
+        description={`This starts a new run of ${workflowId} from the history up to event ${resetTarget?.eventId ?? ""}, and terminates this run if it is still open. Activities after that event run again.`}
         isPending={resetWorkflow.isPending}
         onConfirm={async (reason) => {
-          if (!execution || resetEventId === null) return;
+          if (!resetTarget) return;
 
           try {
             const result = await resetWorkflow.mutateAsync({
-              eventId: resetEventId,
+              eventId: resetTarget.eventId,
               reason,
-              runId: execution.runId,
+              runId: resetTarget.runId,
               workflowId,
             });
             toast.success(`Reset ${workflowId}. Opened the new run.`);
             onOpenExecution(workflowId, result.runId);
           } catch (e) {
             toast.error(e instanceof Error ? e.message : String(e));
+            throw e;
           }
         }}
         onOpenChange={(open) => {
@@ -1667,10 +1827,10 @@ export function TemporalExecutionDebugger(
             return;
           }
 
-          setResetEventId(null);
+          setResetTarget(null);
           restoreFocusAfterDialog();
         }}
-        open={resetEventId !== null}
+        open={resetTarget !== null}
         reasonLabel="Reset reason"
         showReasonInput
         title="Reset workflow execution?"
@@ -1682,37 +1842,17 @@ export function TemporalExecutionDebugger(
         description={`This asks ${workflowId} to cancel. The Workflow decides what happens next: it can run its cleanup code first, and it can ignore the request.`}
         isPending={cancelWorkflow.isPending}
         onConfirm={async () => {
-          if (!execution) return;
+          if (!cancelTargetRunId) return;
 
           try {
             await cancelWorkflow.mutateAsync({
-              runId: execution.runId,
+              runId: cancelTargetRunId,
               workflowId,
             });
             toast.success(`Cancel requested for ${workflowId}`);
           } catch (e) {
             toast.error(e instanceof Error ? e.message : String(e));
-          }
-        }}
-        onOpenChange={(open) => {
-          setCancelConfirmOpen(open);
-
-          if (!open) {
-            restoreFocusAfterDialog();
-          }
-        }}
-        open={cancelConfirmOpen}
-        title="Request cancellation of this run?"
-        variant="default"
-      />
-
-      <TemporalConfirmDialog
-        confirmLabel="Reset Activity"
-        description={`This drops the attempts Activity ${resetActivityId ?? ""} has made, starts them from one again and runs it now, without waiting for the next retry.`}
-        isPending={activityOperation.isPending}
-        onConfirm={async () => {
-          if (resetActivityId !== null) {
-            await sendActivityOperation(resetActivityId, "reset");
+            throw e;
           }
         }}
         onOpenChange={(open) => {
@@ -1720,10 +1860,67 @@ export function TemporalExecutionDebugger(
             return;
           }
 
-          setResetActivityId(null);
+          setCancelTargetRunId(null);
           restoreFocusAfterDialog();
         }}
-        open={resetActivityId !== null}
+        open={cancelTargetRunId !== null}
+        title="Request cancellation of this run?"
+        variant="default"
+      />
+
+      <TemporalConfirmDialog
+        confirmLabel="Reset Sticky Queue"
+        description={`This clears the sticky Worker cache for ${workflowId} so the next Workflow Task can be picked up by any Worker on its Task Queue.`}
+        isPending={resetStickyTaskQueue.isPending}
+        onConfirm={async () => {
+          if (!resetStickyTargetRunId) return;
+
+          try {
+            await resetStickyTaskQueue.mutateAsync({
+              runId: resetStickyTargetRunId,
+              workflowId,
+            });
+            toast.success(`Sticky queue reset for ${workflowId}`);
+          } catch (e) {
+            toast.error(e instanceof Error ? e.message : String(e));
+            throw e;
+          }
+        }}
+        onOpenChange={(open) => {
+          if (open) {
+            return;
+          }
+
+          setResetStickyTargetRunId(null);
+          restoreFocusAfterDialog();
+        }}
+        open={resetStickyTargetRunId !== null}
+        title="Reset sticky task queue?"
+        variant="default"
+      />
+
+      <TemporalConfirmDialog
+        confirmLabel="Reset Activity"
+        description={`This drops the attempts Activity ${resetActivityTarget?.activityId ?? ""} has made, starts them from one again and runs it now, without waiting for the next retry.`}
+        isPending={activityOperation.isPending}
+        onConfirm={async () => {
+          if (resetActivityTarget !== null) {
+            await sendActivityOperation(
+              resetActivityTarget.activityId,
+              "reset",
+              resetActivityTarget.runId,
+            );
+          }
+        }}
+        onOpenChange={(open) => {
+          if (open) {
+            return;
+          }
+
+          setResetActivityTarget(null);
+          restoreFocusAfterDialog();
+        }}
+        open={resetActivityTarget !== null}
         title="Reset this Activity?"
         variant="default"
       />
@@ -1747,7 +1944,19 @@ function describeRawEvents(
       ? text((value as { name?: unknown }).name)
       : undefined;
 
+  const toEventId = (value: unknown): number | undefined => {
+    if (typeof value === "number" && Number.isFinite(value)) {
+      return value;
+    }
+    if (typeof value === "string" && /^\d+$/.test(value)) {
+      const parsed = Number(value);
+      return Number.isSafeInteger(parsed) ? parsed : undefined;
+    }
+    return undefined;
+  };
+
   for (const event of events) {
+    const eventId = toEventId(event.eventId) ?? event.eventId;
     const attributes = event.attributes ?? {};
     const ownName =
       nameOf(attributes.activityType) ??
@@ -1764,17 +1973,20 @@ function describeRawEvents(
         attributes.initiatedEventId,
         attributes.startedEventId,
       ]
-        .map((id) => (typeof id === "number" ? names.get(id) : undefined))
+        .map((id) => {
+          const numericId = toEventId(id);
+          return numericId !== undefined ? names.get(numericId) : undefined;
+        })
         .find(Boolean);
     const failure = attributes.failure as { message?: unknown } | undefined;
     const detail = [name, text(failure?.message)].filter(Boolean).join(" · ");
 
     if (name) {
-      names.set(event.eventId, name);
+      names.set(eventId, name);
     }
 
     if (detail) {
-      details.set(event.eventId, detail);
+      details.set(eventId, detail);
     }
   }
 
@@ -1810,6 +2022,25 @@ function StackPanel(props: {
       </div>
       {stack.isLoading ? (
         <Skeleton className="h-24 w-full" />
+      ) : stack.data !== undefined ? (
+        <>
+          {stack.isError ? (
+            <TemporalRefreshError
+              className="rounded-md border"
+              error={stack.error}
+              onRetry={() => void stack.refetch()}
+            />
+          ) : null}
+          {stack.data ? (
+            <pre className="overflow-auto whitespace-pre-wrap rounded-md border border-border bg-muted/30 p-3 font-mono text-xs text-foreground">
+              {stack.data}
+            </pre>
+          ) : (
+            <p className="text-muted-foreground">
+              The Workflow is not waiting on anything.
+            </p>
+          )}
+        </>
       ) : stack.isError ? (
         /not enabled/i.test(stackError) ? (
           <p className="text-muted-foreground">
@@ -1823,10 +2054,6 @@ function StackPanel(props: {
             <span className="text-foreground">{stackError}</span>
           </p>
         )
-      ) : stack.data ? (
-        <pre className="overflow-auto whitespace-pre-wrap rounded-md border border-border bg-muted/30 p-3 font-mono text-xs text-foreground">
-          {stack.data}
-        </pre>
       ) : (
         <p className="text-muted-foreground">
           The Workflow is not waiting on anything.

@@ -6,7 +6,7 @@ import {
   Layers,
   RefreshCw,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
 import type {
@@ -31,8 +31,9 @@ import {
 import { cn } from "@/ui/lib/utils";
 
 import { StudioHeader } from "../../StudioHeader";
-import { formatDuration } from "./temporal-utils";
+import { formatDuration, quoteListFilterValue } from "./temporal-utils";
 import {
+  TemporalConfirmDialog,
   TemporalFollowControl,
   temporalIconScale,
   TemporalLoadError,
@@ -62,6 +63,15 @@ export function TemporalTaskQueuesView(props: TemporalTaskQueuesViewProps) {
   const data = query.isPlaceholderData ? undefined : query.data;
   const { resetStickyTaskQueue } = useTemporalActions(namespace);
   const [expandedQueue, setExpandedQueue] = useState<string | null>(null);
+  const [resetStickyTarget, setResetStickyTarget] = useState<{
+    queueName: string;
+    runId: string;
+    workflowId: string;
+  } | null>(null);
+
+  useEffect(() => {
+    setResetStickyTarget(null);
+  }, [namespace]);
   // Renders again every few seconds, so relative times keep counting while refresh is paused.
   useNow(5_000, true);
 
@@ -238,19 +248,13 @@ export function TemporalTaskQueuesView(props: TemporalTaskQueuesViewProps) {
                     namespace={namespace}
                     isExpanded={isExpanded}
                     onOpenExecution={onOpenExecution}
-                    onResetSticky={async (workflowId, runId) => {
-                      try {
-                        await resetStickyTaskQueue.mutateAsync({
-                          runId,
-                          workflowId,
-                        });
-                        toast.success(`Reset sticky queue for ${workflowId}`);
-                      } catch (err) {
-                        toast.error(
-                          err instanceof Error ? err.message : String(err),
-                        );
-                      }
-                    }}
+                    onResetSticky={(workflowId, runId) =>
+                      setResetStickyTarget({
+                        queueName: queue.name,
+                        runId,
+                        workflowId,
+                      })
+                    }
                     onToggle={() =>
                       setExpandedQueue((prev) =>
                         prev === queue.name ? null : queue.name,
@@ -265,6 +269,39 @@ export function TemporalTaskQueuesView(props: TemporalTaskQueuesViewProps) {
           </Table>
         )}
       </div>
+
+      <TemporalConfirmDialog
+        confirmLabel="Reset Sticky Queue"
+        description={
+          resetStickyTarget
+            ? `The next Workflow Task of ${resetStickyTarget.workflowId} goes to the Task Queue ${resetStickyTarget.queueName}, where any Worker can pick it up. Use this when the Worker that held the workflow is gone.`
+            : ""
+        }
+        isPending={resetStickyTaskQueue.isPending}
+        onConfirm={async () => {
+          if (!resetStickyTarget) {
+            return;
+          }
+          const target = resetStickyTarget;
+          try {
+            await resetStickyTaskQueue.mutateAsync({
+              runId: target.runId,
+              workflowId: target.workflowId,
+            });
+            toast.success(`Reset sticky queue for ${target.workflowId}`);
+          } catch (err) {
+            toast.error(err instanceof Error ? err.message : String(err));
+          }
+        }}
+        onOpenChange={(open) => {
+          if (!open) {
+            setResetStickyTarget(null);
+          }
+        }}
+        open={resetStickyTarget !== null}
+        title="Reset the sticky Task Queue?"
+        variant="default"
+      />
     </div>
   );
 }
@@ -329,11 +366,19 @@ export function queueHealthReason(
   }
 
   if (queue.health === "retrying") {
-    const count = queue.retryingActivityCount || queue.retryingWorkflowCount;
+    if (queue.retryingActivityCount > 0) {
+      const count = queue.retryingActivityCount;
 
-    return count === 1
-      ? "1 Activity retrying"
-      : `${count.toLocaleString("en-US")} Activities retrying`;
+      return count === 1
+        ? "1 Activity retrying"
+        : `${count.toLocaleString("en-US")} Activities retrying`;
+    }
+
+    const workflows = queue.retryingWorkflowCount;
+
+    return workflows === 1
+      ? "1 Workflow retrying"
+      : `${workflows.toLocaleString("en-US")} Workflows retrying`;
   }
 
   return null;
@@ -346,7 +391,7 @@ function TaskQueueRow(props: {
   isExpanded: boolean;
   namespace: string;
   onOpenExecution: (workflowId: string, runId?: string) => void;
-  onResetSticky: (workflowId: string, runId: string) => Promise<void>;
+  onResetSticky: (workflowId: string, runId: string) => void;
   onToggle: () => void;
   pollersSupported: boolean;
   queue: TemporalTaskQueueSummary;
@@ -371,7 +416,7 @@ function TaskQueueRow(props: {
       temporalSectionParam: "workflows",
       viewParam: "temporal",
     });
-  const queueFilter = `TaskQueue = "${queue.name}"`;
+  const queueFilter = `TaskQueue = ${quoteListFilterValue(queue.name)}`;
   const runningFilter = `${queueFilter} AND ExecutionStatus = "Running"`;
   // The runs the list below is the newest of, and the filter that finds them.
   const listedCount = countsClosedRuns
@@ -615,7 +660,7 @@ function TaskQueueRow(props: {
                               className="text-muted-foreground"
                               title="Make the next workflow task go to any worker, not the one that cached this run"
                               onClick={() =>
-                                void onResetSticky(wf.workflowId, wf.runId)
+                                onResetSticky(wf.workflowId, wf.runId)
                               }
                             >
                               Reset Sticky
@@ -649,7 +694,7 @@ function TaskQueueRow(props: {
                       )}
                     >
                       Open all {listedCount.toLocaleString("en-US")} in
-                      Executions
+                      Workflows
                     </a>
                   </p>
                 ) : null}

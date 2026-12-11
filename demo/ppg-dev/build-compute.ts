@@ -13,7 +13,9 @@
  *
  *   bun demo/ppg-dev/build-compute.ts [outdir] [--runtime-module <file>]
  *
- * `--runtime-module` names a module that exports `appPort` and `startRuntime`.
+ * `--runtime-module` names a module that exports:
+ *   - `appPort: number`
+ *   - `startRuntime(): Promise<DemoRuntime>` (see `DemoRuntime` in `demo/ppg-dev/runtime.ts`)
  * Another Composer app uses it to run this server as one of its own services,
  * with its own port and data sources, instead of the hosted demo's.
  *
@@ -22,10 +24,26 @@
  *   pnpm exec prisma deploy module.ts --stage <branch-name>
  */
 
-import { existsSync } from "node:fs";
-import { cp, mkdir, readdir, rename, rm, stat } from "node:fs/promises";
+import { existsSync, realpathSync } from "node:fs";
+import {
+  cp,
+  mkdir,
+  mkdtemp,
+  readdir,
+  rename,
+  rm,
+  stat,
+} from "node:fs/promises";
 import { createRequire } from "node:module";
-import { basename, dirname, extname, join, resolve } from "node:path";
+import {
+  basename,
+  dirname,
+  extname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+} from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { copyPrismaDevRuntimeAssets } from "@prisma/dev";
@@ -33,10 +51,22 @@ import postcss, { type AcceptedPlugin } from "postcss";
 
 const studioRoot = resolve(import.meta.dirname, "../..");
 const runtimeModuleFlagIndex = process.argv.indexOf("--runtime-module");
-const runtimeModulePath =
+const runtimeModuleArgument =
   runtimeModuleFlagIndex === -1
     ? null
-    : resolve(process.argv[runtimeModuleFlagIndex + 1] ?? "");
+    : process.argv[runtimeModuleFlagIndex + 1];
+
+if (
+  runtimeModuleFlagIndex !== -1 &&
+  (!runtimeModuleArgument || runtimeModuleArgument.startsWith("--"))
+) {
+  console.error("[build] Error: --runtime-module requires a file path.");
+  process.exit(1);
+}
+
+const runtimeModulePath = runtimeModuleArgument
+  ? resolve(runtimeModuleArgument)
+  : null;
 const outDirArgument = process.argv[2];
 const outDir = resolve(
   outDirArgument && !outDirArgument.startsWith("--")
@@ -52,6 +82,35 @@ if (
 ) {
   console.error("[build] Error: could not locate the Studio repo root.");
   process.exit(1);
+}
+
+if (runtimeModulePath) {
+  if (!existsSync(runtimeModulePath)) {
+    console.error(
+      `[build] Error: --runtime-module file does not exist: ${runtimeModulePath}`,
+    );
+    process.exit(1);
+  }
+
+  const runtimeModuleStat = await stat(runtimeModulePath);
+  if (!runtimeModuleStat.isFile()) {
+    console.error(
+      `[build] Error: --runtime-module must point to a file: ${runtimeModulePath}`,
+    );
+    process.exit(1);
+  }
+
+  const insideOutDir =
+    isPathInsideDir(runtimeModulePath, outDir) ||
+    (existsSync(outDir) &&
+      isPathInsideDir(realpathSync(runtimeModulePath), realpathSync(outDir)));
+
+  if (insideOutDir) {
+    console.error(
+      `[build] Error: --runtime-module (${runtimeModulePath}) cannot be inside the output directory (${outDir}).`,
+    );
+    process.exit(1);
+  }
 }
 
 console.log("[build] Studio root:", studioRoot);
@@ -125,62 +184,94 @@ console.log(`[build] CSS: ${(appStyles.length / 1024).toFixed(1)} KB`);
 
 console.log("[build] Bundling production server...");
 
-await rm(outDir, { recursive: true, force: true });
-const bundleDir = join(outDir, "bundle");
-await mkdir(bundleDir, { recursive: true });
-
-const assetsModuleSource = generateAssetsModule(
-  appScript,
-  appStyles,
-  assetEntries,
+const outParent = dirname(outDir);
+await mkdir(outParent, { recursive: true });
+const stagingDir = await mkdtemp(
+  join(outParent, `.${basename(outDir)}-staging-`),
 );
+const stagingBundleDir = join(stagingDir, "bundle");
 
-const serverBuild = await Bun.build({
-  entrypoints: [join(studioRoot, "demo/ppg-dev/server.ts")],
-  minify: false,
-  outdir: bundleDir,
-  plugins: [
-    {
-      name: "prebuilt-assets",
-      setup(build) {
-        build.onResolve({ filter: /^virtual:prebuilt-assets$/ }, () => ({
-          path: "virtual:prebuilt-assets",
-          namespace: "prebuilt",
-        }));
-        build.onLoad({ filter: /.*/, namespace: "prebuilt" }, () => ({
-          contents: assetsModuleSource,
-          loader: "js",
-        }));
+try {
+  await mkdir(stagingBundleDir, { recursive: true });
+
+  const assetsModuleSource = generateAssetsModule(
+    appScript,
+    appStyles,
+    assetEntries,
+  );
+
+  const serverBuild = await Bun.build({
+    entrypoints: [join(studioRoot, "demo/ppg-dev/server.ts")],
+    minify: false,
+    outdir: stagingBundleDir,
+    plugins: [
+      {
+        name: "prebuilt-assets",
+        setup(build) {
+          build.onResolve({ filter: /^virtual:prebuilt-assets$/ }, () => ({
+            path: "virtual:prebuilt-assets",
+            namespace: "prebuilt",
+          }));
+          build.onLoad({ filter: /.*/, namespace: "prebuilt" }, () => ({
+            contents: assetsModuleSource,
+            loader: "js",
+          }));
+        },
       },
-    },
-  ],
-  sourcemap: "none",
-  target: "bun",
-});
+    ],
+    sourcemap: "none",
+    target: "bun",
+  });
 
-if (!serverBuild.success) {
-  console.error("[build] Server bundle failed:");
-  for (const log of serverBuild.logs) console.error("  ", log.message);
-  process.exit(1);
+  if (!serverBuild.success) {
+    console.error("[build] Server bundle failed:");
+    for (const log of serverBuild.logs) console.error("  ", log.message);
+    await rm(stagingDir, { force: true, recursive: true });
+    process.exit(1);
+  }
+
+  // Rename the output to a deterministic name.
+  const produced = serverBuild.outputs[0];
+  const producedPath = produced?.path;
+  const stagedBundlePath = join(stagingBundleDir, "server.bundle.js");
+
+  if (producedPath && producedPath !== stagedBundlePath) {
+    await rename(producedPath, stagedBundlePath);
+  }
+
+  const copiedRuntimeAssets =
+    await copyPrismaDevRuntimeAssets(stagingBundleDir);
+  console.log(
+    `[build] Copied Prisma Dev runtime assets: ${copiedRuntimeAssets.length}`,
+  );
+
+  await bundlePrismaStreamsTouchAssets(stagingDir);
+  console.log("[build] Bundled Prisma Streams worker assets.");
+
+  // Replace the output directory only after the staged bundle is complete.
+  const backupDir = existsSync(outDir) ? `${stagingDir}-prev` : null;
+  if (backupDir) {
+    await rename(outDir, backupDir);
+  }
+
+  try {
+    await rename(stagingDir, outDir);
+  } catch (swapError) {
+    if (backupDir && existsSync(backupDir) && !existsSync(outDir)) {
+      await rename(backupDir, outDir);
+    }
+    throw swapError;
+  }
+
+  if (backupDir) {
+    await rm(backupDir, { force: true, recursive: true });
+  }
+} catch (error) {
+  await rm(stagingDir, { force: true, recursive: true });
+  throw error;
 }
 
-// Rename the output to a deterministic name.
-const produced = serverBuild.outputs[0];
-const producedPath = produced?.path;
-const finalPath = join(bundleDir, "server.bundle.js");
-
-if (producedPath && producedPath !== finalPath) {
-  await rename(producedPath, finalPath);
-}
-
-const copiedRuntimeAssets = await copyPrismaDevRuntimeAssets(bundleDir);
-console.log(
-  `[build] Copied Prisma Dev runtime assets: ${copiedRuntimeAssets.length}`,
-);
-
-await bundlePrismaStreamsTouchAssets(outDir);
-console.log("[build] Bundled Prisma Streams worker assets.");
-
+const finalPath = join(outDir, "bundle", "server.bundle.js");
 const { size: bundleBytes } = await stat(finalPath);
 console.log(
   `[build] Server bundle: ${(bundleBytes / 1024 / 1024).toFixed(2)} MB`,
@@ -204,6 +295,11 @@ console.log(
   `[build] Files: ${fileCount}, total: ${(totalSize / 1024 / 1024).toFixed(2)} MB`,
 );
 console.log("[build] Done!");
+
+function isPathInsideDir(targetPath: string, dirPath: string): boolean {
+  const rel = relative(dirPath, targetPath);
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
 
 function contentTypeForExt(ext: string): string {
   const types: Record<string, string> = {

@@ -1,6 +1,13 @@
 import type { TemporalFacets } from "@/data/temporal";
 
-export type ListFilterAttributeKind = "number" | "status" | "text" | "time";
+import { quoteListFilterValue } from "./temporal-utils";
+
+export type ListFilterAttributeKind =
+  | "boolean"
+  | "number"
+  | "status"
+  | "text"
+  | "time";
 
 export interface ListFilterAttribute {
   kind: ListFilterAttributeKind;
@@ -45,9 +52,11 @@ export function listFilterAttributes(
       kind:
         attribute.type === "Int" || attribute.type === "Double"
           ? ("number" as const)
-          : attribute.type === "Datetime"
-            ? ("time" as const)
-            : ("text" as const),
+          : attribute.type === "Bool"
+            ? ("boolean" as const)
+            : attribute.type === "Datetime"
+              ? ("time" as const)
+              : ("text" as const),
       name: attribute.name,
     })),
   ];
@@ -126,6 +135,21 @@ function openQuoteStart(text: string): number {
   return quote ? start : -1;
 }
 
+/** Length through the next unescaped closing quote, or 0 if none follows. */
+function quotedSuffixLength(after: string, quote: string): number {
+  for (let index = 0; index < after.length; index++) {
+    const char = after[index]!;
+
+    if (char === "\\") {
+      index++;
+    } else if (char === quote) {
+      return index + 1;
+    }
+  }
+
+  return 0;
+}
+
 function valueCandidates(
   attribute: ListFilterAttribute,
   facets: TemporalFacets | undefined,
@@ -192,7 +216,7 @@ export function suggestListFilter(args: {
       valueCandidates(attribute, facets, nowMs),
       typed,
     ).map((candidate) => {
-      const inserted = `"${candidate.value}"`;
+      const inserted = quoteListFilterValue(candidate.value);
 
       return {
         cursor: head.length + inserted.length,
@@ -214,14 +238,14 @@ export function suggestListFilter(args: {
     const attribute = attributeNamed(BEFORE_VALUE.exec(head)?.[1] ?? "");
     const quote = before[quoteStart]!;
     // The rest of this value: up to its closing quote, when it has one.
-    const rest = new RegExp(`^[^${quote}\\s]*${quote}`).exec(after)?.[0] ?? "";
+    const restLength = quotedSuffixLength(after, quote);
 
     return attribute
       ? valueSuggestions(
           attribute,
           before.slice(quoteStart + 1),
           head,
-          after.slice(rest.length),
+          after.slice(restLength),
         )
       : null;
   }
@@ -229,7 +253,12 @@ export function suggestListFilter(args: {
   const bareValue = BEFORE_BARE_VALUE.exec(before);
   const bareAttribute = bareValue ? attributeNamed(bareValue[1]!) : undefined;
 
-  if (bareValue && bareAttribute && bareAttribute.kind !== "number") {
+  if (
+    bareValue &&
+    bareAttribute &&
+    bareAttribute.kind !== "number" &&
+    bareAttribute.kind !== "boolean"
+  ) {
     const typed = bareValue[2]!;
 
     return valueSuggestions(
@@ -256,20 +285,19 @@ export function suggestListFilter(args: {
     const tail = after.slice(restOfName.length);
     const hasOperator = STARTS_WITH_OPERATOR.test(tail);
     const items = matchByName(attributes, typed).map((attribute) => {
-      const comparison =
-        attribute.kind === "number"
-          ? `${attribute.name} = `
-          : attribute.kind === "time"
-            ? `${attribute.name} > ""`
-            : `${attribute.name} = ""`;
+      const isBareKind =
+        attribute.kind === "number" || attribute.kind === "boolean";
+      const comparison = isBareKind
+        ? `${attribute.name} = `
+        : attribute.kind === "time"
+          ? `${attribute.name} > ""`
+          : `${attribute.name} = ""`;
       const inserted = hasOperator ? attribute.name : comparison;
 
       return {
         // Inside the quotes, so the value can be typed at once.
         cursor:
-          head.length +
-          inserted.length -
-          (!hasOperator && attribute.kind !== "number" ? 1 : 0),
+          head.length + inserted.length - (!hasOperator && !isBareKind ? 1 : 0),
         detail: hasOperator
           ? undefined
           : comparison.slice(attribute.name.length + 1),
@@ -285,11 +313,13 @@ export function suggestListFilter(args: {
     head !== headText && /("|'|\)|\d|\btrue|\bfalse)$/i.test(headText);
 
   if (afterValue) {
+    const restOfJoiner = typed ? /^[A-Za-z0-9_]*/.exec(after)![0] : "";
+    const tail = after.slice(restOfJoiner.length).trimStart();
     const items = matchByName([{ name: "AND" }, { name: "OR" }], typed).map(
       (joiner) => ({
         cursor: head.length + joiner.name.length + 1,
         label: joiner.name,
-        text: `${head}${joiner.name} ${after.trimStart()}`,
+        text: `${head}${joiner.name} ${tail}`,
       }),
     );
 

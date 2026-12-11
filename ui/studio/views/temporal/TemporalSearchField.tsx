@@ -75,8 +75,13 @@ export function TemporalSearchField(props: {
   }, [draft, inputRef]);
 
   const accept = (item: ListFilterSuggestion) => {
-    pendingCursor.current = item.cursor;
-    onDraftChange(item.text);
+    if (item.text === draft) {
+      pendingCursor.current = null;
+      inputRef.current?.setSelectionRange(item.cursor, item.cursor);
+    } else {
+      pendingCursor.current = item.cursor;
+      onDraftChange(item.text);
+    }
     setCursor(item.cursor);
     setChosenIndex(-1);
     setIsDismissed(false);
@@ -128,10 +133,14 @@ export function TemporalSearchField(props: {
             onSelect={(event) => {
               // While an accepted item is on its way into the field, the field still reports the old cursor.
               if (pendingCursor.current === null) {
-                setCursor(
+                const nextCursor =
                   event.currentTarget.selectionStart ??
-                    event.currentTarget.value.length,
-                );
+                  event.currentTarget.value.length;
+
+                if (nextCursor !== cursor) {
+                  setCursor(nextCursor);
+                  setChosenIndex(-1);
+                }
               }
             }}
             onFocus={() => setIsFocused(true)}
@@ -167,7 +176,9 @@ export function TemporalSearchField(props: {
                 );
               } else if (
                 (event.key === "Tab" && !event.shiftKey) ||
-                (event.key === "Enter" && chosenIndex >= 0)
+                (event.key === "Enter" &&
+                  chosenIndex >= 0 &&
+                  chosenIndex < items.length)
               ) {
                 event.preventDefault();
                 accept(items[tabIndex]!);

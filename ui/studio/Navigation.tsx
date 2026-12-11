@@ -855,6 +855,7 @@ export function Navigation({ className }: NavigationProps) {
                             ? isHighlighted
                             : isCurrentTable
                         }
+                        isCurrent={isCurrentTable}
                         className={tableItemClasses}
                         data-item-key={table.id}
                         onMouseEnter={() => {
@@ -940,57 +941,64 @@ export function Navigation({ className }: NavigationProps) {
           ) : hasStreamsError ? (
             <Navigation.Item>Streams unavailable</Navigation.Item>
           ) : filteredStreams.length > 0 ? (
-            filteredStreams.map((stream, index) => (
-              <Navigation.Item
-                key={stream.name}
-                asChild
-                className={tableItemClasses}
-                data-item-key={stream.name}
-                data-search-highlighted={
-                  streamSearchUiState.isOpen && index === highlightedStreamIndex
-                    ? "true"
-                    : "false"
-                }
-                isActive={
-                  streamSearchUiState.isOpen
-                    ? index === highlightedStreamIndex
-                    : viewParam === "stream" && streamParam === stream.name
-                }
-                onMouseEnter={() => {
-                  if (!streamSearchUiState.isOpen) {
-                    return;
-                  }
+            filteredStreams.map((stream, index) => {
+              const isCurrentStream =
+                viewParam === "stream" && streamParam === stream.name;
 
-                  setHighlightedStreamIndex(index);
-                }}
-                wrapChildrenInSpan={false}
-              >
-                <a
-                  href={createUrl({
-                    streamParam: stream.name,
-                    viewParam: "stream",
-                  })}
-                  className="w-full"
-                  title={stream.name}
-                  onClick={(event) => {
-                    if (
-                      event.button !== 0 ||
-                      event.altKey ||
-                      event.ctrlKey ||
-                      event.metaKey ||
-                      event.shiftKey
-                    ) {
+              return (
+                <Navigation.Item
+                  key={stream.name}
+                  asChild
+                  className={tableItemClasses}
+                  data-item-key={stream.name}
+                  data-search-highlighted={
+                    streamSearchUiState.isOpen &&
+                    index === highlightedStreamIndex
+                      ? "true"
+                      : "false"
+                  }
+                  isActive={
+                    streamSearchUiState.isOpen
+                      ? index === highlightedStreamIndex
+                      : isCurrentStream
+                  }
+                  isCurrent={isCurrentStream}
+                  onMouseEnter={() => {
+                    if (!streamSearchUiState.isOpen) {
                       return;
                     }
 
-                    event.preventDefault();
-                    selectStream(stream.name);
+                    setHighlightedStreamIndex(index);
                   }}
+                  wrapChildrenInSpan={false}
                 >
-                  <span className="min-w-0 truncate">{stream.name}</span>
-                </a>
-              </Navigation.Item>
-            ))
+                  <a
+                    href={createUrl({
+                      streamParam: stream.name,
+                      viewParam: "stream",
+                    })}
+                    className="w-full"
+                    title={stream.name}
+                    onClick={(event) => {
+                      if (
+                        event.button !== 0 ||
+                        event.altKey ||
+                        event.ctrlKey ||
+                        event.metaKey ||
+                        event.shiftKey
+                      ) {
+                        return;
+                      }
+
+                      event.preventDefault();
+                      selectStream(stream.name);
+                    }}
+                  >
+                    <span className="min-w-0 truncate">{stream.name}</span>
+                  </a>
+                </Navigation.Item>
+              );
+            })
           ) : (
             <Navigation.Item>
               {isStreamSearchActive
@@ -1346,6 +1354,7 @@ const Item = ({
   className,
   asChild = false,
   isActive,
+  isCurrent,
   size,
   children,
   wrapChildrenInSpan = true,
@@ -1353,6 +1362,7 @@ const Item = ({
 }: React.ComponentProps<"button"> & {
   asChild?: boolean;
   isActive?: boolean;
+  isCurrent?: boolean;
   size?: "default" | "sm";
   wrapChildrenInSpan?: boolean;
 }) => {
@@ -1362,7 +1372,7 @@ const Item = ({
     <Comp
       data-sidebar="menu-button"
       data-size={size}
-      aria-current={isActive ? "page" : undefined}
+      aria-current={(isCurrent ?? isActive) ? "page" : undefined}
       data-active={isActive}
       className={cn(
         "flex shrink-0 items-center gap-2 rounded-md border border-transparent bg-transparent px-2 py-1.5 text-sm font-medium",
@@ -1430,12 +1440,31 @@ const SchemaSelector = () => {
  * service switcher links to the namespace and marks failed workflows.
  */
 function useTemporalNavigation() {
-  const { temporalFollowParam, temporalNsParam, viewParam } = useNavigation();
+  const {
+    setTemporalNsParam,
+    temporalFollowParam,
+    temporalNsParam,
+    viewParam,
+  } = useNavigation();
   const { data: capabilities } = useTemporalCapabilities();
   const { data: namespaces = [], isPending: isNamespacesPending } =
     useTemporalNamespaces();
   const activeNamespace = temporalNsParam ?? namespaces[0]?.name ?? "default";
   const hasResolvedNamespace = Boolean(temporalNsParam) || !isNamespacesPending;
+
+  // Keep the URL namespace aligned with the resolved default when the server's
+  // first namespace is not "default", so TemporalView and the sidebar match.
+  useEffect(() => {
+    const firstNamespace = namespaces[0]?.name;
+    if (
+      viewParam === "temporal" &&
+      !temporalNsParam &&
+      firstNamespace &&
+      firstNamespace !== "default"
+    ) {
+      void setTemporalNsParam(firstNamespace, { history: "replace" });
+    }
+  }, [namespaces, setTemporalNsParam, temporalNsParam, viewParam]);
   // Only live-poll Temporal counts while the Temporal service is open; outside
   // Temporal, read once for the service-switcher badge without background polls.
   const followMode =
@@ -1480,8 +1509,10 @@ const TemporalSection = (props: {
     searchParam,
     setTemporalNsParam,
     setTemporalRunParam,
+    setTemporalScheduleParam,
     setTemporalWfParam,
     setViewParam,
+    sortParam,
     temporalFollowParam,
     temporalSectionParam,
     temporalWfParam,
@@ -1531,10 +1562,15 @@ const TemporalSection = (props: {
     namespaces.length > 0
       ? namespaces.map((namespace) => namespace.name)
       : [activeNamespace];
-  const openSavedViewQuery =
+  const normalizedSearch = (searchParam ?? "").trim();
+  const normalizedSort = (sortParam ?? "").trim();
+  const openSavedViewId =
     isTemporalOpen && activeSection === "workflows" && !temporalWfParam
-      ? savedViews.find((view) => view.query === (searchParam ?? "").trim())
-          ?.query
+      ? savedViews.find(
+          (view) =>
+            view.query.trim() === normalizedSearch &&
+            (view.sort ?? "").trim() === normalizedSort,
+        )?.id
       : undefined;
   // Every link is a full URL, so it also works from another service.
   const temporalUrlBase = {
@@ -1552,6 +1588,7 @@ const TemporalSection = (props: {
             void setTemporalNsParam(nextNamespace);
             void setTemporalWfParam(null);
             void setTemporalRunParam(null);
+            void setTemporalScheduleParam(null);
             void setViewParam("temporal");
           }}
         >
@@ -1606,7 +1643,7 @@ const TemporalSection = (props: {
             isWorkflowPage ||
             (isTemporalOpen &&
               activeSection === "workflows" &&
-              openSavedViewQuery === undefined)
+              openSavedViewId === undefined)
           }
         >
           <a
@@ -1675,7 +1712,7 @@ const TemporalSection = (props: {
             key={view.id}
             asChild
             className={cn(viewItemClassName, "group/view")}
-            isActive={openSavedViewQuery === view.query}
+            isActive={openSavedViewId === view.id}
           >
             <div className="flex w-full items-center">
               <a

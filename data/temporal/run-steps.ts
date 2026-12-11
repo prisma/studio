@@ -38,12 +38,14 @@ const STATUS_URGENCY: TemporalSpanStatus[] = [
   "retrying",
   "running",
   "canceled",
+  "terminated",
+  "unknown",
   "completed",
   "fired",
 ];
 
-function isOpenOrBroken(status: TemporalSpanStatus): boolean {
-  return STATUS_URGENCY.indexOf(status) <= STATUS_URGENCY.indexOf("running");
+function statusUrgency(status: TemporalSpanStatus): number {
+  return STATUS_URGENCY.indexOf(status);
 }
 
 /**
@@ -54,14 +56,18 @@ function isOpenOrBroken(status: TemporalSpanStatus): boolean {
  * A type with more than `MAX_SUMMARIES_PER_STEP` summaries in the run is one
  * step named by its type, because its summaries name single calls.
  *
- * With more steps than `limit`, steps that failed or are still open stay and
- * the remaining places go to the earliest other steps.
+ * With more steps than `limit`, the most urgent steps stay (in `STATUS_URGENCY`
+ * order) and the remaining places go to the earliest other steps, restored to
+ * chronological order for display.
  */
 export function summarizeRunSteps(
   spans: TemporalGroupedSpan[],
   limit: number,
 ): TemporalRunSteps {
-  const byKey = new Map<string, TemporalRunStep>();
+  const byKey = new Map<
+    string,
+    { firstStartOffsetMs: number; step: TemporalRunStep }
+  >();
   const stepSpans = spans.filter(
     (span) => span.kind !== "workflow" && span.kind !== "workflow-task",
   );
@@ -74,7 +80,7 @@ export function summarizeRunSteps(
       summary &&
       (span.kind === "activity" || span.kind === "child-workflow")
     ) {
-      const type = `${span.kind}:${span.label}`;
+      const type = JSON.stringify([span.kind, span.label]);
       const summaries = summariesByType.get(type) ?? new Set<string>();
 
       summaries.add(summary);
@@ -83,64 +89,83 @@ export function summarizeRunSteps(
   }
 
   for (const span of stepSpans) {
-    const type = `${span.kind}:${span.label}`;
+    const type = JSON.stringify([span.kind, span.label]);
     const summary = summaryOf(span);
     const named =
       summary !== undefined &&
+      (span.kind === "activity" || span.kind === "child-workflow") &&
       (summariesByType.get(type)?.size ?? 0) <= MAX_SUMMARIES_PER_STEP;
-    // A Timer's own label is a sequence number, so Timers go by summary or length.
+    // A Timer's own label is a sequence number, so Timers go by summary or exact duration.
     const { key, label } =
       span.kind === "timer"
-        ? { key: `timer:${timerLabel(span)}`, label: timerLabel(span) }
+        ? {
+            key:
+              summary !== undefined
+                ? JSON.stringify(["timer", "summary", summary])
+                : span.timerMs !== undefined
+                  ? JSON.stringify(["timer", "duration", span.timerMs])
+                  : JSON.stringify(["timer", "unnamed"]),
+            label: timerLabel(span),
+          }
         : named
-          ? { key: `${type}:${summary}`, label: summary }
+          ? {
+              key: JSON.stringify([span.kind, span.label, summary]),
+              label: summary,
+            }
           : { key: type, label: span.label };
-    const step = byKey.get(key);
+    const existing = byKey.get(key);
 
-    if (!step) {
+    if (!existing) {
       byKey.set(key, {
-        durationMs: span.durationMs,
-        ...(named && span.kind !== "timer"
-          ? { implementation: span.label.replace(/^Child: /, "") }
-          : {}),
-        key,
-        kind: span.kind,
-        label,
-        maxAttempt: span.attempt ?? 1,
-        spans: [span],
-        status: span.status,
+        firstStartOffsetMs: span.startOffsetMs,
+        step: {
+          durationMs: span.durationMs,
+          ...(named && span.kind !== "timer"
+            ? { implementation: span.label.replace(/^Child: /, "") }
+            : {}),
+          key,
+          kind: span.kind,
+          label,
+          maxAttempt: span.attempt ?? 1,
+          spans: [span],
+          status: span.status,
+        },
       });
       continue;
     }
 
+    const { step } = existing;
+
+    existing.firstStartOffsetMs = Math.min(
+      existing.firstStartOffsetMs,
+      span.startOffsetMs,
+    );
     step.spans.push(span);
     step.durationMs += span.durationMs;
     step.maxAttempt = Math.max(step.maxAttempt, span.attempt ?? 1);
 
-    if (
-      STATUS_URGENCY.indexOf(span.status) < STATUS_URGENCY.indexOf(step.status)
-    ) {
+    if (statusUrgency(span.status) < statusUrgency(step.status)) {
       step.status = span.status;
     }
   }
 
-  const firstStart = (step: TemporalRunStep) =>
-    Math.min(...step.spans.map((span) => span.startOffsetMs));
-  const all = [...byKey.values()].sort((a, b) => firstStart(a) - firstStart(b));
+  const all = [...byKey.values()]
+    .sort((a, b) => a.firstStartOffsetMs - b.firstStartOffsetMs)
+    .map((entry) => entry.step);
+  const maxSteps = Math.max(0, limit);
 
-  if (all.length <= limit) {
+  if (all.length <= maxSteps) {
     return { hiddenCount: 0, steps: all };
   }
 
   const kept = new Set(
-    [
-      ...all.filter((step) => isOpenOrBroken(step.status)),
-      ...all.filter((step) => !isOpenOrBroken(step.status)),
-    ].slice(0, limit),
+    [...all]
+      .sort((a, b) => statusUrgency(a.status) - statusUrgency(b.status))
+      .slice(0, maxSteps),
   );
 
   return {
-    hiddenCount: all.length - limit,
+    hiddenCount: all.length - kept.size,
     steps: all.filter((step) => kept.has(step)),
   };
 }

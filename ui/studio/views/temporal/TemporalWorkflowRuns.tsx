@@ -35,9 +35,11 @@ import {
 } from "./temporal-utils";
 import {
   TemporalLoadError,
+  TemporalRefreshError,
   temporalTableHeadClass,
   TemporalTime,
   TemporalTimeFormatControl,
+  useNow,
   WorkflowStatusBadge,
   WorkflowStatusIcon,
   workflowStatusLabel,
@@ -125,7 +127,7 @@ export function TemporalWorkflowRuns(props: TemporalWorkflowRunsProps) {
   const { createUrl } = useNavigation();
   const tableAreaRef = useRef<HTMLDivElement | null>(null);
   const [pageTokens, setPageTokens] = useState<string[]>([""]);
-  const [focusedIndex, setFocusedIndex] = useState(0);
+  const [focusedRunId, setFocusedRunId] = useState<string | null>(null);
   // True once the runs did not fit one page. The server then counts and filters them.
   const [isLongChain, setIsLongChain] = useState(false);
 
@@ -135,18 +137,28 @@ export function TemporalWorkflowRuns(props: TemporalWorkflowRunsProps) {
   const serverStatusFilter = isLongChain ? statusFilter : null;
   const queryFollowMode = followMode === "paused" ? "paused" : "live";
 
-  const { data, error, isError, isLoading, isPlaceholderData, refetch } =
-    useTemporalWorkflows({
-      followMode: queryFollowMode,
-      includeCounts: false,
-      namespace,
-      pageSize: PAGE_SIZE,
-      pageToken,
-      query: serverStatusFilter
-        ? `${idFilter} AND ExecutionStatus = "${serverStatusFilter}"`
-        : idFilter,
-      sort: NEWEST_FIRST,
-    });
+  // Renders again every few seconds, so the checked time keeps counting while refresh is paused.
+  useNow(5_000, true);
+
+  const {
+    data,
+    dataUpdatedAt,
+    error,
+    isError,
+    isLoading,
+    isPlaceholderData,
+    refetch,
+  } = useTemporalWorkflows({
+    followMode: queryFollowMode,
+    includeCounts: false,
+    namespace,
+    pageSize: PAGE_SIZE,
+    pageToken,
+    query: serverStatusFilter
+      ? `${idFilter} AND ExecutionStatus = "${serverStatusFilter}"`
+      : idFilter,
+    sort: NEWEST_FIRST,
+  });
   const chainCounts = useTemporalWorkflowCounts({
     enabled: isLongChain,
     followMode: queryFollowMode,
@@ -158,7 +170,11 @@ export function TemporalWorkflowRuns(props: TemporalWorkflowRunsProps) {
   const runs = useMemo(() => data?.executions ?? [], [data?.executions]);
   const nextPageToken = data?.nextPageToken;
   // Until the first answer, the page knows nothing about the runs and must not say "0".
-  const hasAnswer = data !== undefined && !isError;
+  const hasAnswer = data !== undefined;
+  const checkedAt =
+    hasAnswer && dataUpdatedAt
+      ? new Date(dataUpdatedAt).toISOString()
+      : undefined;
 
   if (!isLongChain && nextPageToken && !isPlaceholderData) {
     setIsLongChain(true);
@@ -213,11 +229,23 @@ export function TemporalWorkflowRuns(props: TemporalWorkflowRunsProps) {
     [isLongChain, runs, statusFilter],
   );
 
-  useEffect(() => {
-    setFocusedIndex((prev) =>
-      visibleRuns.length === 0 ? 0 : Math.min(prev, visibleRuns.length - 1),
-    );
-  }, [visibleRuns.length]);
+  const focusedIndex = useMemo(() => {
+    if (visibleRuns.length === 0) {
+      return -1;
+    }
+
+    if (focusedRunId !== null) {
+      const match = visibleRuns.findIndex(
+        ({ run }) => run.runId === focusedRunId,
+      );
+
+      if (match >= 0) {
+        return match;
+      }
+    }
+
+    return 0;
+  }, [focusedRunId, visibleRuns]);
 
   useEffect(() => {
     if (visibleRuns.length === 0) {
@@ -226,7 +254,13 @@ export function TemporalWorkflowRuns(props: TemporalWorkflowRunsProps) {
 
     // The keys move the cursor out of view on a long chain, so the page follows it.
     const moveTo = (nextIndex: number) => {
-      setFocusedIndex(nextIndex);
+      const nextRun = visibleRuns[nextIndex]?.run;
+
+      if (!nextRun) {
+        return;
+      }
+
+      setFocusedRunId(nextRun.runId);
       requestAnimationFrame(() => {
         tableAreaRef.current
           ?.querySelector('tr[data-focused="true"]')
@@ -242,7 +276,7 @@ export function TemporalWorkflowRuns(props: TemporalWorkflowRunsProps) {
       // j and k move between workflows of the list the page was opened from.
       if (event.key === "ArrowDown") {
         event.preventDefault();
-        moveTo(Math.min(visibleRuns.length - 1, focusedIndex + 1));
+        moveTo(Math.min(visibleRuns.length - 1, Math.max(0, focusedIndex) + 1));
       } else if (event.key === "ArrowUp") {
         event.preventDefault();
         moveTo(Math.max(0, focusedIndex - 1));
@@ -263,7 +297,7 @@ export function TemporalWorkflowRuns(props: TemporalWorkflowRunsProps) {
 
   const applyStatusFilter = (status: TemporalWorkflowStatus | null) => {
     setStatusFilter(status);
-    setFocusedIndex(0);
+    setFocusedRunId(null);
 
     if (isLongChain) {
       setPageTokens([""]);
@@ -342,14 +376,18 @@ export function TemporalWorkflowRuns(props: TemporalWorkflowRunsProps) {
         </div>
       ) : null}
 
+      {hasAnswer && isError ? (
+        <TemporalRefreshError error={error} onRetry={() => void refetch()} />
+      ) : null}
+
       <div ref={tableAreaRef} className="min-h-0 flex-1 overflow-auto">
-        {isLoading ? (
+        {isLoading && !hasAnswer ? (
           <div className="flex flex-col gap-2 p-4">
             {Array.from({ length: 6 }).map((_, index) => (
               <Skeleton key={index} className="h-9 w-full" />
             ))}
           </div>
-        ) : isError ? (
+        ) : isError && !hasAnswer ? (
           <TemporalLoadError
             error={error}
             onRetry={() => void refetch()}
@@ -361,7 +399,7 @@ export function TemporalWorkflowRuns(props: TemporalWorkflowRunsProps) {
             }
           />
         ) : runs.length === 0 && !statusFilter ? (
-          <div className="flex flex-col items-center justify-center gap-3 p-12 text-center text-sm text-muted-foreground">
+          <div className="flex flex-col items-center justify-center gap-3 p-12 text-center text-xs text-muted-foreground">
             <p>
               No runs found for Workflow ID{" "}
               <code className="font-mono text-foreground">{workflowId}</code> in
@@ -370,7 +408,7 @@ export function TemporalWorkflowRuns(props: TemporalWorkflowRunsProps) {
             </p>
           </div>
         ) : visibleRuns.length === 0 && statusFilter ? (
-          <div className="flex flex-col items-center justify-center gap-3 p-12 text-center text-sm text-muted-foreground">
+          <div className="flex flex-col items-center justify-center gap-3 p-12 text-center text-xs text-muted-foreground">
             <p>
               No run of this Workflow ID is{" "}
               {workflowStatusLabel(statusFilter).toLowerCase()} now.
@@ -482,7 +520,7 @@ export function TemporalWorkflowRuns(props: TemporalWorkflowRunsProps) {
                 aria-label="Previous page"
                 disabled={pageIndex === 0}
                 onClick={() => {
-                  setFocusedIndex(0);
+                  setFocusedRunId(null);
                   setPageTokens((prev) => prev.slice(0, -1));
                 }}
               >
@@ -492,10 +530,10 @@ export function TemporalWorkflowRuns(props: TemporalWorkflowRunsProps) {
                 variant="outline"
                 size="xs"
                 aria-label="Next page"
-                disabled={!nextPageToken}
+                disabled={!nextPageToken || isPlaceholderData}
                 onClick={() => {
-                  if (nextPageToken) {
-                    setFocusedIndex(0);
+                  if (nextPageToken && !isPlaceholderData) {
+                    setFocusedRunId(null);
                     setPageTokens((prev) => [...prev, nextPageToken]);
                   }
                 }}
@@ -506,6 +544,12 @@ export function TemporalWorkflowRuns(props: TemporalWorkflowRunsProps) {
           ) : null}
         </div>
         <div className="flex items-center gap-3">
+          {checkedAt ? (
+            <span data-testid="temporal-chain-checked-at">
+              Checked <TemporalTime iso={checkedAt} />
+              {followMode === "paused" ? " · Paused" : ""}
+            </span>
+          ) : null}
           {visibleRuns.length > 0 ? (
             <span className="hidden font-mono text-2xs @2xl:inline">
               ↑/↓ move · Enter open
@@ -574,6 +618,8 @@ function ChainRunRow(props: {
   const isOpen = run.status === "Running" || run.status === "Paused";
   // A server reports the size of a history when the run closes.
   const hasHistorySize = run.historyLength > 0;
+  // A run with events has a positive size, so zero bytes means the size is unknown.
+  const hasSizeMeasure = hasHistorySize && run.historySizeBytes > 0;
   const latestBadge = (
     <>
       {isLatest ? (
@@ -686,8 +732,22 @@ function ChainRunRow(props: {
             className="w-6 px-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
             onClick={(event) => {
               event.stopPropagation();
-              void navigator.clipboard.writeText(run.runId);
-              toast.success("Copied Run ID");
+              if (!navigator.clipboard?.writeText) {
+                toast.error("Clipboard is not available");
+                return;
+              }
+              void navigator.clipboard
+                .writeText(run.runId)
+                .then(() => {
+                  toast.success("Copied Run ID");
+                })
+                .catch((err) => {
+                  toast.error(
+                    err instanceof Error && err.message
+                      ? `Could not copy Run ID: ${err.message}`
+                      : "Could not copy Run ID",
+                  );
+                });
             }}
           >
             <Copy />
@@ -742,9 +802,9 @@ function ChainRunRow(props: {
           cellClassName,
           "hidden text-right font-mono whitespace-nowrap tabular-nums text-muted-foreground @3xl:table-cell",
         )}
-        title={hasHistorySize ? undefined : HISTORY_SIZE_UNKNOWN_TITLE}
+        title={hasSizeMeasure ? undefined : HISTORY_SIZE_UNKNOWN_TITLE}
       >
-        {hasHistorySize ? formatBytes(run.historySizeBytes) : "—"}
+        {hasSizeMeasure ? formatBytes(run.historySizeBytes) : "—"}
       </TableCell>
       <TableCell className="hidden py-2 pr-3 pl-0 text-right @xl:table-cell">
         <ChevronRight

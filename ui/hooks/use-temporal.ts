@@ -4,7 +4,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 
 import type {
   TemporalActivityOperation,
@@ -74,6 +74,16 @@ async function temporalFetch<T>(
   return (await res.json()) as T;
 }
 
+function isRefusedTemporalRequest(error: unknown): boolean {
+  const status = (error as { status?: unknown } | null | undefined)?.status;
+  return (
+    typeof status === "number" &&
+    status >= 400 &&
+    status < 500 &&
+    status !== 429
+  );
+}
+
 /**
  * A request the server refused (an invalid filter, an unknown workflow) fails
  * the same way every time, so its error is shown at once. A server failure, a
@@ -83,32 +93,51 @@ export function shouldRetryTemporalRequest(
   failureCount: number,
   error: unknown,
 ): boolean {
-  const status = (error as { status?: unknown }).status;
-  const wasRefused =
-    typeof status === "number" &&
-    status >= 400 &&
-    status < 500 &&
-    status !== 429;
-
-  return !wasRefused && failureCount < 2;
-}
-
-/** True for a query that failed and has nothing to show. */
-function hasFailedFirstLoad(query: {
-  state: { data: unknown; status: string };
-}): boolean {
-  return query.state.status === "error" && query.state.data === undefined;
+  return !isRefusedTemporalRequest(error) && failureCount < 2;
 }
 
 /**
- * How often a query polls. It stops while refresh is paused. It also stops
- * after a failed first load: polling again would replace the error and its
- * Retry button with a skeleton every few seconds.
+ * True for a query that should stop automatic polling: either a failed first
+ * load (no data yet) or a refused 4xx refresh (retrying on a timer would just
+ * repeat the same rejected request). Transient refresh failures keep polling.
+ */
+function shouldStopPolling(query: {
+  state: { data: unknown; error: unknown; status: string };
+}): boolean {
+  return (
+    query.state.status === "error" &&
+    (query.state.data === undefined ||
+      isRefusedTemporalRequest(query.state.error))
+  );
+}
+
+/**
+ * How often a query polls. It stops while refresh is paused, after a failed
+ * first load, or after a refused 4xx refresh.
  */
 function pollEvery(followMode: TemporalFollowMode, intervalMs: number) {
-  return (query: { state: { data: unknown; status: string } }) =>
-    followMode === "paused" || hasFailedFirstLoad(query) ? false : intervalMs;
+  return (query: {
+    state: { data: unknown; error: unknown; status: string };
+  }) =>
+    followMode === "paused" || shouldStopPolling(query) ? false : intervalMs;
 }
+
+/**
+ * Keeps placeholder data only when the previous query belongs to the same
+ * Temporal BFF URL and namespace.
+ */
+function sameTemporalScope(
+  previousQuery: { queryKey: readonly unknown[] } | undefined,
+  temporalUrl: string | undefined,
+  namespace: string,
+): boolean {
+  return (
+    previousQuery?.queryKey[2] === temporalUrl &&
+    previousQuery?.queryKey[3] === namespace
+  );
+}
+
+let nextTypeMapRedrawToken = 0;
 
 export function useTemporalCapabilities() {
   const { temporalUrl } = useStudio();
@@ -198,7 +227,10 @@ export function useTemporalWorkflows(args: {
 
   const rows = useQuery<TemporalListWorkflowsResponse>({
     enabled,
-    placeholderData: (prev) => prev,
+    placeholderData: (previous, previousQuery) =>
+      sameTemporalScope(previousQuery, temporalUrl, namespace)
+        ? previous
+        : undefined,
     queryFn: ({ signal }) => fetchWorkflows("rows", signal),
     queryKey: [
       "temporal",
@@ -350,7 +382,13 @@ export function useTemporalWorkflowDetail(args: {
 
   return useQuery<TemporalExecutionDetail>({
     enabled: isReady,
-    placeholderData: (prev) => prev,
+    placeholderData: (previous, previousQuery) =>
+      previous !== undefined &&
+      sameTemporalScope(previousQuery, temporalUrl, namespace) &&
+      previous.execution.workflowId === workflowId &&
+      (!runId || previous.execution.runId === runId)
+        ? previous
+        : undefined,
     queryFn: ({ signal }) =>
       fetchWorkflowDetail(temporalUrl!, namespace, workflowId!, runId, signal),
     queryKey: [
@@ -362,9 +400,11 @@ export function useTemporalWorkflowDetail(args: {
       runId,
     ],
     refetchInterval: (query) => {
-      if (followMode === "paused" || hasFailedFirstLoad(query)) return false;
+      if (followMode === "paused" || shouldStopPolling(query)) return false;
       const status = query.state.data?.execution.status;
-      if (status && status !== "Running" && status !== "Paused") return false;
+      if (runId && status && status !== "Running" && status !== "Paused") {
+        return false;
+      }
       return 3_000;
     },
     retry: shouldRetryTemporalRequest,
@@ -390,33 +430,39 @@ function fetchWorkflowDetail(
 /** The details of several runs at once, for the Child Workflows a timeline shows inline. */
 export function useTemporalWorkflowDetails(args: {
   namespace: string;
-  runs: Array<{ runId?: string; workflowId: string }>;
+  runs: Array<{ namespace?: string; runId?: string; workflowId: string }>;
 }) {
   const { temporalUrl } = useStudio();
   const { namespace, runs } = args;
 
   return useQueries({
-    queries: runs.map((run) => ({
-      enabled: typeof temporalUrl === "string" && temporalUrl.length > 0,
-      queryFn: ({ signal }: { signal: AbortSignal }) =>
-        fetchWorkflowDetail(
-          temporalUrl!,
-          namespace,
+    queries: runs.map((run) => {
+      const runNamespace = run.namespace || namespace;
+      return {
+        enabled:
+          typeof temporalUrl === "string" &&
+          temporalUrl.length > 0 &&
+          runNamespace.length > 0,
+        queryFn: ({ signal }: { signal: AbortSignal }) =>
+          fetchWorkflowDetail(
+            temporalUrl!,
+            runNamespace,
+            run.workflowId,
+            run.runId,
+            signal,
+          ),
+        queryKey: [
+          "temporal",
+          "workflow-detail",
+          temporalUrl,
+          runNamespace,
           run.workflowId,
           run.runId,
-          signal,
-        ),
-      queryKey: [
-        "temporal",
-        "workflow-detail",
-        temporalUrl,
-        namespace,
-        run.workflowId,
-        run.runId,
-      ] as const,
-      retry: shouldRetryTemporalRequest,
-      staleTime: 10_000,
-    })),
+        ] as const,
+        retry: shouldRetryTemporalRequest,
+        staleTime: 10_000,
+      };
+    }),
   });
 }
 
@@ -797,14 +843,18 @@ export function useTemporalActions(namespace: string) {
   };
 }
 
+const MAX_SCHEDULE_SEARCH_PAGES = 20;
+
 export function useTemporalSchedules(args: {
   enabled?: boolean;
+  /** Follow nextPageToken to load schedules across pages, e.g. for command search. */
+  fetchAllPages?: boolean;
   followMode: TemporalFollowMode;
   namespace: string;
   pageToken?: string;
 }) {
   const { temporalUrl } = useStudio();
-  const { followMode, namespace, pageToken = "" } = args;
+  const { fetchAllPages = false, followMode, namespace, pageToken = "" } = args;
   const enabled =
     args.enabled !== false &&
     typeof temporalUrl === "string" &&
@@ -813,18 +863,51 @@ export function useTemporalSchedules(args: {
 
   return useQuery<TemporalListSchedulesResponse>({
     enabled,
-    placeholderData: (prev) => prev,
-    queryFn: ({ signal }) => {
-      const qs = pageToken
-        ? `?nextPageToken=${encodeURIComponent(pageToken)}`
-        : "";
-      return temporalFetch<TemporalListSchedulesResponse>(
-        temporalUrl!,
-        `/v1/namespaces/${encodeURIComponent(namespace)}/schedules${qs}`,
-        { signal },
-      );
+    placeholderData: (previous, previousQuery) =>
+      sameTemporalScope(previousQuery, temporalUrl, namespace)
+        ? previous
+        : undefined,
+    queryFn: async ({ signal }) => {
+      if (!fetchAllPages) {
+        const qs = pageToken
+          ? `?nextPageToken=${encodeURIComponent(pageToken)}`
+          : "";
+        return await temporalFetch<TemporalListSchedulesResponse>(
+          temporalUrl!,
+          `/v1/namespaces/${encodeURIComponent(namespace)}/schedules${qs}`,
+          { signal },
+        );
+      }
+
+      const allSchedules: TemporalListSchedulesResponse["schedules"] = [];
+      const seenTokens = new Set<string>();
+      let cursor: string | undefined = pageToken || undefined;
+
+      for (let page = 0; page < MAX_SCHEDULE_SEARCH_PAGES; page++) {
+        const qs = cursor ? `?nextPageToken=${encodeURIComponent(cursor)}` : "";
+        const response = await temporalFetch<TemporalListSchedulesResponse>(
+          temporalUrl!,
+          `/v1/namespaces/${encodeURIComponent(namespace)}/schedules${qs}`,
+          { signal },
+        );
+        allSchedules.push(...response.schedules);
+
+        if (!response.nextPageToken || seenTokens.has(response.nextPageToken)) {
+          return { schedules: allSchedules };
+        }
+        seenTokens.add(response.nextPageToken);
+        cursor = response.nextPageToken;
+      }
+
+      return { nextPageToken: cursor, schedules: allSchedules };
     },
-    queryKey: ["temporal", "schedules", temporalUrl, namespace, pageToken],
+    queryKey: [
+      "temporal",
+      "schedules",
+      temporalUrl,
+      namespace,
+      fetchAllPages ? `all:${pageToken}` : pageToken,
+    ],
     refetchInterval: pollEvery(followMode, 15_000),
     retry: shouldRetryTemporalRequest,
   });
@@ -845,7 +928,11 @@ export function useTemporalScheduleDetail(args: {
 
   return useQuery<TemporalScheduleDetail>({
     enabled,
-    placeholderData: (prev) => prev,
+    placeholderData: (previous, previousQuery) =>
+      sameTemporalScope(previousQuery, temporalUrl, namespace) &&
+      previous?.scheduleId === scheduleId
+        ? previous
+        : undefined,
     queryFn: ({ signal }) =>
       temporalFetch<TemporalScheduleDetail>(
         temporalUrl!,
@@ -1023,7 +1110,10 @@ export function useTemporalBulkJob(namespace: string) {
     },
     queryKey: ["temporal", "bulk-job", temporalUrl, namespace, jobId],
     refetchInterval: (query) =>
-      query.state.data && query.state.data.state !== "running" ? false : 1_000,
+      query.state.status === "error" ||
+      (query.state.data && query.state.data.state !== "running")
+        ? false
+        : 1_000,
     retry: shouldRetryTemporalRequest,
   });
   const abort = useMutation({
@@ -1035,6 +1125,7 @@ export function useTemporalBulkJob(namespace: string) {
 
   return {
     abort,
+    error: job.error,
     job: start.data ? (job.data ?? start.data) : undefined,
     reset: start.reset,
     start,
@@ -1107,6 +1198,29 @@ export function useTemporalTypeMap(args: {
   const { temporalUrl } = useStudio();
   const queryClient = useQueryClient();
   const { followMode, namespace, redraw = 0, sampleSize, workflowType } = args;
+  const scopeKey = `${temporalUrl ?? ""}\0${namespace}\0${workflowType ?? ""}\0${sampleSize ?? 0}`;
+  const [redrawState, setRedrawState] = useState<{
+    redraw: number;
+    scopeKey: string;
+    token: number;
+  }>(() => ({
+    redraw,
+    scopeKey,
+    token: redraw > 0 ? ++nextTypeMapRedrawToken : 0,
+  }));
+
+  if (redrawState.scopeKey !== scopeKey || redrawState.redraw !== redraw) {
+    setRedrawState({
+      redraw,
+      scopeKey,
+      token: redraw > 0 ? ++nextTypeMapRedrawToken : 0,
+    });
+  }
+
+  const redrawToken =
+    redrawState.scopeKey === scopeKey && redrawState.redraw === redraw
+      ? redrawState.token
+      : 0;
   const queryKey: [
     "temporal",
     "type-map",
@@ -1122,7 +1236,7 @@ export function useTemporalTypeMap(args: {
     namespace,
     workflowType ?? "",
     String(sampleSize ?? 0),
-    String(redraw),
+    String(redrawToken),
   ];
 
   return useQuery<TemporalTypeMapResponse>({
@@ -1131,9 +1245,12 @@ export function useTemporalTypeMap(args: {
       temporalUrl.length > 0 &&
       namespace.length > 0 &&
       workflowType !== null,
-    // The diagram of another type is not a placeholder for this one.
-    placeholderData: (previous) =>
-      previous?.workflowType === workflowType ? previous : undefined,
+    // The diagram of another type or namespace is not a placeholder for this one.
+    placeholderData: (previous, previousQuery) =>
+      sameTemporalScope(previousQuery, temporalUrl, namespace) &&
+      previous?.workflowType === workflowType
+        ? previous
+        : undefined,
     queryFn: ({ signal }) => {
       const params = new URLSearchParams();
 
@@ -1141,7 +1258,7 @@ export function useTemporalTypeMap(args: {
         params.set("sample", String(sampleSize));
       }
 
-      if (redraw > 0 && queryClient.getQueryData(queryKey) === undefined) {
+      if (redrawToken > 0 && queryClient.getQueryData(queryKey) === undefined) {
         params.set("fresh", "1");
       }
 
@@ -1349,7 +1466,8 @@ export function useTemporalClusterActions() {
     mutationFn: () =>
       temporalFetch<TemporalClusterTracesResponse>(
         temporalUrl!,
-        "/v1/cluster/traces?drain=true",
+        "/v1/cluster/traces/drain",
+        { method: "POST" },
       ),
     onSuccess: async () => {
       await queryClient.invalidateQueries({

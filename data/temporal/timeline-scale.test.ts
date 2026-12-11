@@ -22,7 +22,7 @@ describe("buildTimelineScale", () => {
     const scale = buildTimelineScale(
       [
         { durationMs: 1_000, startOffsetMs: 0 },
-        { durationMs: timerMs, startOffsetMs: 1_000 },
+        { durationMs: timerMs, idle: true, startOffsetMs: 1_000 },
         { durationMs: 1_000, startOffsetMs: 1_000 + timerMs },
       ],
       2_000 + timerMs,
@@ -79,7 +79,7 @@ describe("buildTimelineScale", () => {
     const scale = buildTimelineScale(
       [
         { durationMs: 1_000, startOffsetMs: 0 },
-        { durationMs: timerMs, startOffsetMs: 1_000 },
+        { durationMs: timerMs, idle: true, startOffsetMs: 1_000 },
         { durationMs: 1_000, startOffsetMs: 1_000 + timerMs },
       ],
       2_000 + timerMs,
@@ -142,5 +142,97 @@ describe("buildTimelineScale", () => {
     );
 
     expect(scale.gaps).toEqual([]);
+  });
+
+  it("shortens a dominant long Activity so neighboring short Activities stay readable", () => {
+    const longActivityMs = 30 * 60_000;
+    const scale = buildTimelineScale(
+      [
+        { durationMs: 1_000, startOffsetMs: 0 },
+        { durationMs: longActivityMs, startOffsetMs: 1_000 },
+        { durationMs: 1_000, startOffsetMs: 1_000 + longActivityMs },
+      ],
+      2_000 + longActivityMs,
+      { collapseIdle: true },
+    );
+
+    expect(scale.gaps).toHaveLength(1);
+    expect(scale.gaps[0]!.durationMs).toBe(longActivityMs);
+    expect(scale.toFraction(1_000) - scale.toFraction(0)).toBeGreaterThan(0.4);
+  });
+
+  it("does not collapse the last retained Activity after collapsing an idle Timer", () => {
+    const scale = buildTimelineScale(
+      [
+        { durationMs: 60_000, startOffsetMs: 0 },
+        { durationMs: 3_600_000, idle: true, startOffsetMs: 60_000 },
+      ],
+      3_660_000,
+      { collapseIdle: true },
+    );
+
+    expect(scale.gaps).toHaveLength(1);
+    expect(scale.gaps[0]!.durationMs).toBe(3_600_000);
+    expect(scale.toFraction(60_000) - scale.toFraction(0)).toBeGreaterThan(0.8);
+  });
+
+  it("keeps minimum gap weight within the total gap budget for tiny retained work", () => {
+    const scale = buildTimelineScale(
+      [
+        { durationMs: 10_000, idle: true, startOffsetMs: 0 },
+        { durationMs: 1, startOffsetMs: 10_000 },
+        { durationMs: 10_000, idle: true, startOffsetMs: 10_001 },
+      ],
+      20_001,
+      { collapseIdle: true },
+    );
+
+    expect(scale.gaps).toHaveLength(2);
+    const activityWidth = scale.toFraction(10_001) - scale.toFraction(10_000);
+    const totalGapWidth = scale.gaps.reduce(
+      (sum, gap) => sum + (gap.endFraction - gap.startFraction),
+      0,
+    );
+
+    expect(activityWidth).toBeGreaterThan(0.6);
+    expect(totalGapWidth).toBeLessThanOrEqual(activityWidth * 0.6 + 1e-9);
+    expect(scale.toOffsetMs(scale.toFraction(5_000))).toBeCloseTo(5_000, 3);
+  });
+
+  it("leaves a stretch uncollapsed instead of widening it when replacement weight exceeds its length", () => {
+    // 1s Activity + twelve 9s idle Timers (109s retained) + one 10s idle Timer.
+    const intervals = [
+      { durationMs: 1_000, startOffsetMs: 0 },
+      ...Array.from({ length: 12 }, (_, index) => ({
+        durationMs: 9_000,
+        idle: true,
+        startOffsetMs: 1_000 + index * 9_000,
+      })),
+      { durationMs: 10_000, idle: true, startOffsetMs: 109_000 },
+    ];
+    const scale = buildTimelineScale(intervals, 119_000, {
+      collapseIdle: true,
+    });
+
+    expect(scale.gaps).toEqual([]);
+    expect(scale.toFraction(119_000) - scale.toFraction(109_000)).toBeCloseTo(
+      10_000 / 119_000,
+    );
+  });
+
+  it("preserves work classification across concurrent overlapping spans", () => {
+    // Activity A [0, 30_000] overlaps Activity B [10_000, 20_000], followed by a 10m idle Timer.
+    const scale = buildTimelineScale(
+      [
+        { durationMs: 30_000, startOffsetMs: 0 },
+        { durationMs: 10_000, startOffsetMs: 10_000 },
+        { durationMs: 600_000, idle: true, startOffsetMs: 30_000 },
+      ],
+      630_000,
+      { collapseIdle: true },
+    );
+
+    expect(scale.gaps).toHaveLength(1);
+    expect(scale.gaps[0]!.durationMs).toBe(600_000);
   });
 });

@@ -8,7 +8,7 @@ import {
   StopCircle,
   XCircle,
 } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import type {
@@ -162,15 +162,18 @@ export function TemporalAttentionView(props: {
   onOpenExecution: (workflowId: string, runId?: string) => void;
 }) {
   const { followMode, namespace, onFollowModeChange, onOpenExecution } = props;
+  const query = useTemporalAttention({ followMode, namespace });
   const {
-    data,
     dataUpdatedAt,
     error,
     isError,
     isFetching,
     isLoading,
+    isPlaceholderData,
     refetch,
-  } = useTemporalAttention({ followMode, namespace });
+  } = query;
+  // The answer for another namespace is not shown under this namespace's name.
+  const data = isPlaceholderData ? undefined : query.data;
   const { data: capabilities } = useTemporalCapabilities();
   const {
     activityOperation,
@@ -222,6 +225,14 @@ export function TemporalAttentionView(props: {
     isOpen: boolean;
     item: TemporalAttentionItem;
   } | null>(null);
+
+  useEffect(() => {
+    setSelectedKeys(new Set());
+    setBulkCancelOpen(false);
+    setBulkTerminateOpen(false);
+    setTerminateTarget(null);
+    setConfirming(null);
+  }, [namespace]);
   // A dialog opened from code has no trigger, so nothing gets focus back when it closes.
   const dialogOpener = useRef<HTMLElement | null>(null);
   const refocusOpener = () => {
@@ -402,14 +413,14 @@ export function TemporalAttentionView(props: {
             Checked <TickingTime iso={checkedAt} />
           </span>
         </div>
-      ) : isLoading ? (
+      ) : isLoading || isPlaceholderData ? (
         <div className="border-b border-border px-4 py-2 text-xs text-muted-foreground">
           Checking every running execution
         </div>
       ) : null}
 
       <div className="min-h-0 flex-1 overflow-auto">
-        {isLoading ? (
+        {isLoading || isPlaceholderData ? (
           <div className="flex flex-col gap-2 p-4">
             {Array.from({ length: 4 }).map((_, index) => (
               <Skeleton key={index} className="h-9 w-full" />

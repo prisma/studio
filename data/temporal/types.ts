@@ -93,6 +93,8 @@ export interface TemporalPendingActivity {
   maximumAttempts: number;
   nextAttemptScheduleTime?: string;
   paused?: boolean;
+  /** When populated by the server/BFF, identifies the scheduled Activity event. */
+  scheduledEventId?: number;
   scheduledTime?: string;
   state: "Scheduled" | "Started" | "CancelRequested" | "Unspecified";
   taskQueue?: string;
@@ -171,13 +173,17 @@ export type TemporalSpanStatus =
   | "failed"
   | "retrying"
   | "canceled"
+  | "terminated"
   | "timed-out"
-  | "fired";
+  | "fired"
+  | "unknown";
 
 export interface TemporalGroupedSpan {
   activityId?: string;
   activityPolicy?: TemporalActivityPolicy;
   attempt?: number;
+  /** The Namespace the Child Workflow runs in, when recorded in history. */
+  childNamespace?: string;
   childRunId?: string;
   childWorkflowId?: string;
   closedEventId?: number;
@@ -188,6 +194,8 @@ export interface TemporalGroupedSpan {
   input?: unknown;
   kind: TemporalSpanKind;
   label: string;
+  /** Prior-attempt failure recorded before a retry or eventual completion. */
+  lastFailure?: TemporalFailureInfo;
   nextAttemptScheduleTime?: string;
   output?: unknown;
   queueWaitMs?: number;
@@ -232,8 +240,12 @@ export interface TemporalExecutionDetail {
   /** True when the run has more events than the BFF reads. */
   historyTruncated?: boolean;
   input?: unknown;
+  /** The decoded argument list passed to the Workflow, preserving single array-valued arguments. */
+  inputArgs?: unknown[];
   rawEvents: TemporalHistoryEvent[];
   rawHistoryJson: { events: unknown[] };
+  /** Set when `rawHistoryJson` omits a middle gap and cannot be used for replay. */
+  replayHistoryUnavailableReason?: string;
   result?: unknown;
   spans: TemporalGroupedSpan[];
   /** The one-line summary the starter gave the Workflow Execution. */
@@ -264,13 +276,17 @@ export interface TemporalStartWorkflowResult {
 }
 
 export interface TemporalQueryResult {
+  codec?: { decoded: number; encoded: number; error?: string };
+  codecError?: string;
   durationMs: number;
   rejected?: boolean;
   rejectedStatus?: string;
-  result: unknown;
+  result?: unknown;
 }
 
 export interface TemporalUpdateResult {
+  codec?: { decoded: number; encoded: number; error?: string };
+  codecError?: string;
   durationMs: number;
   outcome: "completed" | "rejected" | "accepted";
   result?: unknown;
@@ -313,7 +329,7 @@ export interface TemporalBulkJob {
 
 export interface TemporalBulkJobRequest {
   action: TemporalBulkActionKind;
-  /** The runs to act on. Leave out to act on every running run that matches `query`. */
+  /** The runs to act on. Leave out to act on every Running or Paused run that matches `query`. */
   items?: TemporalBulkActionItem[];
   query?: string;
   reason?: string;
@@ -382,7 +398,10 @@ export interface TemporalNexusEndpoint {
 export interface TemporalWorkersResponse {
   deployments: TemporalWorkerDeployment[] | null;
   nexusEndpoints: TemporalNexusEndpoint[] | null;
+  probedQueueCount?: number;
+  totalQueueCount?: number;
   workers: TemporalWorker[] | null;
+  workersComplete?: boolean;
 }
 
 /** The Workflow Types and Task Queues in use, for suggestions in forms and filters. */
@@ -430,8 +449,12 @@ export interface TemporalAttentionResponse {
   ageMs: number;
   /** Running Workflow Executions the BFF looked at, and how many there are. */
   checkedRunning: number;
+  failedChecks?: number;
   items: TemporalAttentionItem[];
+  partial?: boolean;
+  recentFailuresUnavailable?: boolean;
   totalRunning: number;
+  totalRunningPartial?: boolean;
 }
 
 export type TemporalScheduleOverlapPolicy =
@@ -453,6 +476,7 @@ export interface TemporalScheduleSummary {
   actionCount: number;
   cadenceSummary: string;
   cronExpression?: string;
+  detailPartial?: boolean;
   intervalSeconds?: number;
   lastAction?: TemporalScheduleRecentAction;
   missedCatchupWindow: number;
@@ -475,11 +499,16 @@ export interface TemporalScheduleSummary {
 
 export interface TemporalListSchedulesResponse {
   nextPageToken?: string;
+  partialDetails?: boolean;
   schedules: TemporalScheduleSummary[];
 }
 
 export interface TemporalScheduleDetail extends TemporalScheduleSummary {
+  argsEncoded?: boolean;
   catchupWindowSeconds?: number;
+  codec?: { decoded: number; encoded: number; error?: string };
+  codecError?: string;
+  conflictToken?: string;
   jitterSeconds?: number;
   matchingTimes: string[];
   memo?: Record<string, unknown>;
@@ -488,6 +517,7 @@ export interface TemporalScheduleDetail extends TemporalScheduleSummary {
 export interface TemporalCreateScheduleInput {
   args?: unknown[];
   catchupWindowSeconds?: number;
+  conflictToken?: string;
   cronExpression?: string;
   intervalSeconds?: number;
   jitterSeconds?: number;
@@ -579,6 +609,7 @@ export interface TemporalTaskQueueSummary {
 export interface TemporalTaskQueuesResponse {
   /** How old the copy of the runs is that the counts come from. */
   ageMs: number;
+  ageUnknown?: boolean;
   /**
    * False when the namespace holds more runs than the BFF counts. The queues
    * are then counted from the running runs only.
@@ -586,12 +617,18 @@ export interface TemporalTaskQueuesResponse {
   complete: boolean;
   matcherOldestReadyHistory?: Array<{ at: number; ms: number }>;
   matcherOldestReadyMs?: number;
+  pollersComplete?: boolean;
   /** False on a server that does not report which Workers poll a queue. */
   pollersSupported: boolean;
+  probedQueueCount?: number;
   queues: TemporalTaskQueueSummary[];
   /** False when even the running runs are more than the BFF counts. */
   runningComplete: boolean;
+  schedulesComplete?: boolean;
   source: "describe-task-queue" | "synthesized";
+  totalQueueCount?: number;
+  unresolvedPendingActivityCount?: number;
+  unresolvedRetryingActivityCount?: number;
 }
 
 export interface TemporalRunRef {

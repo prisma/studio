@@ -133,6 +133,42 @@ describe("suggestListFilter", () => {
     );
   });
 
+  it("escapes facet values containing quotes or backslashes", () => {
+    const quotedFacets: TemporalFacets = {
+      ...facets,
+      taskQueues: [{ count: 1, name: 'billing"priority\\1' }],
+    };
+    const result = suggestListFilter({
+      cursor: 13,
+      facets: quotedFacets,
+      nowMs,
+      text: 'TaskQueue = ""',
+    });
+
+    expect(result?.items[0]?.label).toBe('billing"priority\\1');
+    expect(marked(result?.items[0])).toBe(
+      'TaskQueue = "billing\\"priority\\\\1"|',
+    );
+  });
+
+  it("replaces the entire quoted value including spaces and preserves following clauses", () => {
+    expect(
+      marked(
+        suggest('TaskQueue = "bill| old" AND ExecutionStatus = "Failed"')
+          ?.items[0],
+      ),
+    ).toBe('TaskQueue = "billing"| AND ExecutionStatus = "Failed"');
+  });
+
+  it("replaces the rest of a joiner when completing mid-token", () => {
+    expect(
+      marked(
+        suggest('TaskQueue = "billing" A|ND ExecutionStatus = "Failed"')
+          ?.items[0],
+      ),
+    ).toBe('TaskQueue = "billing" AND |ExecutionStatus = "Failed"');
+  });
+
   it("offers nothing for an empty field, an ID, or a value it knows no choices for", () => {
     expect(suggest("|")).toBeNull();
     expect(suggest("order-7|")).toBeNull();

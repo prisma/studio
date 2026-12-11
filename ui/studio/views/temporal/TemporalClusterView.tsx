@@ -5,7 +5,7 @@ import {
   Gauge,
   RefreshCw,
 } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { toast } from "sonner";
 
 import type { TemporalClusterShard, TemporalFollowMode } from "@/data/temporal";
@@ -152,7 +152,7 @@ function ShardStateLegendList(props: {
                     {item.label}
                   </span>
                   {isCurrent ? (
-                    <span className="rounded bg-foreground/10 px-1 py-0.5 font-mono text-[10px] leading-none text-foreground">
+                    <span className="rounded bg-foreground/10 px-1 py-0.5 font-mono text-2xs leading-none text-foreground">
                       Current
                     </span>
                   ) : null}
@@ -261,9 +261,13 @@ export function TemporalClusterView(props: TemporalClusterViewProps) {
     useTemporalClusterOverview({ followMode, window: windowParam });
   // Renders again every few seconds, so the "as of" time keeps counting while refresh is paused.
   useNow(5_000, true);
-  const { data: tracesData, refetch: refetchTraces } = useTemporalClusterTraces(
-    { followMode },
-  );
+  const {
+    data: tracesData,
+    error: tracesError,
+    isError: isTracesError,
+    isLoading: isTracesLoading,
+    refetch: refetchTraces,
+  } = useTemporalClusterTraces({ followMode });
   const { drainTraces, handoffShard, liftAdmission, setAdmission } =
     useTemporalClusterActions();
 
@@ -280,6 +284,12 @@ export function TemporalClusterView(props: TemporalClusterViewProps) {
   const [handoffShardId, setHandoffShardId] = useState<number | null>(null);
   const [handoffTarget, setHandoffTarget] = useState("");
   const [handoffError, setHandoffError] = useState<string | null>(null);
+  const handoffSessionRef = useRef(0);
+  const closeHandoffSheet = () => {
+    handoffSessionRef.current += 1;
+    setHandoffShardId(null);
+    setHandoffError(null);
+  };
 
   const rate = Number(admRate);
   const ttl = Number(admTtl);
@@ -762,6 +772,7 @@ export function TemporalClusterView(props: TemporalClusterViewProps) {
                               size="xs"
                               aria-label={`Hand off shard/${shard.id}`}
                               onClick={() => {
+                                handoffSessionRef.current += 1;
                                 setHandoffError(null);
                                 setHandoffShardId(shard.id);
                               }}
@@ -933,15 +944,22 @@ export function TemporalClusterView(props: TemporalClusterViewProps) {
               <div className="flex flex-col gap-1">
                 <div className="flex h-8 items-center justify-between gap-3">
                   <h2 className="font-sans text-sm font-semibold text-foreground">
-                    Sampled Run Traces{" "}
-                    <span className="font-normal text-muted-foreground">
-                      ({traceCount} of {tracesData?.capacity ?? 4096})
-                    </span>
+                    Sampled Run Traces
+                    {tracesData ? (
+                      <>
+                        {" "}
+                        <span className="font-normal text-muted-foreground">
+                          ({traceCount} of {tracesData.capacity})
+                        </span>
+                      </>
+                    ) : null}
                   </h2>
                   <Button
                     variant="outline"
                     size="sm"
-                    disabled={drainTraces.isPending || traceCount === 0}
+                    disabled={
+                      drainTraces.isPending || !tracesData || traceCount === 0
+                    }
                     title="Read every trace and remove it from the server's buffer"
                     onClick={() =>
                       void drainTraces
@@ -967,48 +985,75 @@ export function TemporalClusterView(props: TemporalClusterViewProps) {
                 </p>
               </div>
 
-              {!tracesData || traceCount === 0 ? (
-                <p className="text-muted-foreground">
-                  No sampled traces. Turn on trace sampling on the server to see
-                  them here.
-                </p>
+              {!tracesData ? (
+                isTracesError ? (
+                  <TemporalLoadError
+                    error={tracesError}
+                    onRetry={() => void refetchTraces()}
+                    title="Could not load sampled run traces."
+                  />
+                ) : (
+                  <div
+                    className="flex flex-col gap-2"
+                    aria-busy={isTracesLoading}
+                  >
+                    <Skeleton className="h-8 w-full" />
+                    <Skeleton className="h-8 w-full" />
+                  </div>
+                )
               ) : (
-                <div className="max-h-48 overflow-y-auto rounded-md border border-border [&>*+*]:border-t [&>*+*]:border-border/60">
-                  {tracesData.traces.slice(0, 20).map((trace, idx) => {
-                    const wfId =
-                      typeof trace.workflow_id === "string"
-                        ? trace.workflow_id
-                        : undefined;
-                    const fields = describeTraceFields(trace);
+                <>
+                  {isTracesError ? (
+                    <TemporalRefreshError
+                      className="rounded-md border border-border"
+                      error={tracesError}
+                      onRetry={() => void refetchTraces()}
+                    />
+                  ) : null}
+                  {traceCount === 0 ? (
+                    <p className="text-muted-foreground">
+                      No sampled traces. Turn on trace sampling on the server to
+                      see them here.
+                    </p>
+                  ) : (
+                    <div className="max-h-48 overflow-y-auto rounded-md border border-border [&>*+*]:border-t [&>*+*]:border-border/60">
+                      {tracesData.traces.slice(0, 20).map((trace, idx) => {
+                        const wfId =
+                          typeof trace.workflow_id === "string"
+                            ? trace.workflow_id
+                            : undefined;
+                        const fields = describeTraceFields(trace);
 
-                    return (
-                      <div
-                        key={idx}
-                        className="flex items-center justify-between gap-3 px-3 py-1.5 font-mono"
-                        title={JSON.stringify(trace, null, 2)}
-                      >
-                        <span className="flex min-w-0 items-baseline gap-3">
-                          <span className="truncate text-foreground">
-                            {wfId ?? "No Workflow ID"}
-                          </span>
-                          <span className="truncate text-2xs text-muted-foreground">
-                            {fields}
-                          </span>
-                        </span>
-                        {wfId ? (
-                          <Button
-                            variant="outline"
-                            size="xs"
-                            className="shrink-0 font-sans"
-                            onClick={() => onOpenExecution(wfId)}
+                        return (
+                          <div
+                            key={idx}
+                            className="flex items-center justify-between gap-3 px-3 py-1.5 font-mono"
+                            title={JSON.stringify(trace, null, 2)}
                           >
-                            Inspect
-                          </Button>
-                        ) : null}
-                      </div>
-                    );
-                  })}
-                </div>
+                            <span className="flex min-w-0 items-baseline gap-3">
+                              <span className="truncate text-foreground">
+                                {wfId ?? "No Workflow ID"}
+                              </span>
+                              <span className="truncate text-2xs text-muted-foreground">
+                                {fields}
+                              </span>
+                            </span>
+                            {wfId ? (
+                              <Button
+                                variant="outline"
+                                size="xs"
+                                className="shrink-0 font-sans"
+                                onClick={() => onOpenExecution(wfId)}
+                              >
+                                Inspect
+                              </Button>
+                            ) : null}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </>
               )}
             </section>
           </div>
@@ -1017,7 +1062,7 @@ export function TemporalClusterView(props: TemporalClusterViewProps) {
 
       <Sheet
         open={handoffShardId !== null}
-        onOpenChange={(o) => !o && setHandoffShardId(null)}
+        onOpenChange={(o) => !o && closeHandoffSheet()}
       >
         <SheetContent
           className={cn(
@@ -1055,11 +1100,7 @@ export function TemporalClusterView(props: TemporalClusterViewProps) {
             ) : null}
           </div>
           <SheetFooter className="border-t border-border px-5 py-3">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setHandoffShardId(null)}
-            >
+            <Button variant="outline" size="sm" onClick={closeHandoffSheet}>
               Cancel
             </Button>
             <Button
@@ -1071,22 +1112,29 @@ export function TemporalClusterView(props: TemporalClusterViewProps) {
               }
               onClick={() => {
                 if (handoffShardId === null) return;
+                const session = handoffSessionRef.current;
+                const shardId = handoffShardId;
+                const targetServerId = handoffTarget.trim();
                 setHandoffError(null);
                 void handoffShard
                   .mutateAsync({
-                    shardId: handoffShardId,
-                    targetServerId: handoffTarget.trim(),
+                    shardId,
+                    targetServerId,
                   })
                   .then(() => {
                     toast.success(
-                      `Handed off shard/${handoffShardId} to ${handoffTarget.trim()}`,
+                      `Handed off shard/${shardId} to ${targetServerId}`,
                     );
-                    setHandoffShardId(null);
+                    if (handoffSessionRef.current === session) {
+                      setHandoffShardId(null);
+                    }
                   })
                   .catch((err) => {
-                    setHandoffError(
-                      err instanceof Error ? err.message : String(err),
-                    );
+                    if (handoffSessionRef.current === session) {
+                      setHandoffError(
+                        err instanceof Error ? err.message : String(err),
+                      );
+                    }
                   });
               }}
             >

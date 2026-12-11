@@ -264,6 +264,41 @@ describe("List Filter builder helpers", () => {
     );
   });
 
+  it("quotes numeric and boolean values on string attributes when kind is known", () => {
+    const kindOf = (name: string) =>
+      name === "OrderTotal"
+        ? "number"
+        : name === "IsPriority"
+          ? "boolean"
+          : "text";
+
+    expect(
+      buildListFilter(
+        [
+          { attribute: "WorkflowId", operator: "=", value: "12345" },
+          { attribute: "TaskQueue", operator: "=", value: "true" },
+          { attribute: "OrderTotal", operator: ">", value: "100" },
+          { attribute: "IsPriority", operator: "=", value: "true" },
+        ],
+        kindOf,
+      ),
+    ).toBe(
+      'WorkflowId = "12345" AND TaskQueue = "true" AND OrderTotal > 100 AND IsPriority = true',
+    );
+  });
+
+  it("splits AND conditions even when values contain escaped quotes", () => {
+    const conditions = [
+      { attribute: "WorkflowType", operator: "=", value: "Order" },
+      { attribute: "TaskQueue", operator: "=", value: 'x"' },
+      { attribute: "WorkflowId", operator: "=", value: 'a\\" AND b' },
+    ] as const;
+
+    const filter = buildListFilter([...conditions]);
+
+    expect(parseListFilter(filter)).toEqual(conditions);
+  });
+
   it("does not read a filter with OR or parentheses", () => {
     expect(parseListFilter('A = "x" OR B = "y"')).toBeNull();
     expect(parseListFilter('(A = "x")')).toBeNull();

@@ -50,10 +50,15 @@ export function TemporalPendingActivityCard(props: {
     nextAttemptIso: pending.nextAttemptScheduleTime,
     nowMs,
     paused: pending.paused,
+    pendingScheduledTimeIso: pending.scheduledTime,
     policy,
     scheduledTimeIso: scheduledTimestamp ?? pending.scheduledTime,
     state: pending.state,
   });
+  const effectiveMaxAttempts =
+    pending.maximumAttempts !== undefined
+      ? pending.maximumAttempts
+      : (policy?.maximumAttempts ?? 0);
 
   const isRetrying = pending.attempt > 1 || Boolean(pending.lastFailure);
 
@@ -205,7 +210,7 @@ export function TemporalPendingActivityCard(props: {
                     #{step.attempt}
                   </span>
                   <span>
-                    {index === 0
+                    {index === 0 && !step.isEstimated
                       ? step.intervalMs > 0
                         ? `in ${formatTimeLeft(step.intervalMs)}`
                         : "now"
@@ -220,15 +225,19 @@ export function TemporalPendingActivityCard(props: {
           ) : null}
 
           <p className="text-2xs text-muted-foreground">
-            {projection.givesUpReason === "max-attempts" &&
-            projection.givesUpAtMs !== undefined ? (
+            {projection.givesUpReason === "cancel-requested" ? (
+              "Cancellation requested — no further retries will be scheduled."
+            ) : projection.givesUpReason === "max-attempts" &&
+              effectiveMaxAttempts > 0 ? (
               <>
                 Gives up after attempt{" "}
                 <span className="font-mono text-foreground">
-                  {pending.maximumAttempts || policy?.maximumAttempts}
+                  {effectiveMaxAttempts}
                 </span>
-                {projection.givesUpAtMs > nowMs
-                  ? ` (~${formatTimeLeft(projection.givesUpAtMs - nowMs)})`
+                {projection.deadlineMs !== undefined
+                  ? projection.deadlineMs > nowMs
+                    ? `, or earlier at Schedule-to-Close timeout (${formatTimeLeft(projection.deadlineMs - nowMs)} left)`
+                    : ", or at Schedule-to-Close timeout"
                   : ""}
                 .
               </>
@@ -238,6 +247,19 @@ export function TemporalPendingActivityCard(props: {
                 Gives up at Schedule-to-Close timeout
                 {projection.givesUpAtMs > nowMs
                   ? ` (${formatTimeLeft(projection.givesUpAtMs - nowMs)} left)`
+                  : ""}
+                .
+              </>
+            ) : projection.givesUpReason === "unknown" ? (
+              <>
+                Limited by attempt cap
+                {effectiveMaxAttempts > 0
+                  ? ` (${effectiveMaxAttempts})`
+                  : ""}{" "}
+                or Schedule-to-Close timeout
+                {projection.deadlineMs !== undefined &&
+                projection.deadlineMs > nowMs
+                  ? ` (${formatTimeLeft(projection.deadlineMs - nowMs)} left)`
                   : ""}
                 .
               </>

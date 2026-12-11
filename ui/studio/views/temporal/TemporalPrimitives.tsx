@@ -116,7 +116,9 @@ export const TEMPORAL_SPAN_STATUS: Record<
   fired: { icon: Check, label: "Fired", tone: "neutral" },
   retrying: { icon: AlertTriangle, label: "Retrying", tone: "warning" },
   running: { icon: CircleDot, label: "Running", tone: "info" },
+  terminated: { icon: Ban, label: "Terminated", tone: "muted" },
   "timed-out": { icon: Clock, label: "Timed Out", tone: "warning" },
+  unknown: { icon: Ban, label: "Unknown", tone: "muted" },
 };
 
 const WORKFLOW_STATUS: Record<
@@ -315,15 +317,23 @@ export function TemporalField(props: {
   action?: React.ReactNode;
   children: React.ReactNode;
   className?: string;
-  htmlFor: string;
+  htmlFor?: string;
   label: string;
+  labelId?: string;
+  onLabelClick?: () => void;
 }) {
-  const { action, children, className, htmlFor, label } = props;
+  const { action, children, className, htmlFor, label, labelId, onLabelClick } =
+    props;
 
   return (
     <div className={cn("flex min-w-0 flex-col gap-1.5", className)}>
       <div className="flex h-5 items-center justify-between gap-2">
-        <Label htmlFor={htmlFor} className="text-xs">
+        <Label
+          id={labelId}
+          htmlFor={htmlFor}
+          className="text-2xs"
+          onClick={onLabelClick}
+        >
           {label}
         </Label>
         {action}
@@ -549,9 +559,13 @@ export function TemporalConfirmDialog(props: {
             variant={variant}
             onClick={(e) => {
               e.preventDefault();
-              void Promise.resolve(onConfirm(reason.trim())).then(() => {
-                onOpenChange(false);
-              });
+              void Promise.resolve(onConfirm(reason.trim()))
+                .then(() => {
+                  onOpenChange(false);
+                })
+                .catch(() => {
+                  // Keep the dialog open; the caller surfaces the failure.
+                });
             }}
           >
             {confirmLabel}

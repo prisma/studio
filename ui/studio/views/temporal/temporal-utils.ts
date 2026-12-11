@@ -179,7 +179,8 @@ export function spanBarClasses(
 ): string {
   if (status === "failed") return "bg-destructive";
   if (status === "retrying" || status === "timed-out") return "bg-amber-500";
-  if (status === "canceled") return "bg-muted-foreground/60";
+  if (status === "canceled" || status === "terminated" || status === "unknown")
+    return "bg-muted-foreground/60";
   if (kind === "timer") return "bg-muted-foreground/50";
   if (kind === "child-workflow" || kind === "signal" || kind === "update") {
     return "bg-prism-cyan-500";
@@ -257,17 +258,39 @@ export interface ListFilterCondition {
   value: string;
 }
 
-function quoteListFilterValue(value: string): string {
+export function quoteListFilterValue(value: string): string {
   return `"${value.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
 }
 
-/** Joins conditions with AND. A number or a boolean is written without quotes. */
-export function buildListFilter(conditions: ListFilterCondition[]): string {
+export type ListFilterValueKind =
+  | "boolean"
+  | "number"
+  | "status"
+  | "text"
+  | "time";
+
+/**
+ * Joins conditions with AND. String-typed attributes (text, status, time) are
+ * always quoted so numeric-looking IDs are not rejected by Temporal's query
+ * converter; number and boolean attributes stay bare.
+ */
+export function buildListFilter(
+  conditions: ListFilterCondition[],
+  kindOf?: (attribute: string) => ListFilterValueKind | undefined,
+): string {
   return conditions
     .filter((condition) => condition.attribute && condition.value.trim())
     .map((condition) => {
       const value = condition.value.trim();
-      const isBare = /^(-?\d+(\.\d+)?|true|false)$/i.test(value);
+      const kind = kindOf?.(condition.attribute);
+      const isBare =
+        kind === "number"
+          ? /^-?\d+(\.\d+)?$/i.test(value)
+          : kind === "boolean"
+            ? /^(true|false)$/i.test(value)
+            : kind === undefined
+              ? /^(-?\d+(\.\d+)?|true|false)$/i.test(value)
+              : false;
       const attribute = /^[A-Za-z_][A-Za-z0-9_]*$/.test(condition.attribute)
         ? condition.attribute
         : `\`${condition.attribute}\``;
@@ -279,6 +302,42 @@ export function buildListFilter(conditions: ListFilterCondition[]): string {
 
 const LIST_FILTER_CONDITION =
   /^\s*(`[^`]+`|[A-Za-z_][A-Za-z0-9_]*)\s*(!=|=|<|>|STARTS_WITH)\s*("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s"']+)\s*$/i;
+
+/** Splits a filter on top-level `AND` keywords, ignoring quoted strings and escaped quotes. */
+function splitListFilterAnd(text: string): string[] {
+  const parts: string[] = [];
+  let quote: string | null = null;
+  let partStart = 0;
+
+  for (let index = 0; index < text.length; index++) {
+    const char = text[index]!;
+
+    if (quote) {
+      if (char === "\\" && quote !== "`") {
+        index++;
+      } else if (char === quote) {
+        quote = null;
+      }
+      continue;
+    }
+
+    if (char === '"' || char === "'" || char === "`") {
+      quote = char;
+      continue;
+    }
+
+    const andMatch = /^\s+AND\s+/i.exec(text.slice(index));
+
+    if (andMatch) {
+      parts.push(text.slice(partStart, index));
+      index += andMatch[0].length - 1;
+      partStart = index + 1;
+    }
+  }
+
+  parts.push(text.slice(partStart));
+  return parts;
+}
 
 /**
  * Reads a List Filter that is a plain AND of comparisons, which is what the
@@ -294,8 +353,7 @@ export function parseListFilter(text: string): ListFilterCondition[] | null {
 
   const conditions: ListFilterCondition[] = [];
 
-  // Split on AND outside quotes.
-  for (const part of trimmed.split(/\s+AND\s+(?=(?:[^"]*"[^"]*")*[^"]*$)/i)) {
+  for (const part of splitListFilterAnd(trimmed)) {
     const match = LIST_FILTER_CONDITION.exec(part);
 
     if (!match) {
@@ -308,9 +366,7 @@ export function parseListFilter(text: string): ListFilterCondition[] | null {
     conditions.push({
       attribute: match[1]!.replaceAll("`", ""),
       operator: match[2]!.toUpperCase() as ListFilterOperator,
-      value: isQuoted
-        ? raw.slice(1, -1).replaceAll('\\"', '"').replaceAll("\\\\", "\\")
-        : raw,
+      value: isQuoted ? raw.slice(1, -1).replace(/\\(.)/g, "$1") : raw,
     });
   }
 

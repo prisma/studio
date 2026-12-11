@@ -357,4 +357,73 @@ describe("TemporalStartSheet", () => {
         .getAttribute("aria-expanded"),
     ).toBe("false");
   });
+
+  it("refills automatic input if the user edits the type away and back", () => {
+    render();
+    type("temporal-start-type", "orderFulfillment");
+    expect(JSON.parse(field("temporal-start-args").value)).toEqual([
+      { orderId: "ord_8", plan: "pro" },
+    ]);
+
+    type("temporal-start-type", "orderFulfillmen");
+    expect(field("temporal-start-args").value).toBe("[{}]");
+
+    type("temporal-start-type", "orderFulfillment");
+    expect(JSON.parse(field("temporal-start-args").value)).toEqual([
+      { orderId: "ord_8", plan: "pro" },
+    ]);
+  });
+
+  it("asks for confirmation before starting with TERMINATE_IF_RUNNING", async () => {
+    render();
+    type("temporal-start-type", "orderFulfillment");
+    type("temporal-start-id", "order-running");
+
+    const reuseTrigger = document.getElementById("temporal-start-reuse")!;
+    act(() => {
+      reuseTrigger.focus();
+      reuseTrigger.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          bubbles: true,
+          cancelable: true,
+          key: "Enter",
+        }),
+      );
+    });
+    const terminateOption = [
+      ...document.querySelectorAll('[role="option"]'),
+    ].find((item) => item.textContent?.includes("Terminate If Running")) as
+      | HTMLElement
+      | undefined;
+
+    expect(terminateOption).toBeDefined();
+    act(() => terminateOption!.click());
+
+    await act(async () => {
+      document
+        .querySelector<HTMLElement>('[data-testid="temporal-start-submit"]')!
+        .click();
+      await Promise.resolve();
+    });
+
+    expect(mutateAsync).not.toHaveBeenCalled();
+
+    const dialog = document.querySelector('[role="alertdialog"]');
+    expect(dialog).not.toBeNull();
+    expect(dialog!.textContent).toContain("order-running");
+
+    await act(async () => {
+      [...dialog!.querySelectorAll("button")]
+        .find((button) => button.textContent === "Terminate & Start")!
+        .click();
+      await Promise.resolve();
+    });
+
+    expect(mutateAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        idReusePolicy: "TERMINATE_IF_RUNNING",
+        workflowId: "order-running",
+      }),
+    );
+  });
 });

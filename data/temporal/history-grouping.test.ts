@@ -1,9 +1,14 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   buildExecutionDetail,
   buildExecutionDetailFromHistory,
+  decodeAttributePayloads,
+  decodeFailure,
   decodePayloads,
+  decodeSinglePayload,
+  decodeTimestampIso,
+  enumName,
   normalizeWorkflowStatus,
   toProto3Json,
 } from "./history-grouping";
@@ -618,14 +623,763 @@ describe("Temporal history grouping & payload decoding", () => {
 
     expect(
       toProto3Json({
-        large: { nanos: 1, seconds: "100000000" },
-        negative: { nanos: -500_000_000, seconds: -1 },
-        whole: { nanos: 0, seconds: 180 },
+        firstWorkflowTaskBackoff: { nanos: -500_000_000, seconds: -1 },
+        initialInterval: { nanos: 0, seconds: 180 },
+        memo: {
+          fields: {
+            seconds: {
+              data: "e30=",
+              metadata: { encoding: "anNvbi9wbGFpbg==" },
+            },
+          },
+        },
+        workflowRunTimeout: { nanos: 1, seconds: "100000000" },
       }),
     ).toEqual({
-      large: "100000000.000000001s",
-      negative: "-1.5s",
-      whole: "180s",
+      firstWorkflowTaskBackoff: "-1.5s",
+      initialInterval: "180s",
+      memo: {
+        fields: {
+          seconds: {
+            data: "e30=",
+            metadata: { encoding: "anNvbi9wbGFpbg==" },
+          },
+        },
+      },
+      workflowRunTimeout: "100000000.000000001s",
     });
+  });
+
+  it("keeps binary payloads out of UTF-8/JSON, parses scalar json/protobuf, measures decoded bytes, and decodes URL-safe base64 in browsers", () => {
+    const rawBytes = Uint8Array.from([0xff, 0x00, 0x01]);
+    expect(
+      decodeSinglePayload({
+        data: rawBytes,
+        metadata: { encoding: Buffer.from("binary/plain") },
+      }),
+    ).toEqual({
+      $binaryPayload: {
+        base64: Buffer.from(rawBytes).toString("base64"),
+        encoding: "binary/plain",
+        sizeBytes: 3,
+      },
+    });
+
+    const jsonLookingBytes = Buffer.from('{"x":1}', "utf8");
+    expect(
+      decodeSinglePayload({
+        data: jsonLookingBytes,
+        metadata: { encoding: Buffer.from("binary/plain") },
+      }),
+    ).toEqual({
+      $binaryPayload: {
+        base64: jsonLookingBytes.toString("base64"),
+        encoding: "binary/plain",
+        sizeBytes: 7,
+      },
+    });
+
+    expect(
+      decodeSinglePayload({
+        data: Buffer.from("false", "utf8"),
+        metadata: { encoding: Buffer.from("json/protobuf") },
+      }),
+    ).toBe(false);
+
+    // 12 raw bytes encoded in base64 are 16 chars; sizeBytes must report 12.
+    expect(
+      decodeSinglePayload({
+        data: Buffer.from("sealed-bytes").toString("base64"),
+        metadata: {
+          encoding: Buffer.from("binary/encrypted").toString("base64"),
+        },
+      }),
+    ).toEqual({
+      $encodedPayload: { encoding: "binary/encrypted", sizeBytes: 12 },
+    });
+
+    // Browser path (without Buffer) must normalize URL-safe base64 (`Ij4-PiI=` -> `">>>"`).
+    vi.stubGlobal("Buffer", undefined);
+    try {
+      expect(
+        decodeSinglePayload({
+          data: "Ij4-PiI=",
+          metadata: { encoding: "anNvbi9wbGFpbg==" },
+        }),
+      ).toBe(">>>");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps the Unix epoch as a valid timestamp and preserves timeline bounds", () => {
+    expect(decodeTimestampIso({ nanos: 0, seconds: 0 })).toBe(
+      "1970-01-01T00:00:00.000Z",
+    );
+    expect(decodeTimestampIso({})).toBeUndefined();
+
+    const detail = buildExecutionDetail({
+      execution: {
+        closeTime: "1970-01-01T00:00:01.000Z",
+        durationMs: 1_000,
+        historyLength: 2,
+        historySizeBytes: 100,
+        memo: {},
+        namespace: "default",
+        runId: "run-epoch",
+        searchAttributes: {},
+        startTime: "1970-01-01T00:00:00.000Z",
+        status: "Completed",
+        taskQueue: "q",
+        workflowId: "wf-epoch",
+        workflowType: "epochWf",
+      },
+      nowMs: Date.parse("2026-11-22T10:00:00.000Z"),
+      rawEvents: [
+        {
+          eventId: 1,
+          eventTime: { nanos: 0, seconds: 0 },
+          eventType: "EVENT_TYPE_WORKFLOW_EXECUTION_STARTED",
+          workflowExecutionStartedEventAttributes: {},
+        },
+        {
+          eventId: 2,
+          eventTime: { nanos: 0, seconds: 1 },
+          eventType: "EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED",
+          workflowExecutionCompletedEventAttributes: {},
+        },
+      ],
+    });
+
+    expect(detail.totalDurationMs).toBe(1_000);
+    expect(detail.rawEvents[0]?.offsetMs).toBe(0);
+    expect(detail.rawEvents[1]?.offsetMs).toBe(1_000);
+  });
+
+  it("decodes standalone Payload fields in imported attributes without altering ordinary objects", () => {
+    const decoded = decodeAttributePayloads({
+      details: {
+        sideEffect: {
+          data: Buffer.from(JSON.stringify({ token: "abc" })).toString(
+            "base64",
+          ),
+          metadata: {
+            encoding: Buffer.from("json/plain").toString("base64"),
+          },
+        },
+      },
+      ordinary: { data: "not-base64-payload" },
+    });
+
+    expect(decoded).toEqual({
+      details: { sideEffect: { token: "abc" } },
+      ordinary: { data: "not-base64-payload" },
+    });
+  });
+
+  it("restores decoded common failure attributes, validates message types, and normalizes numeric enums", () => {
+    expect(
+      decodeFailure({
+        encodedAttributes: jsonPayload({
+          message: "Real failure message",
+          stack_trace: '  File "/app/worker.py", line 10, in run',
+        }),
+        message: "Encoded failure",
+        source: "PythonSDK",
+      }),
+    ).toEqual({
+      message: "Real failure message",
+      source: "PythonSDK",
+      stackTrace: '  File "/app/worker.py", line 10, in run',
+    });
+
+    // When encodedAttributes is still encrypted, preserve the fallback message.
+    expect(
+      decodeFailure({
+        encodedAttributes: {
+          data: Buffer.from("ciphertext"),
+          metadata: { encoding: Buffer.from("binary/encrypted") },
+        },
+        message: "Encoded failure",
+      }),
+    ).toEqual({ message: "Encoded failure" });
+
+    // Non-string failure.message from untrusted JSON falls back safely.
+    expect(
+      decodeFailure({
+        applicationFailureInfo: { type: "BadInput" },
+        message: 123 as unknown as string,
+      }),
+    ).toEqual({ message: "Unknown failure", type: "BadInput" });
+
+    expect(enumName(2, "RETRY_STATE_")).toBe("NON_RETRYABLE_FAILURE");
+    expect(enumName(0, "RETRY_STATE_")).toBeUndefined();
+    expect(enumName("RETRY_STATE_NON_RETRYABLE_FAILURE", "RETRY_STATE_")).toBe(
+      "NON_RETRYABLE_FAILURE",
+    );
+  });
+
+  it("uses workflowExecutionExpirationTime to distinguish run and execution timeouts", () => {
+    const runTimedOut = (started: Record<string, unknown>, closedAt: string) =>
+      buildExecutionDetail({
+        execution: {
+          closeTime: closedAt,
+          durationMs: Date.parse(closedAt) - Date.parse("2026-11-22T10:00:00Z"),
+          historyLength: 2,
+          historySizeBytes: 256,
+          memo: {},
+          namespace: "default",
+          runId: "run-1",
+          searchAttributes: {},
+          startTime: "2026-11-22T10:00:00.000Z",
+          status: "TimedOut",
+          taskQueue: "shipping",
+          workflowId: "shipment-1",
+          workflowType: "shipment",
+        },
+        rawEvents: [
+          {
+            eventId: 1,
+            eventTime: "2026-11-22T10:00:00.000Z",
+            eventType: "EVENT_TYPE_WORKFLOW_EXECUTION_STARTED",
+            workflowExecutionStartedEventAttributes: started,
+          },
+          {
+            eventId: 2,
+            eventTime: closedAt,
+            eventType: "EVENT_TYPE_WORKFLOW_EXECUTION_TIMED_OUT",
+            workflowExecutionTimedOutEventAttributes: {},
+          },
+        ],
+      }).failure;
+
+    // Execution chain expired at 9.5s before the 10s run deadline.
+    expect(
+      runTimedOut(
+        {
+          workflowExecutionExpirationTime: "2026-11-22T10:00:09.500Z",
+          workflowExecutionTimeout: { seconds: 60 },
+          workflowRunTimeout: { seconds: 10 },
+        },
+        "2026-11-22T10:00:09.500Z",
+      ),
+    ).toMatchObject({ type: "Workflow Execution Timeout" });
+
+    // Run deadline at 10s fired well before the 60s execution expiration.
+    expect(
+      runTimedOut(
+        {
+          workflowExecutionExpirationTime: "2026-11-22T10:01:00.000Z",
+          workflowExecutionTimeout: { seconds: 60 },
+          workflowRunTimeout: { seconds: 10 },
+        },
+        "2026-11-22T10:00:10.050Z",
+      ),
+    ).toMatchObject({
+      message: "The run did not close within 10s.",
+      type: "Workflow Run Timeout",
+    });
+
+    // Without expiration time, a close near the run deadline when execution timeout also applies is ambiguous.
+    expect(
+      runTimedOut(
+        {
+          workflowExecutionTimeout: { seconds: 60 },
+          workflowRunTimeout: { seconds: 10 },
+        },
+        "2026-11-22T10:00:09.500Z",
+      ),
+    ).toMatchObject({
+      message: "The run did not close in time.",
+      type: "Workflow Timeout",
+    });
+  });
+
+  it("preserves argument boundaries in inputArgs, handles retried activities, pending matching, updates, timers, and child spans", () => {
+    const startTime = "2026-11-22T10:00:00.000Z";
+    const detail = buildExecutionDetail({
+      execution: {
+        durationMs: 20_000,
+        historyLength: 14,
+        historySizeBytes: 2048,
+        memo: {},
+        namespace: "default",
+        pendingActivities: [
+          // Stale pending activity from an earlier closed instance with activityId "reuse-1"
+          {
+            activityId: "reuse-1",
+            activityType: "doWork",
+            attempt: 3,
+            lastFailure: { message: "stale failure from instance A" },
+            maximumAttempts: 5,
+            nextAttemptScheduleTime: "2026-11-22T10:00:04.000Z",
+            scheduledTime: "2026-11-22T10:00:01.000Z",
+            state: "Scheduled",
+          },
+          // Active started retry (attempt 2 is running right now)
+          {
+            activityId: "active-retry",
+            activityType: "charge",
+            attempt: 2,
+            lastFailure: { message: "transient 503" },
+            maximumAttempts: 5,
+            scheduledTime: "2026-11-22T10:00:10.000Z",
+            state: "Started",
+          },
+        ],
+        runId: "run-1",
+        searchAttributes: {},
+        startTime,
+        status: "Running",
+        taskQueue: "billing",
+        workflowId: "wf-complex",
+        workflowType: "ComplexWorkflow",
+      },
+      nowMs: Date.parse("2026-11-22T10:00:20.000Z"),
+      rawEvents: [
+        {
+          eventId: 1,
+          eventTime: startTime,
+          eventType: "EVENT_TYPE_WORKFLOW_EXECUTION_STARTED",
+          workflowExecutionStartedEventAttributes: {
+            input: { payloads: [jsonPayload([1, 2])] },
+          },
+        },
+        // Activity that fails attempt 1 and succeeds on attempt 2 (30s backoff must not count as queueWaitMs)
+        {
+          eventId: 2,
+          eventTime: "2026-11-22T10:00:00.100Z",
+          eventType: "EVENT_TYPE_ACTIVITY_TASK_SCHEDULED",
+          activityTaskScheduledEventAttributes: {
+            activityId: "retried-ok",
+            activityType: { name: "fetchRate" },
+          },
+        },
+        {
+          eventId: 3,
+          eventTime: "2026-11-22T10:00:05.100Z",
+          eventType: "EVENT_TYPE_ACTIVITY_TASK_STARTED",
+          activityTaskStartedEventAttributes: {
+            attempt: 2,
+            lastFailure: { message: "rate limit" },
+            scheduledEventId: 2,
+          },
+        },
+        {
+          eventId: 4,
+          eventTime: "2026-11-22T10:00:05.200Z",
+          eventType: "EVENT_TYPE_ACTIVITY_TASK_COMPLETED",
+          activityTaskCompletedEventAttributes: {
+            result: { payloads: [jsonPayload({ rate: 1.25 })] },
+            scheduledEventId: 2,
+          },
+        },
+        // Reused activityId: instance A closes, instance B opens
+        {
+          eventId: 5,
+          eventTime: "2026-11-22T10:00:01.000Z",
+          eventType: "EVENT_TYPE_ACTIVITY_TASK_SCHEDULED",
+          activityTaskScheduledEventAttributes: {
+            activityId: "reuse-1",
+            activityType: { name: "doWork" },
+          },
+        },
+        {
+          eventId: 6,
+          eventTime: "2026-11-22T10:00:05.000Z",
+          eventType: "EVENT_TYPE_ACTIVITY_TASK_COMPLETED",
+          activityTaskCompletedEventAttributes: {
+            result: { payloads: [jsonPayload("done-A")] },
+            scheduledEventId: 5,
+          },
+        },
+        {
+          eventId: 7,
+          eventTime: "2026-11-22T10:00:08.000Z",
+          eventType: "EVENT_TYPE_ACTIVITY_TASK_SCHEDULED",
+          activityTaskScheduledEventAttributes: {
+            activityId: "reuse-1",
+            activityType: { name: "doWork" },
+          },
+        },
+        // Started retry activity
+        {
+          eventId: 8,
+          eventTime: "2026-11-22T10:00:10.000Z",
+          eventType: "EVENT_TYPE_ACTIVITY_TASK_SCHEDULED",
+          activityTaskScheduledEventAttributes: {
+            activityId: "active-retry",
+            activityType: { name: "charge" },
+          },
+        },
+        // Timer fired summary is "Fired"
+        {
+          eventId: 9,
+          eventTime: "2026-11-22T10:00:01.000Z",
+          eventType: "EVENT_TYPE_TIMER_STARTED",
+          timerStartedEventAttributes: {
+            startToFireTimeout: { seconds: 1 },
+            timerId: "t1",
+          },
+        },
+        {
+          eventId: 10,
+          eventTime: "2026-11-22T10:00:03.000Z",
+          eventType: "EVENT_TYPE_TIMER_FIRED",
+          timerFiredEventAttributes: { startedEventId: 9 },
+        },
+        // Child workflow in another namespace that gets terminated
+        {
+          eventId: 11,
+          eventTime: "2026-11-22T10:00:02.000Z",
+          eventType: "EVENT_TYPE_START_CHILD_WORKFLOW_EXECUTION_INITIATED",
+          startChildWorkflowExecutionInitiatedEventAttributes: {
+            namespace: "payments",
+            workflowId: "child-1",
+            workflowType: { name: "Settle" },
+          },
+        },
+        {
+          eventId: 12,
+          eventTime: "2026-11-22T10:00:02.100Z",
+          eventType: "EVENT_TYPE_CHILD_WORKFLOW_EXECUTION_STARTED",
+          childWorkflowExecutionStartedEventAttributes: {
+            initiatedEventId: 11,
+            namespace: "payments",
+            workflowExecution: { runId: "crun-1", workflowId: "child-1" },
+          },
+        },
+        {
+          eventId: 13,
+          eventTime: "2026-11-22T10:00:04.000Z",
+          eventType: "EVENT_TYPE_CHILD_WORKFLOW_EXECUTION_TERMINATED",
+          childWorkflowExecutionTerminatedEventAttributes: {
+            initiatedEventId: 11,
+          },
+        },
+        // Open update accepted at 5s extends to 20s sample time (15s duration)
+        {
+          eventId: 14,
+          eventTime: "2026-11-22T10:00:05.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_ACCEPTED",
+          workflowExecutionUpdateAcceptedEventAttributes: {
+            acceptedRequest: { input: { name: "approve" } },
+          },
+        },
+      ],
+    });
+
+    expect(detail.input).toEqual([1, 2]);
+    expect(detail.inputArgs).toEqual([[1, 2]]);
+
+    const retriedOk = detail.spans.find((s) => s.id === "act-2");
+    expect(retriedOk?.status).toBe("completed");
+    expect(retriedOk?.output).toEqual({ rate: 1.25 });
+    expect(retriedOk?.error).toBeUndefined();
+    expect(retriedOk?.lastFailure?.message).toBe("rate limit");
+    expect(retriedOk?.queueWaitMs).toBeUndefined();
+
+    const reusedB = detail.spans.find((s) => s.id === "act-7");
+    expect(reusedB?.status).toBe("running");
+    expect(reusedB?.attempt).toBe(1);
+    expect(reusedB?.error).toBeUndefined();
+
+    const activeRetry = detail.spans.find((s) => s.id === "act-8");
+    expect(activeRetry?.status).toBe("running");
+    expect(activeRetry?.attempt).toBe(2);
+    expect(activeRetry?.error?.message).toBe("transient 503");
+
+    const timer = detail.spans.find((s) => s.id === "timer-9");
+    expect(timer?.summary).toBe("Fired");
+
+    const child = detail.spans.find((s) => s.id === "child-11");
+    expect(child?.childNamespace).toBe("payments");
+    expect(child?.status).toBe("terminated");
+
+    const update = detail.spans.find((s) => s.id === "upd-14");
+    expect(update?.status).toBe("running");
+    expect(update?.durationMs).toBe(15_000);
+  });
+
+  it("reconciles open updates on close, skips Unspecified, avoids stale retries on closed history, and marks truncated unmatched spans unknown", () => {
+    const baseExecution: TemporalWorkflowExecution = {
+      closeTime: "2026-11-22T10:01:00.000Z",
+      durationMs: 60_000,
+      historyLength: 4,
+      historySizeBytes: 256,
+      memo: {},
+      namespace: "default",
+      runId: "run-1",
+      searchAttributes: {},
+      startTime: "2026-11-22T10:00:00.000Z",
+      status: "Completed",
+      taskQueue: "q",
+      workflowId: "wf-1",
+      workflowType: "Wf",
+    };
+
+    // Unspecified status with no close event must NOT mark open timer canceled.
+    const unspecified = buildExecutionDetail({
+      execution: {
+        ...baseExecution,
+        closeTime: undefined,
+        status: "Unspecified",
+      },
+      nowMs: Date.parse("2026-11-22T10:01:00.000Z"),
+      rawEvents: [
+        {
+          eventId: 1,
+          eventTime: "2026-11-22T10:00:00.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_EXECUTION_STARTED",
+          workflowExecutionStartedEventAttributes: {},
+        },
+        {
+          eventId: 2,
+          eventTime: "2026-11-22T10:00:01.000Z",
+          eventType: "EVENT_TYPE_TIMER_STARTED",
+          timerStartedEventAttributes: { timerId: "1" },
+        },
+      ],
+    });
+    expect(unspecified.spans[0]?.status).toBe("running");
+
+    // Stale Describe says Running with retrying activity, but history has WorkflowExecutionCompleted + open update.
+    const staleDescribeClosed = buildExecutionDetail({
+      execution: {
+        ...baseExecution,
+        closeTime: undefined,
+        pendingActivities: [
+          {
+            activityId: "1",
+            activityType: "pay",
+            attempt: 3,
+            lastFailure: { message: "503" },
+            maximumAttempts: 5,
+            nextAttemptScheduleTime: "2026-11-22T10:01:30.000Z",
+            state: "Scheduled",
+          },
+        ],
+        status: "Running",
+      },
+      nowMs: Date.parse("2026-11-22T10:01:00.000Z"),
+      rawEvents: [
+        {
+          eventId: 1,
+          eventTime: "2026-11-22T10:00:00.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_EXECUTION_STARTED",
+          workflowExecutionStartedEventAttributes: {},
+        },
+        {
+          eventId: 2,
+          eventTime: "2026-11-22T10:00:01.000Z",
+          eventType: "EVENT_TYPE_ACTIVITY_TASK_SCHEDULED",
+          activityTaskScheduledEventAttributes: {
+            activityId: "1",
+            activityType: { name: "pay" },
+          },
+        },
+        {
+          eventId: 3,
+          eventTime: "2026-11-22T10:00:02.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_ACCEPTED",
+          workflowExecutionUpdateAcceptedEventAttributes: {
+            acceptedRequest: { input: { name: "edit" } },
+          },
+        },
+        {
+          eventId: 4,
+          eventTime: "2026-11-22T10:01:00.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED",
+          workflowExecutionCompletedEventAttributes: {},
+        },
+      ],
+    });
+    expect(staleDescribeClosed.spans[0]?.status).toBe("canceled");
+    expect(
+      staleDescribeClosed.spans[0]?.nextAttemptScheduleTime,
+    ).toBeUndefined();
+    expect(staleDescribeClosed.spans[1]?.status).toBe("canceled");
+
+    // Truncated closed history reports unmatched timer as unknown, not canceled.
+    const truncated = buildExecutionDetail({
+      execution: baseExecution,
+      historyTruncated: true,
+      rawEvents: [
+        {
+          eventId: 1,
+          eventTime: "2026-11-22T10:00:00.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_EXECUTION_STARTED",
+          workflowExecutionStartedEventAttributes: {},
+        },
+        {
+          eventId: 2,
+          eventTime: "2026-11-22T10:00:01.000Z",
+          eventType: "EVENT_TYPE_TIMER_STARTED",
+          timerStartedEventAttributes: { timerId: "t1" },
+        },
+        {
+          eventId: 50,
+          eventTime: "2026-11-22T10:01:00.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED",
+          workflowExecutionCompletedEventAttributes: {},
+        },
+      ],
+    });
+    expect(truncated.historyTruncated).toBe(true);
+    expect(truncated.spans[0]?.status).toBe("unknown");
+  });
+
+  it("imports snake_case, reversed, reset, non-ASCII, memo/search-attribute, and gap-truncated histories accurately", () => {
+    const b64 = (value: unknown) =>
+      Buffer.from(JSON.stringify(value), "utf8").toString("base64");
+    const enc = Buffer.from("json/plain", "utf8").toString("base64");
+
+    // Reversed snake_case reset history with memo, search attributes, and non-ASCII failure message.
+    const detail = buildExecutionDetailFromHistory({
+      history: {
+        events: [
+          {
+            event_id: "3",
+            event_time: "2026-11-22T10:00:05Z",
+            event_type: "EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED",
+            workflow_execution_completed_event_attributes: {
+              result: {
+                payloads: [
+                  {
+                    data: b64({ note: "café" }),
+                    metadata: { encoding: enc },
+                  },
+                ],
+              },
+            },
+          },
+          {
+            event_id: "2",
+            event_time: "2026-11-22T10:00:02Z",
+            event_type: "EVENT_TYPE_WORKFLOW_TASK_FAILED",
+            workflow_task_failed_event_attributes: {
+              new_run_id: "run-reset-B",
+            },
+          },
+          {
+            event_id: "1",
+            event_time: "2026-11-22T10:00:00Z",
+            event_type: "EVENT_TYPE_WORKFLOW_EXECUTION_STARTED",
+            workflow_execution_started_event_attributes: {
+              memo: {
+                fields: {
+                  my_memo_key: {
+                    data: b64({ nested_key: "café" }),
+                    metadata: { encoding: enc },
+                  },
+                },
+              },
+              original_execution_run_id: "run-original-A",
+              search_attributes: {
+                indexed_fields: {
+                  custom_sa: {
+                    data: b64("vip"),
+                    metadata: { encoding: enc },
+                  },
+                },
+              },
+              task_queue: { name: "orders" },
+              workflow_type: { name: "OrderWorkflow" },
+            },
+          },
+        ],
+      },
+      workflowId: "wf-snake",
+    });
+
+    expect(detail.execution.status).toBe("Completed");
+    expect(detail.execution.runId).toBe("run-reset-B");
+    expect(detail.execution.durationMs).toBe(5_000);
+    expect(detail.execution.workflowType).toBe("OrderWorkflow");
+    expect(detail.execution.memo).toEqual({
+      my_memo_key: { nested_key: "café" },
+    });
+    expect(detail.execution.searchAttributes).toEqual({ custom_sa: "vip" });
+    expect(detail.result).toEqual({ note: "café" });
+
+    // Non-ASCII historySizeBytes counts UTF-8 bytes (> UTF-16 code units).
+    const utf16Length = JSON.stringify(detail.rawHistoryJson.events).length;
+    const utf8Length = new TextEncoder().encode(
+      JSON.stringify(detail.rawHistoryJson.events),
+    ).byteLength;
+    expect(detail.execution.historySizeBytes).toBe(utf8Length);
+    expect(utf8Length).toBeGreaterThanOrEqual(utf16Length);
+
+    // Reimporting a Studio download with an omitted middle detects the gap.
+    const gapped = buildExecutionDetailFromHistory({
+      history: {
+        events: [
+          {
+            eventId: "1",
+            eventTime: "2026-11-22T10:00:00Z",
+            eventType: "EVENT_TYPE_WORKFLOW_EXECUTION_STARTED",
+            workflowExecutionStartedEventAttributes: {
+              taskQueue: { name: "orders" },
+              workflowType: { name: "LongWorkflow" },
+            },
+          },
+          {
+            eventId: "2",
+            eventTime: "2026-11-22T10:00:01Z",
+            eventType: "EVENT_TYPE_TIMER_STARTED",
+            timerStartedEventAttributes: { timerId: "t1" },
+          },
+          {
+            eventId: "100",
+            eventTime: "2026-11-22T10:05:00Z",
+            eventType: "EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED",
+            workflowExecutionCompletedEventAttributes: {},
+          },
+        ],
+      },
+      workflowId: "wf-gap",
+    });
+    expect(gapped.historyTruncated).toBe(true);
+    expect(gapped.spans[0]?.status).toBe("unknown");
+
+    // Numeric retryState in imported history is preserved.
+    const numericRetry = buildExecutionDetailFromHistory({
+      history: {
+        events: [
+          {
+            eventId: "1",
+            eventTime: "2026-11-22T10:00:00Z",
+            eventType: "EVENT_TYPE_WORKFLOW_EXECUTION_STARTED",
+            workflowExecutionStartedEventAttributes: {
+              taskQueue: { name: "orders" },
+              workflowType: { name: "FailWorkflow" },
+            },
+          },
+          {
+            eventId: "2",
+            eventTime: "2026-11-22T10:00:01Z",
+            eventType: "EVENT_TYPE_ACTIVITY_TASK_SCHEDULED",
+            activityTaskScheduledEventAttributes: {
+              activityId: "a1",
+              activityType: { name: "charge" },
+            },
+          },
+          {
+            eventId: "3",
+            eventTime: "2026-11-22T10:00:02Z",
+            eventType: "EVENT_TYPE_ACTIVITY_TASK_FAILED",
+            activityTaskFailedEventAttributes: {
+              failure: { message: "declined" },
+              retryState: 2,
+              scheduledEventId: "2",
+            },
+          },
+        ],
+      },
+      workflowId: "wf-num-retry",
+    });
+    expect(numericRetry.spans[0]?.error?.retryState).toBe(
+      "NON_RETRYABLE_FAILURE",
+    );
   });
 });

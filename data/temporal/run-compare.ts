@@ -1,10 +1,16 @@
+import { summaryOf } from "./type-map";
 import type { TemporalGroupedSpan } from "./types";
 
 export interface RunInputDiffRow {
   baseline?: unknown;
   current?: unknown;
   key: string;
-  kind: "changed" | "only-baseline" | "only-current" | "same";
+  kind:
+    | "changed"
+    | "not-comparable"
+    | "only-baseline"
+    | "only-current"
+    | "same";
 }
 
 export interface AlignedSpanRow {
@@ -14,13 +20,43 @@ export interface AlignedSpanRow {
   kind: "diverged" | "match" | "only-baseline" | "only-current" | "status-diff";
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isEncodedPayload(value: unknown): boolean {
+  return (
+    isPlainObject(value) &&
+    Object.prototype.hasOwnProperty.call(value, "$encodedPayload") &&
+    isPlainObject(value.$encodedPayload)
+  );
+}
+
+function containsEncodedPayload(value: unknown): boolean {
+  if (isEncodedPayload(value)) {
+    return true;
+  }
+  if (Array.isArray(value)) {
+    return value.some(containsEncodedPayload);
+  }
+  if (isPlainObject(value)) {
+    return Object.values(value).some(containsEncodedPayload);
+  }
+  return false;
+}
+
+/**
+ * Unwraps at most the single-argument envelope `[arg]` so nested arrays such as
+ * `[[{x:1}]]` vs `[[[{x:1}]]]` keep their array structure for comparison.
+ */
 function asPlainObject(value: unknown): Record<string, unknown> | null {
-  if (Array.isArray(value) && value.length === 1) {
-    return asPlainObject(value[0]);
+  const unwrapped: unknown =
+    Array.isArray(value) && value.length === 1 ? value[0] : value;
+
+  if (isPlainObject(unwrapped) && !isEncodedPayload(unwrapped)) {
+    return unwrapped;
   }
-  if (value !== null && typeof value === "object" && !Array.isArray(value)) {
-    return value as Record<string, unknown>;
-  }
+
   return null;
 }
 
@@ -32,7 +68,7 @@ function stableJson(value: unknown): string {
     return `[${value.map(stableJson).join(",")}]`;
   }
   const entries = Object.entries(value as Record<string, unknown>).sort(
-    ([a], [b]) => a.localeCompare(b),
+    ([a], [b]) => (a < b ? -1 : a > b ? 1 : 0),
   );
   return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableJson(v)}`).join(",")}}`;
 }
@@ -46,6 +82,20 @@ export function diffRunInputs(
   const baselineObj = asPlainObject(baselineInput);
 
   if (!currentObj || !baselineObj) {
+    if (
+      containsEncodedPayload(currentInput) ||
+      containsEncodedPayload(baselineInput)
+    ) {
+      return [
+        {
+          baseline: baselineInput,
+          current: currentInput,
+          key: "input",
+          kind: "not-comparable",
+        },
+      ];
+    }
+
     const same = stableJson(currentInput) === stableJson(baselineInput);
     return [
       {
@@ -71,6 +121,17 @@ export function diffRunInputs(
     if (!hasCurrent && hasBaseline) {
       return { baseline: baselineObj[key], key, kind: "only-baseline" };
     }
+    if (
+      containsEncodedPayload(currentObj[key]) ||
+      containsEncodedPayload(baselineObj[key])
+    ) {
+      return {
+        baseline: baselineObj[key],
+        current: currentObj[key],
+        key,
+        kind: "not-comparable",
+      };
+    }
     const same = stableJson(currentObj[key]) === stableJson(baselineObj[key]);
     return {
       baseline: baselineObj[key],
@@ -85,9 +146,28 @@ function isStepSpan(span: TemporalGroupedSpan): boolean {
   return span.kind !== "workflow" && span.kind !== "workflow-task";
 }
 
+function stepKey(span: TemporalGroupedSpan): string {
+  if (span.kind === "timer") {
+    const summary = summaryOf(span);
+
+    if (summary !== undefined) {
+      return JSON.stringify(["timer", "summary", summary]);
+    }
+
+    if (span.timerMs !== undefined) {
+      return JSON.stringify(["timer", "duration", span.timerMs]);
+    }
+
+    return JSON.stringify(["timer", "unnamed"]);
+  }
+
+  return JSON.stringify([span.kind, span.label]);
+}
+
 /**
  * Lines up the ordered steps of a failed run against a completed baseline run
- * so the first diverging step stands out immediately.
+ * using an order-preserving alignment so inserted/skipped steps do not shift
+ * later common steps out of alignment.
  */
 export function alignRunSpans(
   currentSpans: readonly TemporalGroupedSpan[],
@@ -99,26 +179,150 @@ export function alignRunSpans(
   const baseline = baselineSpans
     .filter(isStepSpan)
     .sort((a, b) => a.startedEventId - b.startedEventId);
-  const count = Math.max(current.length, baseline.length);
+  const currentKeys = current.map(stepKey);
+  const baselineKeys = baseline.map(stepKey);
   const rows: AlignedSpanRow[] = [];
 
-  for (let i = 0; i < count; i++) {
-    const c = current[i];
-    const b = baseline[i];
+  // Trim matching prefix and suffix so LCS only runs on the differing middle.
+  let prefix = 0;
 
-    if (c && !b) {
-      rows.push({ current: c, index: i, kind: "only-current" });
-    } else if (!c && b) {
-      rows.push({ baseline: b, index: i, kind: "only-baseline" });
-    } else if (c && b) {
-      const sameStep = c.kind === b.kind && c.label === b.label;
-      const kind = !sameStep
-        ? "diverged"
-        : c.status === b.status
-          ? "match"
-          : "status-diff";
-      rows.push({ baseline: b, current: c, index: i, kind });
+  while (
+    prefix < current.length &&
+    prefix < baseline.length &&
+    currentKeys[prefix] === baselineKeys[prefix]
+  ) {
+    const c = current[prefix]!;
+    const b = baseline[prefix]!;
+
+    rows.push({
+      baseline: b,
+      current: c,
+      index: rows.length,
+      kind: c.status === b.status ? "match" : "status-diff",
+    });
+    prefix++;
+  }
+
+  let currentEnd = current.length;
+  let baselineEnd = baseline.length;
+
+  while (
+    currentEnd > prefix &&
+    baselineEnd > prefix &&
+    currentKeys[currentEnd - 1] === baselineKeys[baselineEnd - 1]
+  ) {
+    currentEnd--;
+    baselineEnd--;
+  }
+
+  const m = currentEnd - prefix;
+  const n = baselineEnd - prefix;
+  const unmatchedCurrent: TemporalGroupedSpan[] = [];
+  const unmatchedBaseline: TemporalGroupedSpan[] = [];
+  const flushUnmatched = () => {
+    const pairCount = Math.max(
+      unmatchedCurrent.length,
+      unmatchedBaseline.length,
+    );
+
+    for (let k = 0; k < pairCount; k++) {
+      const c = unmatchedCurrent[k];
+      const b = unmatchedBaseline[k];
+
+      if (c && b) {
+        rows.push({
+          baseline: b,
+          current: c,
+          index: rows.length,
+          kind: "diverged",
+        });
+      } else if (c) {
+        rows.push({ current: c, index: rows.length, kind: "only-current" });
+      } else if (b) {
+        rows.push({ baseline: b, index: rows.length, kind: "only-baseline" });
+      }
     }
+
+    unmatchedCurrent.length = 0;
+    unmatchedBaseline.length = 0;
+  };
+
+  if (m > 0 && n > 0) {
+    const cols = n + 1;
+    const dp = new Int32Array((m + 1) * cols);
+
+    for (let i = m - 1; i >= 0; i--) {
+      const cKey = currentKeys[prefix + i]!;
+
+      for (let j = n - 1; j >= 0; j--) {
+        if (cKey === baselineKeys[prefix + j]) {
+          dp[i * cols + j] = dp[(i + 1) * cols + (j + 1)]! + 1;
+        } else {
+          dp[i * cols + j] = Math.max(
+            dp[(i + 1) * cols + j]!,
+            dp[i * cols + (j + 1)]!,
+          );
+        }
+      }
+    }
+
+    let i = 0;
+    let j = 0;
+
+    while (i < m && j < n) {
+      if (currentKeys[prefix + i] === baselineKeys[prefix + j]) {
+        flushUnmatched();
+        const c = current[prefix + i]!;
+        const b = baseline[prefix + j]!;
+
+        rows.push({
+          baseline: b,
+          current: c,
+          index: rows.length,
+          kind: c.status === b.status ? "match" : "status-diff",
+        });
+        i++;
+        j++;
+      } else if (dp[(i + 1) * cols + j]! >= dp[i * cols + (j + 1)]!) {
+        unmatchedCurrent.push(current[prefix + i]!);
+        i++;
+      } else {
+        unmatchedBaseline.push(baseline[prefix + j]!);
+        j++;
+      }
+    }
+
+    while (i < m) {
+      unmatchedCurrent.push(current[prefix + i]!);
+      i++;
+    }
+
+    while (j < n) {
+      unmatchedBaseline.push(baseline[prefix + j]!);
+      j++;
+    }
+
+    flushUnmatched();
+  } else {
+    for (let i = prefix; i < currentEnd; i++) {
+      unmatchedCurrent.push(current[i]!);
+    }
+    for (let j = prefix; j < baselineEnd; j++) {
+      unmatchedBaseline.push(baseline[j]!);
+    }
+    flushUnmatched();
+  }
+
+  for (let offset = 0; offset < current.length - currentEnd; offset++) {
+    const c = current[currentEnd + offset]!;
+    const b = baseline[baselineEnd + offset]!;
+
+    rows.push({
+      baseline: b,
+      current: c,
+      index: rows.length,
+      kind: c.status === b.status ? "match" : "status-diff",
+    });
   }
 
   return rows;

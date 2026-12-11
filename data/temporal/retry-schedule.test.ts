@@ -29,10 +29,62 @@ describe("projectActivityRetrySchedule", () => {
     ]);
     expect(result.upcoming.at(-1)?.isFinal).toBe(true);
     expect(result.givesUpReason).toBe("max-attempts");
+    expect(result.givesUpAtMs).toBeUndefined();
+    expect(result.remainingAttempts).toBe(4);
     expect(result.nextAttemptInMs).toBe(6_000);
     expect(result.budgets).toHaveLength(1);
     expect(result.budgets[0]?.label).toBe("Schedule-to-Close");
     expect(result.budgets[0]?.leftMs).toBe(290_000);
+  });
+
+  it("keeps a Scheduled attempt pending when due now, overdue, or missing nextAttemptIso", () => {
+    const overdue = projectActivityRetrySchedule({
+      attempt: 2,
+      maximumAttempts: 2,
+      nextAttemptIso: new Date(BASE - 2_000).toISOString(),
+      nowMs: BASE,
+      policy: { initialIntervalMs: 5_000 },
+      state: "Scheduled",
+    });
+
+    expect(
+      overdue.upcoming.map((u) => [u.attempt, u.intervalMs, u.isFinal]),
+    ).toEqual([[2, 0, true]]);
+    expect(overdue.nextAttemptInMs).toBe(0);
+    expect(overdue.remainingAttempts).toBe(1);
+    expect(overdue.givesUpAtMs).toBeUndefined();
+
+    const omittedNext = projectActivityRetrySchedule({
+      attempt: 2,
+      maximumAttempts: 2,
+      nowMs: BASE,
+      policy: { initialIntervalMs: 5_000 },
+      state: "Scheduled",
+    });
+
+    expect(
+      omittedNext.upcoming.map((u) => [u.attempt, u.intervalMs, u.isFinal]),
+    ).toEqual([[2, 0, true]]);
+    expect(omittedNext.nextAttemptInMs).toBe(0);
+    expect(omittedNext.remainingAttempts).toBe(1);
+    expect(omittedNext.givesUpAtMs).toBeUndefined();
+
+    const fallbackScheduledTime = projectActivityRetrySchedule({
+      attempt: 2,
+      maximumAttempts: 4,
+      nowMs: BASE,
+      pendingScheduledTimeIso: new Date(BASE + 6_000).toISOString(),
+      policy: { initialIntervalMs: 5_000, scheduleToCloseTimeoutMs: 120_000 },
+      scheduledTimeIso: new Date(BASE - 20_000).toISOString(),
+      state: "Scheduled",
+    });
+
+    expect(fallbackScheduledTime.upcoming[0]).toMatchObject({
+      attempt: 2,
+      intervalMs: 6_000,
+    });
+    expect(fallbackScheduledTime.nextAttemptInMs).toBe(6_000);
+    expect(fallbackScheduledTime.budgets[0]?.leftMs).toBe(100_000);
   });
 
   it("caps retries at the Schedule-to-Close deadline when maximumAttempts is unlimited", () => {
@@ -51,12 +103,31 @@ describe("projectActivityRetrySchedule", () => {
 
     // Remaining deadline is 40s from now: attempt 2 (+10s), attempt 3 (+20s -> 30s), attempt 4 (+40s -> 70s > 40s).
     expect(result.upcoming.map((u) => u.attempt)).toEqual([2, 3]);
+    expect(result.upcoming.every((u) => u.isEstimated)).toBe(true);
+    expect(result.nextAttemptInMs).toBeUndefined();
     expect(result.givesUpReason).toBe("schedule-to-close");
     expect(result.givesUpAtMs).toBe(BASE + 40_000);
   });
 
-  it("reports Start-to-Close and Heartbeat budgets while Started", () => {
+  it("treats explicit live maximumAttempts: 0 as unlimited even when policy has a finite cap", () => {
     const result = projectActivityRetrySchedule({
+      attempt: 3,
+      maximumAttempts: 0,
+      nowMs: BASE,
+      policy: {
+        initialIntervalMs: 5_000,
+        maximumAttempts: 3,
+      },
+      state: "Started",
+    });
+
+    expect(result.givesUpReason).toBe("unlimited");
+    expect(result.remainingAttempts).toBeNull();
+    expect(result.upcoming.length).toBeGreaterThan(0);
+  });
+
+  it("reports Start-to-Close and Heartbeat budgets while Started or CancelRequested, ignoring stale heartbeats", () => {
+    const started = projectActivityRetrySchedule({
       attempt: 1,
       lastHeartbeatIso: new Date(BASE - 3_000).toISOString(),
       lastStartedIso: new Date(BASE - 4_000).toISOString(),
@@ -70,9 +141,151 @@ describe("projectActivityRetrySchedule", () => {
       state: "Started",
     });
 
-    expect(result.budgets.map((b) => [b.label, b.leftMs])).toEqual([
+    expect(started.budgets.map((b) => [b.label, b.leftMs])).toEqual([
       ["Start-to-Close", 26_000],
       ["Heartbeat", 7_000],
     ]);
+
+    // Heartbeat from a prior attempt predating lastStartedIso is ignored.
+    const staleHeartbeat = projectActivityRetrySchedule({
+      attempt: 2,
+      lastHeartbeatIso: new Date(BASE - 30_000).toISOString(),
+      lastStartedIso: new Date(BASE - 1_000).toISOString(),
+      maximumAttempts: 0,
+      nowMs: BASE,
+      policy: {
+        heartbeatTimeoutMs: 10_000,
+      },
+      state: "Started",
+    });
+
+    expect(staleHeartbeat.budgets.map((b) => [b.label, b.leftMs])).toEqual([
+      ["Heartbeat", 9_000],
+    ]);
+
+    // CancelRequested retains active attempt budgets and schedules no future retries.
+    const canceling = projectActivityRetrySchedule({
+      attempt: 2,
+      lastHeartbeatIso: new Date(BASE - 3_000).toISOString(),
+      lastStartedIso: new Date(BASE - 4_000).toISOString(),
+      maximumAttempts: 0,
+      nowMs: BASE,
+      policy: {
+        heartbeatTimeoutMs: 10_000,
+        startToCloseTimeoutMs: 30_000,
+      },
+      state: "CancelRequested",
+    });
+
+    expect(canceling.budgets.map((b) => [b.label, b.leftMs])).toEqual([
+      ["Start-to-Close", 26_000],
+      ["Heartbeat", 7_000],
+    ]);
+    expect(canceling.upcoming).toEqual([]);
+    expect(canceling.nextAttemptInMs).toBeUndefined();
+    expect(canceling.remainingAttempts).toBe(0);
+    expect(canceling.givesUpReason).toBe("cancel-requested");
+  });
+
+  it("uses explicit expirationTimeIso for the Schedule-to-Close budget", () => {
+    const result = projectActivityRetrySchedule({
+      attempt: 1,
+      expirationTimeIso: new Date(BASE + 10_000).toISOString(),
+      maximumAttempts: 0,
+      nowMs: BASE,
+      policy: {
+        initialIntervalMs: 5_000,
+        scheduleToCloseTimeoutMs: 60_000,
+      },
+      scheduledTimeIso: new Date(BASE - 10_000).toISOString(),
+      state: "Started",
+    });
+
+    expect(result.deadlineMs).toBe(BASE + 10_000);
+    expect(result.budgets[0]).toMatchObject({
+      label: "Schedule-to-Close",
+      leftMs: 10_000,
+      totalMs: 20_000,
+    });
+  });
+
+  it("preserves finite attempt limits and policy classification past the maxWalk preview bound", () => {
+    const noDeadline = projectActivityRetrySchedule({
+      attempt: 1,
+      maximumAttempts: 1_000,
+      nowMs: BASE,
+      policy: {
+        backoffCoefficient: 1,
+        initialIntervalMs: 1_000,
+      },
+      state: "Started",
+    });
+
+    expect(noDeadline.givesUpReason).toBe("max-attempts");
+    expect(noDeadline.remainingAttempts).toBe(999);
+    expect(noDeadline.givesUpAtMs).toBeUndefined();
+
+    const attemptCapWinsPastWalk = projectActivityRetrySchedule({
+      attempt: 1,
+      expirationTimeIso: new Date(BASE + 600_000).toISOString(),
+      maximumAttempts: 502,
+      nowMs: BASE,
+      policy: {
+        backoffCoefficient: 1,
+        initialIntervalMs: 1_000,
+      },
+      state: "Started",
+    });
+
+    expect(attemptCapWinsPastWalk.givesUpReason).toBe("max-attempts");
+    expect(attemptCapWinsPastWalk.remainingAttempts).toBe(501);
+    expect(attemptCapWinsPastWalk.givesUpAtMs).toBeUndefined();
+
+    const deadlineWinsPastWalk = projectActivityRetrySchedule({
+      attempt: 1,
+      expirationTimeIso: new Date(BASE + 600_000).toISOString(),
+      maximumAttempts: 1_000,
+      nowMs: BASE,
+      policy: {
+        backoffCoefficient: 1,
+        initialIntervalMs: 1_000,
+      },
+      state: "Started",
+    });
+
+    expect(deadlineWinsPastWalk.givesUpReason).toBe("schedule-to-close");
+    expect(deadlineWinsPastWalk.givesUpAtMs).toBe(BASE + 600_000);
+    expect(deadlineWinsPastWalk.remainingAttempts).toBe(600);
+  });
+
+  it("keeps remainingAttempts consistent and avoids attaching deadline to max-attempts when paused", () => {
+    const paused = projectActivityRetrySchedule({
+      attempt: 2,
+      expirationTimeIso: new Date(BASE + 600_000).toISOString(),
+      maximumAttempts: 5,
+      nowMs: BASE,
+      paused: true,
+      state: "Scheduled",
+    });
+
+    expect(paused.givesUpReason).toBe("max-attempts");
+    expect(paused.givesUpAtMs).toBeUndefined();
+    expect(paused.deadlineMs).toBe(BASE + 600_000);
+    expect(paused.remainingAttempts).toBe(4);
+    expect(paused.upcoming).toEqual([]);
+  });
+
+  it("keeps nextAttemptInMs available even when maxUpcoming is 0", () => {
+    const result = projectActivityRetrySchedule({
+      attempt: 2,
+      maximumAttempts: 5,
+      maxUpcoming: 0,
+      nextAttemptIso: new Date(BASE + 6_000).toISOString(),
+      nowMs: BASE,
+      state: "Scheduled",
+    });
+
+    expect(result.upcoming).toEqual([]);
+    expect(result.nextAttemptInMs).toBe(6_000);
   });
 });

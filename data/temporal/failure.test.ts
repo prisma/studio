@@ -57,6 +57,41 @@ describe("parseStackTrace", () => {
       functionName: "shop/billing.ChargeSubscription",
       line: 88,
     });
+    expect(
+      parseStackTrace(
+        "shop.(*Billing).Charge(0xc000)\n\t/src/shop/billing/charge.go:92 +0x2b",
+      )[0],
+    ).toMatchObject({
+      file: "/src/shop/billing/charge.go",
+      functionName: "shop.(*Billing).Charge",
+      isLibrary: false,
+      line: 92,
+    });
+  });
+
+  it("parses prefix-free and module-qualified Java frames emitted by the Temporal Java SDK", () => {
+    const frames = parseStackTrace(
+      [
+        "com.shop.Billing.charge(Billing.java:57)",
+        "java.base/java.lang.Thread.run(Thread.java:833)",
+        "io.temporal.internal.Worker.run(Worker.java:9)",
+        "app//com.shop.Billing$Inner.run(Billing.java:99)",
+      ].join("\n"),
+    );
+
+    expect(
+      frames.map((frame) => [
+        frame.functionName,
+        frame.file,
+        frame.line,
+        frame.isLibrary,
+      ]),
+    ).toEqual([
+      ["com.shop.Billing.charge", "Billing.java", 57, false],
+      ["java.base/java.lang.Thread.run", "Thread.java", 833, true],
+      ["io.temporal.internal.Worker.run", "Worker.java", 9, true],
+      ["app//com.shop.Billing$Inner.run", "Billing.java", 99, false],
+    ]);
   });
 
   it("returns no frames for a failure without a stack", () => {
@@ -94,6 +129,24 @@ describe("parseStackTrace", () => {
       }),
     ]);
   });
+  it("normalizes Windows separators, keeps anonymous app frames, and does not misclassify an unqualified temporalio directory", () => {
+    const frames = parseStackTrace(
+      `Error: boom
+    at invoke (C:\\app\\node_modules\\dependency\\index.js:10:2)
+    at Object.<anonymous> (/app/activities.js:12:3)
+    at charge (/app/temporalio/orders.ts:12:3)
+    at run (C:\\venv\\Lib\\site-packages\\temporalio\\worker.py:42:1)`,
+    );
+
+    expect(
+      frames.map((frame) => [frame.functionName, frame.isLibrary]),
+    ).toEqual([
+      ["invoke", true],
+      ["Object.<anonymous>", false],
+      ["charge", false],
+      ["run", true],
+    ]);
+  });
 });
 
 describe("failureOrigin", () => {
@@ -102,8 +155,89 @@ describe("failureOrigin", () => {
       failureOrigin({
         cause: { message: "expired", stackTrace: typeScriptStack },
         message: "Activity task failed",
+        stackTrace: `Error: Activity task failed
+    at outerWorkflow (/mnt/app/code/bundle/apps/shop/workflows.ts:44:12)`,
       }),
     ).toMatchObject({ functionName: "chargeSubscription", line: 171 });
+  });
+
+  it("checks intermediate causes from deepest to outermost when the root cause has no user frame", () => {
+    expect(
+      failureOrigin({
+        cause: {
+          cause: { message: "socket closed" },
+          message: "gateway error",
+          stackTrace: `Error: gateway error
+    at charge (/app/orders.ts:12:3)`,
+        },
+        message: "Activity task failed",
+      }),
+    ).toMatchObject({
+      file: "/app/orders.ts",
+      functionName: "charge",
+      line: 12,
+    });
+  });
+
+  it("selects the throwing (innermost) user frame from Python tracebacks", () => {
+    const pythonStack = [
+      "Traceback (most recent call last):",
+      '  File "/usr/lib/python3.11/site-packages/temporalio/worker/_activity.py", line 100, in execute',
+      '  File "/app/workflow.py", line 10, in invoke',
+      '  File "/app/activities.py", line 42, in charge',
+      "ValueError: declined",
+    ].join("\n");
+
+    expect(
+      failureOrigin({
+        message: "declined",
+        stackTrace: pythonStack,
+      }),
+    ).toMatchObject({
+      file: "/app/activities.py",
+      functionName: "charge",
+      line: 42,
+    });
+  });
+
+  it("skips Windows dependency frames and selects the following user frame", () => {
+    expect(
+      failureOrigin({
+        message: "boom",
+        stackTrace: `Error: boom
+    at invoke (C:\\app\\node_modules\\dependency\\index.js:10:2)
+    at processOrder (C:\\app\\src\\orders.ts:24:5)`,
+      }),
+    ).toMatchObject({
+      file: "C:\\app\\src\\orders.ts",
+      functionName: "processOrder",
+      line: 24,
+    });
+  });
+
+  it("keeps anonymous frames that point to application source and user code under /app/temporalio/", () => {
+    expect(
+      failureOrigin({
+        message: "boom",
+        stackTrace: `Error: boom
+    at Object.<anonymous> (/app/activities.js:12:3)`,
+      }),
+    ).toMatchObject({
+      file: "/app/activities.js",
+      functionName: "Object.<anonymous>",
+      line: 12,
+    });
+    expect(
+      failureOrigin({
+        message: "boom",
+        stackTrace: `Error: boom
+    at charge (/app/temporalio/orders.ts:12:3)`,
+      }),
+    ).toMatchObject({
+      file: "/app/temporalio/orders.ts",
+      functionName: "charge",
+      line: 12,
+    });
   });
 
   it("skips the SDK's failure factory in a bundle, where no path marks it as library code", () => {
@@ -115,6 +249,27 @@ describe("failureOrigin", () => {
     at orderFulfillment (/app/workflow-bundle-7c39.js:9819:104)`,
       }),
     ).toMatchObject({ functionName: "orderFulfillment", line: 9819 });
+  });
+
+  it("stops skipping after the SDK factory frame so a user function named create is preserved", () => {
+    expect(
+      failureOrigin({
+        message: "bad order",
+        stackTrace: `ApplicationFailure: bad order
+    at nonRetryable (/app/workflow-bundle-7c39.js:1969:24)
+    at create (/app/workflow-bundle-7c39.js:9819:104)
+    at orderFulfillment (/app/workflow-bundle-7c39.js:9900:12)`,
+      }),
+    ).toMatchObject({ functionName: "create", line: 9819 });
+    expect(
+      failureOrigin({
+        message: "bad order",
+        stackTrace: `ApplicationFailure: bad order
+    at ApplicationFailure.create (/app/workflow-bundle-7c39.js:1900:12)
+    at ApplicationFailure.nonRetryable (/app/workflow-bundle-7c39.js:1969:24)
+    at create (/app/workflow-bundle-7c39.js:9819:104)`,
+      }),
+    ).toMatchObject({ functionName: "create", line: 9819 });
   });
 
   it("keeps a function of the user's own that has a factory's name", () => {
@@ -139,16 +294,19 @@ describe("failureOrigin", () => {
 });
 
 describe("shortenPath", () => {
-  it("keeps the last parts of a path", () => {
+  it("keeps the last parts of a path on POSIX and Windows", () => {
     expect(shortenPath("/mnt/app/code/bundle/apps/shop/activities.ts")).toBe(
       "apps/shop/activities.ts",
+    );
+    expect(shortenPath("C:\\deploy\\apps\\shop\\orders.ts")).toBe(
+      "apps/shop/orders.ts",
     );
     expect(shortenPath("activities.ts")).toBe("activities.ts");
   });
 });
 
 describe("describeRetryState", () => {
-  it("says why a failed Activity was not retried", () => {
+  it("says why a failed Activity was not retried and ignores unknown or prototype keys", () => {
     expect(describeRetryState("NON_RETRYABLE_FAILURE")).toBe(
       "Not retried: the failure is marked non-retryable.",
     );
@@ -156,5 +314,8 @@ describe("describeRetryState", () => {
       "Not retried: its timeout expired, or the next retry would exceed it.",
     );
     expect(describeRetryState(undefined)).toBeUndefined();
+    expect(describeRetryState("toString")).toBeUndefined();
+    expect(describeRetryState("constructor")).toBeUndefined();
+    expect(describeRetryState("__proto__")).toBeUndefined();
   });
 });

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  callCodec,
   collectEncodedPayloads,
   decodePayloadsInPlace,
   type RawTemporalPayload,
@@ -10,6 +11,17 @@ function payload(encoding: string, data: string): RawTemporalPayload {
   return {
     data: Buffer.from(data),
     metadata: { encoding: Buffer.from(encoding) },
+  };
+}
+
+function wirePayload(encoding: string, data?: string) {
+  return {
+    ...(data !== undefined
+      ? { data: Buffer.from(data).toString("base64") }
+      : {}),
+    metadata: {
+      encoding: Buffer.from(encoding).toString("base64"),
+    },
   };
 }
 
@@ -33,20 +45,14 @@ describe("Temporal codec client", () => {
     expect(collectEncodedPayloads(history)).toEqual([encrypted]);
   });
 
-  it("replaces encoded payloads in place with what the Codec Server returns", async () => {
+  it("replaces encoded payloads in place and sends only the sealed singleton bytes", async () => {
     const encrypted = payload("binary/encrypted", "sealed");
-    const root = { memo: { fields: { customer: encrypted } } };
-    const fetchMock = vi.fn(() =>
+    const plain = payload("json/plain", '"us-east"');
+    const root = { memo: { fields: { customer: encrypted, region: plain } } };
+    const fetchMock = vi.fn((_url: string, _init?: RequestInit) =>
       Promise.resolve(
         Response.json({
-          payloads: [
-            {
-              data: Buffer.from('"Ada"').toString("base64"),
-              metadata: {
-                encoding: Buffer.from("json/plain").toString("base64"),
-              },
-            },
-          ],
+          payloads: [wirePayload("json/plain", '"Ada"')],
         }),
       ),
     );
@@ -56,6 +62,8 @@ describe("Temporal codec client", () => {
 
     expect(result).toEqual({ decoded: 1, encoded: 0 });
     expect(Buffer.from(encrypted.data!).toString()).toBe('"Ada"');
+    expect(Buffer.from(plain.data!).toString()).toBe('"us-east"');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock).toHaveBeenCalledWith(
       "http://codec/decode",
       expect.objectContaining({
@@ -63,8 +71,224 @@ describe("Temporal codec client", () => {
           authorization: "Bearer token",
           "x-namespace": "default",
         }) as unknown,
+        redirect: "error",
       }),
     );
+
+    const recordedInit = fetchMock.mock.calls[0]?.[1];
+    const sentBody = JSON.parse(String(recordedInit?.body)) as {
+      payloads: Array<{ data?: string; metadata?: Record<string, string> }>;
+    };
+    expect(sentBody).toEqual({
+      payloads: [wirePayload("binary/encrypted", "sealed")],
+    });
+  });
+
+  it("decodes each original payload list separately while preserving positions and unencoded siblings", async () => {
+    const plainArg = payload("json/plain", '{"step":0}');
+    const workflowInput = payload("binary/encrypted", "wf-arg-1");
+    const signalArg = payload("binary/encrypted", "sig-arg-0");
+    const memoField = payload("binary/encrypted", "memo-0");
+    const root = {
+      history: [
+        {
+          workflowExecutionStartedEventAttributes: {
+            input: { payloads: [plainArg, workflowInput] },
+          },
+        },
+        {
+          workflowExecutionSignaledEventAttributes: {
+            input: { payloads: [signalArg] },
+          },
+        },
+      ],
+      memo: { fields: { customer: memoField } },
+    };
+
+    const recordedRequests: Array<
+      Array<{ data?: string; metadata?: Record<string, string> }>
+    > = [];
+    const fetchMock = vi.fn((_url: string, init?: RequestInit) => {
+      const parsed = JSON.parse(String(init?.body)) as {
+        payloads: Array<{ data?: string; metadata?: Record<string, string> }>;
+      };
+      recordedRequests.push(parsed.payloads);
+
+      return Promise.resolve(
+        Response.json({
+          payloads: parsed.payloads.map((entry, idx) => {
+            const enc = Buffer.from(
+              entry.metadata?.encoding ?? "",
+              "base64",
+            ).toString("utf8");
+            if (enc === "json/plain") {
+              return entry;
+            }
+            const raw = Buffer.from(entry.data ?? "", "base64").toString(
+              "utf8",
+            );
+            return wirePayload("json/plain", JSON.stringify(`${raw}@${idx}`));
+          }),
+        }),
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await decodePayloadsInPlace(config, "default", root);
+
+    expect(result).toEqual({ decoded: 3, encoded: 0 });
+    expect(recordedRequests).toHaveLength(3);
+    // List 1 preserves plain sibling at index 0 and sealed arg at index 1.
+    expect(recordedRequests[0]).toEqual([
+      wirePayload("json/plain", '{"step":0}'),
+      wirePayload("binary/encrypted", "wf-arg-1"),
+    ]);
+    // List 2 starts at index 0 in its own request.
+    expect(recordedRequests[1]).toEqual([
+      wirePayload("binary/encrypted", "sig-arg-0"),
+    ]);
+    // Singleton memo field is decoded as its own 1-element unit.
+    expect(recordedRequests[2]).toEqual([
+      wirePayload("binary/encrypted", "memo-0"),
+    ]);
+    expect(Buffer.from(workflowInput.data!).toString()).toBe('"wf-arg-1@1"');
+    expect(Buffer.from(signalArg.data!).toString()).toBe('"sig-arg-0@0"');
+    expect(Buffer.from(memoField.data!).toString()).toBe('"memo-0@0"');
+  });
+
+  it("counts only payloads that are no longer sealed as decoded", async () => {
+    const encrypted = payload("binary/encrypted", "still-sealed");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() =>
+        Promise.resolve(
+          Response.json({
+            payloads: [wirePayload("binary/encrypted", "still-sealed")],
+          }),
+        ),
+      ),
+    );
+
+    const result = await decodePayloadsInPlace(config, "default", [encrypted]);
+
+    expect(result).toEqual({ decoded: 0, encoded: 1 });
+  });
+
+  it("validates every codec reply before using any payload and allows valid empty data", async () => {
+    const encrypted = payload("binary/encrypted", "sealed");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.resolve(Response.json({ payloads: [{}] }))),
+    );
+
+    const decodeResult = await decodePayloadsInPlace(config, "default", [
+      encrypted,
+    ]);
+
+    expect(decodeResult.decoded).toBe(0);
+    expect(decodeResult.encoded).toBe(1);
+    expect(decodeResult.error).toBeDefined();
+    expect(Buffer.from(encrypted.data!).toString()).toBe("sealed");
+
+    await expect(
+      callCodec(config, "encode", "default", [payload("json/plain", "1")]),
+    ).rejects.toThrow();
+
+    // Invalid base64 in data is also rejected before mutating anything.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() =>
+        Promise.resolve(
+          Response.json({
+            payloads: [
+              {
+                data: "not!valid!base64",
+                metadata: {
+                  encoding: Buffer.from("json/plain").toString("base64"),
+                },
+              },
+            ],
+          }),
+        ),
+      ),
+    );
+
+    const badBase64Result = await decodePayloadsInPlace(config, "default", [
+      encrypted,
+    ]);
+    expect(badBase64Result.decoded).toBe(0);
+    expect(badBase64Result.encoded).toBe(1);
+    expect(badBase64Result.error).toContain("base64");
+    expect(Buffer.from(encrypted.data!).toString()).toBe("sealed");
+
+    // Valid payload with empty/omitted data (e.g. binary/null) succeeds.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() =>
+        Promise.resolve(
+          Response.json({
+            payloads: [wirePayload("binary/null")],
+          }),
+        ),
+      ),
+    );
+
+    const emptyDataResult = await decodePayloadsInPlace(config, "default", [
+      encrypted,
+    ]);
+    expect(emptyDataResult).toEqual({ decoded: 1, encoded: 0 });
+    expect(encrypted.data?.length).toBe(0);
+  });
+
+  it("allows an encoder to pack multiple payloads into fewer payloads while keeping decode count strict", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() =>
+        Promise.resolve(
+          Response.json({
+            payloads: [wirePayload("binary/encrypted", "packed")],
+          }),
+        ),
+      ),
+    );
+
+    const encoded = await callCodec(config, "encode", "default", [
+      payload("json/plain", '"a"'),
+      payload("json/plain", '"b"'),
+    ]);
+
+    expect(encoded).toHaveLength(1);
+    expect(Buffer.from(encoded[0]!.data!).toString()).toBe("packed");
+
+    // Decode still requires matching count for the list.
+    await expect(
+      callCodec(config, "decode", "default", [
+        payload("binary/encrypted", "a"),
+        payload("binary/encrypted", "b"),
+      ]),
+    ).rejects.toThrow("returned 1 payloads for 2");
+  });
+
+  it("rejects redirected codec responses", async () => {
+    const redirectedResponse = {
+      json: () =>
+        Promise.resolve({ payloads: [wirePayload("json/plain", '"Ada"')] }),
+      ok: true,
+      redirected: true,
+      status: 200,
+      url: "https://other.example/decode",
+    } as unknown as Response;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.resolve(redirectedResponse)),
+    );
+
+    await expect(
+      callCodec(config, "encode", "default", [
+        payload("json/plain", '"secret"'),
+      ]),
+    ).rejects.toThrow("redirected");
   });
 
   it("leaves payloads encoded and reports the error when the Codec Server fails", async () => {

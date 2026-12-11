@@ -56,14 +56,16 @@ export type StudioOperationSuccessEventBase = {
 };
 
 export type StudioOperationEventBase =
-  StudioOperationSuccessEventBase | StudioOperationErrorEventBase;
+  | StudioOperationSuccessEventBase
+  | StudioOperationErrorEventBase;
 export type StudioOperationEvent = StudioOperationEventBase & {
   eventId: string;
   timestamp: string;
 };
 
 export type StudioEventBase =
-  StudioLaunchedEventBase | StudioOperationEventBase;
+  | StudioLaunchedEventBase
+  | StudioOperationEventBase;
 export type StudioEvent = StudioEventBase & {
   eventId: string;
   timestamp: string;
@@ -228,7 +230,9 @@ function StudioContent() {
               ) : shouldShowDatabaseUnavailableView ? (
                 <DatabaseUnavailableView
                   hasStreamsServer={typeof streamsUrl === "string"}
-                  hasTemporalServer={typeof temporalUrl === "string"}
+                  hasTemporalServer={
+                    typeof temporalUrl === "string" && temporalUrl.length > 0
+                  }
                 />
               ) : (
                 <View />
@@ -251,7 +255,7 @@ function DatabaseUnavailableView(props: {
       : props.hasStreamsServer
         ? "This Studio session was started without a database URL. Select a stream from the sidebar to browse stream data."
         : props.hasTemporalServer
-          ? "This Studio session was started without a database URL. Select Temporal Executions from the sidebar to inspect workflow executions."
+          ? "This Studio session was started without a database URL. Select Workflows from the sidebar to inspect workflow executions."
           : "This Studio session was started without a database URL.";
 
   return (

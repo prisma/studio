@@ -146,16 +146,18 @@ function useNavigationInternal() {
   const { data: introspection, isFetching } = useIntrospection();
 
   const { schemas } = introspection;
+  const hasTemporalServer =
+    typeof temporalUrl === "string" && temporalUrl.length > 0;
   const defaults = useMemo(
     () =>
       getDefaultParams({
         adapter,
         hasDatabase,
         hasStreamsServer: typeof streamsUrl === "string",
-        hasTemporalServer: typeof temporalUrl === "string",
+        hasTemporalServer,
         introspection,
       }),
-    [adapter, hasDatabase, introspection, streamsUrl, temporalUrl],
+    [adapter, hasDatabase, hasTemporalServer, introspection, streamsUrl],
   );
 
   useEffect(() => {
@@ -266,15 +268,15 @@ function useNavigationInternal() {
       ? activeTables[resolvedTableParam]
       : undefined;
   const resolvedViewParam =
-    !hasDatabase && viewParam === "temporal" && typeof temporalUrl === "string"
+    !hasDatabase && viewParam === "temporal" && hasTemporalServer
       ? "temporal"
       : !hasDatabase && typeof streamsUrl === "string"
         ? "stream"
-        : !hasDatabase && typeof temporalUrl === "string"
+        : !hasDatabase && hasTemporalServer
           ? "temporal"
           : viewParam === "queries" && !hasQueryInsights
             ? defaults.view
-            : viewParam === "temporal" && typeof temporalUrl !== "string"
+            : viewParam === "temporal" && !hasTemporalServer
               ? defaults.view
               : viewParam;
 

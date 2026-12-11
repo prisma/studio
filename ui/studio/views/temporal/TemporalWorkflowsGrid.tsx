@@ -103,7 +103,9 @@ import {
   TemporalLoadError,
   TemporalRefreshError,
   temporalTableHeadClass,
+  TemporalTime,
   TemporalTimeFormatControl,
+  useNow,
 } from "./TemporalPrimitives";
 import {
   type TemporalQueryPhase,
@@ -196,15 +198,53 @@ export function TemporalWorkflowsGrid(props: TemporalWorkflowsGridProps) {
     onOpenStart,
   } = props;
   const historyFileRef = useRef<HTMLInputElement | null>(null);
+  const historyImportIdRef = useRef(0);
+  const isMountedRef = useRef(true);
+  // Tracks whether the latest user input came from a pointer so clicks on row controls do not move the keyboard cursor.
+  const isPointerInputRef = useRef(false);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    const markPointer = () => {
+      isPointerInputRef.current = true;
+    };
+    const markKeyboard = () => {
+      isPointerInputRef.current = false;
+    };
+
+    window.addEventListener("pointerdown", markPointer, true);
+    window.addEventListener("mousedown", markPointer, true);
+    window.addEventListener("keydown", markKeyboard, true);
+
+    return () => {
+      isMountedRef.current = false;
+      window.removeEventListener("pointerdown", markPointer, true);
+      window.removeEventListener("mousedown", markPointer, true);
+      window.removeEventListener("keydown", markKeyboard, true);
+    };
+  }, []);
+
   const importHistoryFile = async (file: File) => {
+    const readId = ++historyImportIdRef.current;
+
     try {
+      const text = await file.text();
+
+      if (!isMountedRef.current || historyImportIdRef.current !== readId) {
+        return;
+      }
+
       onImportHistory(
         buildExecutionDetailFromHistory({
-          history: JSON.parse(await file.text()) as unknown,
+          history: JSON.parse(text) as unknown,
           workflowId: file.name.replace(/\.json$/i, ""),
         }),
       );
     } catch (err) {
+      if (!isMountedRef.current || historyImportIdRef.current !== readId) {
+        return;
+      }
+
       toast.error(
         `Could not read ${file.name}: ${err instanceof Error ? err.message : String(err)}`,
       );
@@ -273,6 +313,9 @@ export function TemporalWorkflowsGrid(props: TemporalWorkflowsGridProps) {
     setSelectedKeys(new Set());
     setAllMatchingSelected(false);
     setFocusedKey(null);
+    setBulkSignalOpen(false);
+    setBulkCancelConfirmOpen(false);
+    setBulkTerminateConfirmOpen(false);
   }, [namespace, pageSize, sortKey, visibilityQuery]);
 
   const toggleSort = (field: TemporalWorkflowSortField) => {
@@ -292,8 +335,12 @@ export function TemporalWorkflowsGrid(props: TemporalWorkflowsGridProps) {
       void setSortParam(null);
     }
   };
+  // Renders again every few seconds, so the checked time keeps counting while refresh is paused.
+  useNow(5_000, true);
+
   const {
     data,
+    dataUpdatedAt,
     isLoading,
     isError,
     error,
@@ -318,6 +365,10 @@ export function TemporalWorkflowsGrid(props: TemporalWorkflowsGridProps) {
   const { clearRecentFilters, recentFilters, rememberFilter } =
     useTemporalRecentFilters();
   const hasRowsOfQuery = data !== undefined && !isPlaceholderData && !isError;
+  const checkedAt =
+    data && !isPlaceholderData && dataUpdatedAt
+      ? new Date(dataUpdatedAt).toISOString()
+      : undefined;
   // A failed refresh leaves the rows that loaded before; a failed first load has none.
   const isFirstLoadError = isError && data === undefined;
   const isRefreshError = isError && data !== undefined;
@@ -366,7 +417,9 @@ export function TemporalWorkflowsGrid(props: TemporalWorkflowsGridProps) {
   const openFromList = useCallback(
     (workflowId: string, runId?: string) => {
       const view = [...TEMPORAL_BUILT_IN_VIEWS, ...savedViews].find(
-        (saved) => saved.query === query.trim(),
+        (saved) =>
+          saved.query === query.trim() &&
+          (saved.sort ?? "") === (sortParam ?? ""),
       );
 
       setTemporalListContext({
@@ -379,7 +432,7 @@ export function TemporalWorkflowsGrid(props: TemporalWorkflowsGridProps) {
       });
       onOpenExecution(workflowId, runId);
     },
-    [executions, onOpenExecution, query, savedViews],
+    [executions, onOpenExecution, query, savedViews, sortParam],
   );
   const { data: facets } = useTemporalFacets(namespace);
   const {
@@ -431,22 +484,27 @@ export function TemporalWorkflowsGrid(props: TemporalWorkflowsGridProps) {
     setFocusedKey(null);
   };
 
-  const toggleSelect = useCallback((key: string) => {
-    // A change to the rows means the user no longer wants every match.
-    setAllMatchingSelected(false);
-    setSelectedKeys((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
-  }, []);
+  const toggleSelect = useCallback(
+    (key: string) => {
+      if (isPlaceholderData) return;
+      // A change to the rows means the user no longer wants every match.
+      setAllMatchingSelected(false);
+      setSelectedKeys((prev) => {
+        const next = new Set(prev);
+        if (next.has(key)) next.delete(key);
+        else next.add(key);
+        return next;
+      });
+    },
+    [isPlaceholderData],
+  );
 
   const allSelected =
     executions.length > 0 &&
     executions.every((e) => selectedKeys.has(rowKey(e)));
 
   const toggleSelectAll = () => {
+    if (isPlaceholderData) return;
     setAllMatchingSelected(false);
 
     if (allSelected) {
@@ -548,7 +606,7 @@ export function TemporalWorkflowsGrid(props: TemporalWorkflowsGridProps) {
         moveTo(Math.max(0, focusedIndex - 1));
       } else if (event.key === "x" || event.key === " ") {
         const current = executions[focusedIndex];
-        if (current) {
+        if (current && !isPlaceholderData) {
           event.preventDefault();
           toggleSelect(rowKey(current));
         }
@@ -580,6 +638,7 @@ export function TemporalWorkflowsGrid(props: TemporalWorkflowsGridProps) {
     expandedKey,
     focusedIndex,
     focusedKey,
+    isPlaceholderData,
     openFromList,
     toggleSelect,
   ]);
@@ -598,7 +657,7 @@ export function TemporalWorkflowsGrid(props: TemporalWorkflowsGridProps) {
     action: TemporalBulkActionKind,
     opts?: { reason?: string; signalArgs?: unknown[]; signalName?: string },
   ) => {
-    if (bulkCount === 0) return;
+    if (bulkCount === 0 || isPlaceholderData) return;
     setBulkSignalOpen(false);
 
     try {
@@ -636,11 +695,11 @@ export function TemporalWorkflowsGrid(props: TemporalWorkflowsGridProps) {
         title="Workflows"
         endContent={
           <>
-            {/* A narrow page drops the control while it reads Live. While paused only a very narrow one does, and says so below. */}
+            {/* A narrow page drops the control only while it reads Live. */}
             <span
               className={cn(
                 "contents",
-                followMode === "paused" ? "@max-lg:hidden" : "@max-2xl:hidden",
+                followMode !== "paused" && "@max-2xl:hidden",
               )}
             >
               <TemporalFollowControl
@@ -794,23 +853,6 @@ export function TemporalWorkflowsGrid(props: TemporalWorkflowsGridProps) {
         recentFilters={recentFilters}
       />
 
-      {followMode === "paused" ? (
-        // Where the header has no room for the Paused and Live control, this says the list stands still.
-        <div
-          className="hidden items-center justify-between gap-3 border-b border-border bg-muted/40 px-4 py-1.5 text-xs text-foreground @max-lg:flex"
-          data-testid="temporal-paused-note"
-        >
-          <span>Refresh is paused.</span>
-          <Button
-            variant="outline"
-            size="xs"
-            onClick={() => onFollowModeChange("live")}
-          >
-            Resume
-          </Button>
-        </div>
-      ) : null}
-
       {isRefreshError ? (
         <TemporalRefreshError error={error} onRetry={refresh} />
       ) : null}
@@ -932,6 +974,7 @@ export function TemporalWorkflowsGrid(props: TemporalWorkflowsGridProps) {
                 <TableHead className="h-9 pr-2 pl-4">
                   <Checkbox
                     checked={allSelected}
+                    disabled={isPlaceholderData}
                     onCheckedChange={toggleSelectAll}
                     aria-label="Select all workflows on this page"
                   />
@@ -974,10 +1017,15 @@ export function TemporalWorkflowsGrid(props: TemporalWorkflowsGridProps) {
                     })}
                     isFocused={focusedKey === key}
                     isSelected={selectedKeys.has(key)}
+                    isSelectionDisabled={isPlaceholderData}
                     label={labelOf(exec)}
                     namespace={namespace}
                     onClone={(preset) => onOpenStart(preset)}
-                    onFocus={() => setFocusedKey(key)}
+                    onFocus={() => {
+                      if (!isPointerInputRef.current) {
+                        setFocusedKey(key);
+                      }
+                    }}
                     onOpen={() => openFromList(exec.workflowId, exec.runId)}
                     onOpenRun={(runId) => openFromList(exec.workflowId, runId)}
                     onToggleExpand={() =>
@@ -992,7 +1040,7 @@ export function TemporalWorkflowsGrid(props: TemporalWorkflowsGridProps) {
         )}
       </div>
 
-      {selectedExecutions.length > 0 ? (
+      {selectedExecutions.length > 0 && !isPlaceholderData ? (
         <div
           className="flex flex-wrap items-center justify-between gap-3 border-t border-border bg-muted/40 px-4 py-2 text-xs"
           data-testid="temporal-bulk-bar"
@@ -1216,6 +1264,15 @@ export function TemporalWorkflowsGrid(props: TemporalWorkflowsGridProps) {
           ) : null}
         </div>
         <div className="flex items-center gap-3">
+          {checkedAt ? (
+            <span
+              className="whitespace-nowrap"
+              data-testid="temporal-grid-checked-at"
+            >
+              Checked <TemporalTime iso={checkedAt} />
+              {followMode === "paused" ? " · Paused" : ""}
+            </span>
+          ) : null}
           <span
             className={cn(
               "hidden font-mono",
@@ -1284,6 +1341,7 @@ export function TemporalWorkflowsGrid(props: TemporalWorkflowsGridProps) {
               disabled={
                 !bulkSignalName.trim() ||
                 isBulkPending ||
+                isPlaceholderData ||
                 Boolean(bulkSignalArgsError)
               }
               onClick={() => {
@@ -1308,7 +1366,7 @@ export function TemporalWorkflowsGrid(props: TemporalWorkflowsGridProps) {
       <TemporalConfirmDialog
         confirmLabel="Request Cancel"
         description={`This asks ${bulkSummary} to cancel. Each workflow can run its cleanup logic before it stops.`}
-        isPending={isBulkPending}
+        isPending={isBulkPending || isPlaceholderData}
         onConfirm={() => runBulkAction("cancel")}
         onOpenChange={setBulkCancelConfirmOpen}
         open={bulkCancelConfirmOpen}
@@ -1320,7 +1378,7 @@ export function TemporalWorkflowsGrid(props: TemporalWorkflowsGridProps) {
         confirmLabel={`Terminate ${pluralize(bulkCount, "Workflow")}`}
         defaultReason="Bulk terminated via Prisma Studio"
         description={`This stops ${bulkSummary} immediately, without running cleanup logic.`}
-        isPending={isBulkPending}
+        isPending={isBulkPending || isPlaceholderData}
         onConfirm={(reason) => runBulkAction("terminate", { reason })}
         onOpenChange={setBulkTerminateConfirmOpen}
         open={bulkTerminateConfirmOpen}
@@ -1413,6 +1471,7 @@ function WorkflowGridRow(props: {
   isExpanded: boolean;
   isFocused: boolean;
   isSelected: boolean;
+  isSelectionDisabled?: boolean;
   /** The Workflow ID, with the start of the run ID when the page has the ID twice. */
   label: string;
   namespace: string;
@@ -1431,6 +1490,7 @@ function WorkflowGridRow(props: {
     namespace,
     isExpanded,
     isSelected,
+    isSelectionDisabled,
     isFocused,
     onToggleSelect,
     onToggleExpand,
@@ -1443,8 +1503,7 @@ function WorkflowGridRow(props: {
   return (
     <>
       <TableRow
-        onClick={onFocus}
-        // Tab into a row's controls moves the cursor there too.
+        // Tab into a row's controls moves the cursor there; pointer clicks do not.
         onFocusCapture={onFocus}
         data-focused={isFocused ? "true" : undefined}
         data-state={isSelected ? "selected" : undefined}
@@ -1464,6 +1523,7 @@ function WorkflowGridRow(props: {
         >
           <Checkbox
             checked={isSelected}
+            disabled={isSelectionDisabled}
             onCheckedChange={onToggleSelect}
             aria-label={`Select ${label}`}
           />
@@ -1550,13 +1610,17 @@ function ColumnHead(props: {
       handle.parentElement?.getBoundingClientRect().width ?? width;
     const onMove = (move: PointerEvent) =>
       onResize(startWidth + move.clientX - startX);
-    const onUp = () => {
+    const cleanup = () => {
       handle.removeEventListener("pointermove", onMove);
-      handle.removeEventListener("pointerup", onUp);
+      handle.removeEventListener("pointerup", cleanup);
+      handle.removeEventListener("pointercancel", cleanup);
+      handle.removeEventListener("lostpointercapture", cleanup);
     };
 
     handle.addEventListener("pointermove", onMove);
-    handle.addEventListener("pointerup", onUp);
+    handle.addEventListener("pointerup", cleanup);
+    handle.addEventListener("pointercancel", cleanup);
+    handle.addEventListener("lostpointercapture", cleanup);
   };
 
   return (

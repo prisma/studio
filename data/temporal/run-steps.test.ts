@@ -164,4 +164,86 @@ describe("summarizeRunSteps", () => {
     expect(hiddenCount).toBe(1);
     expect(steps.map((step) => step.label)).toEqual(["a", "b", "d"]);
   });
+
+  it("keeps a later failed step visible even when running steps fill the limit", () => {
+    const spans = ["a", "b", "c", "d"].map((label, index) =>
+      span({
+        kind: "activity",
+        label,
+        startOffsetMs: index * 100,
+        status: label === "d" ? "failed" : "running",
+      }),
+    );
+
+    const { hiddenCount, steps } = summarizeRunSteps(spans, 3);
+
+    expect(hiddenCount).toBe(1);
+    expect(steps.map((step) => step.label)).toEqual(["a", "b", "d"]);
+  });
+
+  it("keeps named and unnamed Timers separate even when their display labels match", () => {
+    const { steps } = summarizeRunSteps(
+      [
+        span({
+          kind: "timer",
+          label: "Timer: 1",
+          startOffsetMs: 0,
+          status: "fired",
+          timerMs: 30_000,
+        }),
+        span({
+          kind: "timer",
+          label: "Timer: 2",
+          startOffsetMs: 100,
+          status: "fired",
+          timerMs: 300_000,
+          userSummary: "Timer 30s",
+        }),
+      ],
+      6,
+    );
+
+    expect(steps).toHaveLength(2);
+    expect(steps.map((step) => step.label)).toEqual(["Timer 30s", "Timer 30s"]);
+    expect(steps[0]!.key).not.toBe(steps[1]!.key);
+  });
+
+  it("keeps summarized Activities separate from unsummarized Activities containing colons", () => {
+    const { steps } = summarizeRunSteps(
+      [
+        span({
+          kind: "activity",
+          label: "notify",
+          startOffsetMs: 0,
+          userSummary: "email",
+        }),
+        span({
+          kind: "activity",
+          label: "notify:email",
+          startOffsetMs: 100,
+        }),
+      ],
+      6,
+    );
+
+    expect(steps).toHaveLength(2);
+    expect(steps.map((step) => [step.label, step.implementation])).toEqual([
+      ["email", "notify"],
+      ["notify:email", undefined],
+    ]);
+    expect(steps[0]!.key).not.toBe(steps[1]!.key);
+  });
+
+  it("orders grouped steps by earliest start even when input spans are unsorted", () => {
+    const { steps } = summarizeRunSteps(
+      [
+        span({ kind: "activity", label: "second", startOffsetMs: 500 }),
+        span({ kind: "activity", label: "first", startOffsetMs: 900 }),
+        span({ kind: "activity", label: "first", startOffsetMs: 100 }),
+      ],
+      6,
+    );
+
+    expect(steps.map((step) => step.label)).toEqual(["first", "second"]);
+  });
 });

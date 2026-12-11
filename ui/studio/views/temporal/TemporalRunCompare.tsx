@@ -20,6 +20,8 @@ import { cn } from "@/ui/lib/utils";
 import { formatDuration, formatRelativeTime } from "./temporal-utils";
 import {
   TEMPORAL_SPAN_STATUS,
+  TemporalLoadError,
+  TemporalRefreshError,
   TemporalSectionLabel,
   TemporalStatusBadge,
 } from "./TemporalPrimitives";
@@ -60,6 +62,16 @@ export function TemporalRunCompare(props: {
     workflowId: baselineRun?.workflowId,
   });
 
+  if (candidatesQuery.isError && !candidatesQuery.data) {
+    return (
+      <TemporalLoadError
+        error={candidatesQuery.error}
+        onRetry={() => void candidatesQuery.refetch()}
+        title={`Could not load completed runs of ${execution.workflowType}.`}
+      />
+    );
+  }
+
   if (candidatesQuery.isLoading) {
     return (
       <div className="flex flex-col gap-3 p-4">
@@ -84,6 +96,16 @@ export function TemporalRunCompare(props: {
     );
   }
 
+  if (baselineDetail.isError && !baselineDetail.data) {
+    return (
+      <TemporalLoadError
+        error={baselineDetail.error}
+        onRetry={() => void baselineDetail.refetch()}
+        title={`Could not load baseline run ${baselineRun.workflowId}.`}
+      />
+    );
+  }
+
   if (baselineDetail.isLoading || !baselineDetail.data) {
     return (
       <div className="flex flex-col gap-3 p-4">
@@ -93,6 +115,11 @@ export function TemporalRunCompare(props: {
     );
   }
 
+  const refreshError = candidatesQuery.isError
+    ? candidatesQuery.error
+    : baselineDetail.isError
+      ? baselineDetail.error
+      : undefined;
   const inputDiffs = diffRunInputs(detail.input, baselineDetail.data.input);
   const changedInputs = inputDiffs.filter((row) => row.kind !== "same");
   const alignedSpans = alignRunSpans(detail.spans, baselineDetail.data.spans);
@@ -102,6 +129,20 @@ export function TemporalRunCompare(props: {
       className="flex flex-col gap-5 p-4 text-xs"
       data-testid="temporal-run-compare"
     >
+      {refreshError !== undefined ? (
+        <TemporalRefreshError
+          className="rounded-md border"
+          error={refreshError}
+          onRetry={() => {
+            if (candidatesQuery.isError) {
+              void candidatesQuery.refetch();
+            }
+            if (baselineDetail.isError) {
+              void baselineDetail.refetch();
+            }
+          }}
+        />
+      ) : null}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-border bg-muted/20 px-3 py-2">
         <div className="flex flex-wrap items-center gap-2 text-muted-foreground">
           <span>Comparing against completed run</span>
@@ -181,26 +222,31 @@ export function TemporalRunCompare(props: {
                 <span
                   className={cn(
                     "truncate",
-                    row.kind === "only-baseline"
+                    row.kind === "only-baseline" ||
+                      row.kind === "not-comparable"
                       ? "text-muted-foreground"
                       : "text-destructive",
                   )}
                 >
                   {row.kind === "only-baseline"
                     ? "—"
-                    : JSON.stringify(row.current)}
+                    : row.kind === "not-comparable"
+                      ? "Encoded (not comparable)"
+                      : JSON.stringify(row.current)}
                 </span>
                 <span
                   className={cn(
                     "truncate",
-                    row.kind === "only-current"
+                    row.kind === "only-current" || row.kind === "not-comparable"
                       ? "text-muted-foreground"
                       : "text-foreground",
                   )}
                 >
                   {row.kind === "only-current"
                     ? "—"
-                    : JSON.stringify(row.baseline)}
+                    : row.kind === "not-comparable"
+                      ? "Encoded (not comparable)"
+                      : JSON.stringify(row.baseline)}
                 </span>
               </div>
             ))}

@@ -186,6 +186,28 @@ let queryQueue = Promise.resolve();
 const queryInsightsStore = createDemoQueryInsightsStore();
 
 const cleanupCallbacks: Array<() => Promise<void> | void> = [];
+let cleanupPromise: Promise<void> | null = null;
+
+function runCleanupCallbacks(): Promise<void> {
+  if (cleanupPromise) {
+    return cleanupPromise;
+  }
+
+  const callbacks = cleanupCallbacks.splice(0).reverse();
+  cleanupPromise = (async () => {
+    for (const callback of callbacks) {
+      try {
+        await callback();
+      } catch (error: unknown) {
+        console.error(
+          `[demo] cleanup failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
+  })();
+
+  return cleanupPromise;
+}
 
 function createAiResponseInit(status = 200): ResponseInit {
   return {
@@ -313,15 +335,19 @@ async function main(): Promise<void> {
   });
   streamsServerUrl = runtime.streamsServerUrl;
 
-  // A bundled server has no local Temporal binary, so this connects only when
-  // its runtime named an external Temporal server (STUDIO_TEMPORAL_ADDRESS).
+  // Bundled servers only connect to an explicitly configured external Temporal
+  // server (STUDIO_TEMPORAL_ADDRESS); local binary startup is dev-only.
   try {
-    temporalRuntime = await startDemoTemporalRuntime();
+    temporalRuntime = await startDemoTemporalRuntime({
+      allowLocal: !isProduction,
+    });
     if (temporalRuntime) {
       const activeTemporal = temporalRuntime;
       cleanupCallbacks.push(() => activeTemporal.cleanup());
       console.info(
-        `[demo] Temporal gRPC connected at ${activeTemporal.address} (BFF: http://localhost:${APP_PORT}${TEMPORAL_PROXY_BASE_PATH})`,
+        activeTemporal.mode === "local"
+          ? `[demo] Temporal gRPC connected at ${activeTemporal.address} (BFF: http://localhost:${APP_PORT}${TEMPORAL_PROXY_BASE_PATH})`
+          : `[demo] Temporal gRPC endpoint configured at ${activeTemporal.address} (BFF: http://localhost:${APP_PORT}${TEMPORAL_PROXY_BASE_PATH})`,
       );
     }
   } catch (error) {
@@ -352,7 +378,7 @@ async function main(): Promise<void> {
   cleanupCallbacks.push(() => server.stop(true));
 
   registerDemoShutdownHandlers({
-    cleanupCallbacks,
+    cleanupCallbacks: [() => runCleanupCallbacks()],
   });
 
   console.info(`[demo] Studio demo running at http://localhost:${APP_PORT}`);
@@ -1113,12 +1139,13 @@ function toErrorMessage(error: unknown): string {
   return String(error);
 }
 
-void main().catch((error: unknown) => {
+void main().catch(async (error: unknown) => {
   console.error(
     `[demo] startup failed: ${addDemoStartupFailureHint({
       appPort: APP_PORT,
       errorMessage: toErrorMessage(error),
     })}`,
   );
+  await runCleanupCallbacks();
   process.exit(1);
 });

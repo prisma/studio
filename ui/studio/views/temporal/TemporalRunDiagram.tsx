@@ -37,6 +37,8 @@ import { TemporalFailurePanel } from "./TemporalFailurePanel";
 import { payloadSizeText, TemporalPayloadView } from "./TemporalPayloadView";
 import {
   TEMPORAL_SPAN_STATUS,
+  TemporalLoadError,
+  TemporalRefreshError,
   TemporalTime,
   useNow,
   workflowStatusLabel,
@@ -70,6 +72,7 @@ function openStepNote(span: TemporalGroupedSpan, nowMs: number): string {
  */
 export function TemporalRunDiagram(props: {
   detail: Pick<TemporalExecutionDetail, "execution" | "spans">;
+  error?: unknown;
   isError: boolean;
   map: TemporalTypeMapResponse | undefined;
   /** Called with the span(s) open at the end of the history, so the timeline can highlight them. */
@@ -82,6 +85,7 @@ export function TemporalRunDiagram(props: {
 }) {
   const {
     detail,
+    error,
     isError,
     map,
     onActiveSpanIdsChange,
@@ -116,7 +120,13 @@ export function TemporalRunDiagram(props: {
   const openSpanIds = useMemo(
     () =>
       openSteps
-        .map(([, step]) => step.openSpan?.id)
+        .flatMap(([, step]) =>
+          step.openSpans && step.openSpans.length > 0
+            ? step.openSpans.map((span) => span.id)
+            : step.openSpan
+              ? [step.openSpan.id]
+              : [],
+        )
         .filter((id): id is string => Boolean(id)),
     [openSteps],
   );
@@ -129,20 +139,17 @@ export function TemporalRunDiagram(props: {
     };
   }, [openSpanIds, onActiveSpanIdsChange]);
 
-  if (isError) {
-    return (
-      <div className="flex flex-col items-center gap-3 p-10 text-sm text-muted-foreground">
-        <p className="font-medium text-destructive">
-          Could not draw this Workflow Type
-        </p>
-        <Button variant="outline" size="sm" onClick={onRetry}>
-          Retry
-        </Button>
-      </div>
-    );
-  }
-
   if (!displayMap || !moment) {
+    if (isError) {
+      return (
+        <TemporalLoadError
+          error={error}
+          onRetry={onRetry}
+          title="Could not draw this Workflow Type"
+        />
+      );
+    }
+
     return (
       <div className="flex flex-col items-center gap-4 p-8">
         <Skeleton className="h-8 w-20 rounded-full" />
@@ -157,6 +164,9 @@ export function TemporalRunDiagram(props: {
       className="flex h-full min-h-96 flex-col"
       data-testid="temporal-run-diagram"
     >
+      {isError ? (
+        <TemporalRefreshError error={error} onRetry={onRetry} />
+      ) : null}
       <div className="min-h-0 flex-1">
         <TemporalTypeMapCanvas
           map={displayMap}

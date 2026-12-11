@@ -33,7 +33,11 @@ import { useTemporalFacets, useTemporalTypeMap } from "@/ui/hooks/use-temporal";
 import { cn } from "@/ui/lib/utils";
 
 import { StudioHeader } from "../../StudioHeader";
-import { formatDuration, pluralize } from "./temporal-utils";
+import {
+  formatDuration,
+  pluralize,
+  quoteListFilterValue,
+} from "./temporal-utils";
 import {
   TemporalFollowControl,
   temporalIconScale,
@@ -165,7 +169,7 @@ export function TemporalTypesView(props: TemporalTypesViewProps) {
       temporalSectionParam: "workflows",
       viewParam: "temporal",
     });
-  const typeFilter = `WorkflowType = "${activeType ?? ""}"`;
+  const typeFilter = `WorkflowType = ${quoteListFilterValue(activeType ?? "")}`;
   // Every run of the type, when the server counted every run of the namespace.
   const activeTypeCount = facets.data?.complete
     ? types.find((type) => type.name === activeType)?.count

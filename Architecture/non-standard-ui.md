@@ -199,8 +199,8 @@ It deliberately excludes:
 ### Temporal Timeline
 
 - Files:
-  - [`ui/studio/views/temporal/TemporalTimeline.tsx`](ui/studio/views/temporal/TemporalTimeline.tsx)
-  - [`data/temporal/timeline-scale.ts`](data/temporal/timeline-scale.ts)
+  - [`ui/studio/views/temporal/TemporalTimeline.tsx`](../ui/studio/views/temporal/TemporalTimeline.tsx)
+  - [`data/temporal/timeline-scale.ts`](../data/temporal/timeline-scale.ts)
 - Current UI:
   - Rows of positioned bars on a shared time axis inside one scroll container, with a sticky label column, a sticky duration column, a sticky axis row, hatched bands for shortened idle time, zoom on Ctrl or Cmd with the wheel, and a `role="separator"` strip that resizes the panel by dragging.
   - A vertical line and a time label that follow the pointer, and a details card for the row under it. Both are moved through refs on `pointermove`, so no row renders again. The card is `aria-hidden`: the label buttons open the same details in the span list for keyboard users.
@@ -215,7 +215,7 @@ It deliberately excludes:
 ### Temporal Search Field Suggestions
 
 - Files:
-  - [`ui/studio/views/temporal/TemporalSearchField.tsx`](ui/studio/views/temporal/TemporalSearchField.tsx)
+  - [`ui/studio/views/temporal/TemporalSearchField.tsx`](../ui/studio/views/temporal/TemporalSearchField.tsx)
 - Current UI:
   - A text field with `role="combobox"` and a `role="listbox"` of suggestions in a ShadCN `Popover` anchored to the field. The options are `div` elements that never take the focus; `aria-activedescendant` names the chosen one.
 - Why not a standard component:
@@ -228,7 +228,7 @@ It deliberately excludes:
 ### Temporal Run Path
 
 - Files:
-  - [`ui/studio/views/temporal/TemporalRunBreadcrumb.tsx`](ui/studio/views/temporal/TemporalRunBreadcrumb.tsx)
+  - [`ui/studio/views/temporal/TemporalRunBreadcrumb.tsx`](../ui/studio/views/temporal/TemporalRunBreadcrumb.tsx)
 - Current UI:
   - A `nav` in the header of a run: links for the Workflow Type and the Workflow ID, a ShadCN `DropdownMenu` for the run, copy buttons, and chevrons between them.
 - Why not a standard component:
@@ -241,7 +241,7 @@ It deliberately excludes:
 ### Temporal Combobox
 
 - Files:
-  - [`ui/studio/views/temporal/TemporalCombobox.tsx`](ui/studio/views/temporal/TemporalCombobox.tsx)
+  - [`ui/studio/views/temporal/TemporalCombobox.tsx`](../ui/studio/views/temporal/TemporalCombobox.tsx)
 - Current UI:
   - A text field with `role="combobox"`, a button that opens the whole list, and a `role="listbox"` in a ShadCN `Popover` anchored to the field. Used for Workflow Type and Task Queue in the Start Workflow form. The field keeps the focus; the arrow keys choose an item and Enter or Tab takes it. A value that is not in the list stays in the field.
 - Why not a standard component:
@@ -254,8 +254,8 @@ It deliberately excludes:
 ### Temporal Input Editor
 
 - Files:
-  - [`ui/studio/views/temporal/TemporalJsonEditor.tsx`](ui/studio/views/temporal/TemporalJsonEditor.tsx)
-  - [`data/temporal/input-suggestions.ts`](data/temporal/input-suggestions.ts)
+  - [`ui/studio/views/temporal/TemporalJsonEditor.tsx`](../ui/studio/views/temporal/TemporalJsonEditor.tsx)
+  - [`data/temporal/input-suggestions.ts`](../data/temporal/input-suggestions.ts)
 - Current UI:
   - A CodeMirror editor for the input of a new Workflow run, with JSON colouring and a list of suggested keys and values from recent runs. It uses the same libraries and colour rules as the SQL editor.
 - Why not a standard component:
@@ -268,8 +268,8 @@ It deliberately excludes:
 ### Temporal Run Preview
 
 - Files:
-  - [`ui/studio/views/temporal/TemporalRunPreview.tsx`](ui/studio/views/temporal/TemporalRunPreview.tsx)
-  - [`data/temporal/run-steps.ts`](data/temporal/run-steps.ts)
+  - [`ui/studio/views/temporal/TemporalRunPreview.tsx`](../ui/studio/views/temporal/TemporalRunPreview.tsx)
+  - [`data/temporal/run-steps.ts`](../data/temporal/run-steps.ts)
 - Current UI:
   - A list of steps in the fold-out of a Workflows grid row. Each row has a status icon, the step name, a track with one positioned bar for each time the step ran (a diamond for a Signal or an Update), and the total duration, or for an open step what it is doing. A grey band marks time that is not drawn to scale. A step is named by its summary, as on the Workflow Type's diagram. The tracks are `aria-hidden`; the name, count and duration carry the same facts as text.
 - Why not a standard component:
@@ -282,9 +282,9 @@ It deliberately excludes:
 ### Temporal Workflow Type Diagram
 
 - Files:
-  - [`ui/studio/views/temporal/TemporalTypeMapCanvas.tsx`](ui/studio/views/temporal/TemporalTypeMapCanvas.tsx)
-  - [`ui/studio/views/temporal/TemporalRunDiagram.tsx`](ui/studio/views/temporal/TemporalRunDiagram.tsx)
-  - [`ui/studio/views/temporal/temporal-type-map-layout.ts`](ui/studio/views/temporal/temporal-type-map-layout.ts)
+  - [`ui/studio/views/temporal/TemporalTypeMapCanvas.tsx`](../ui/studio/views/temporal/TemporalTypeMapCanvas.tsx)
+  - [`ui/studio/views/temporal/TemporalRunDiagram.tsx`](../ui/studio/views/temporal/TemporalRunDiagram.tsx)
+  - [`ui/studio/views/temporal/temporal-type-map-layout.ts`](../ui/studio/views/temporal/temporal-type-map-layout.ts)
 - Current UI:
   - A React Flow canvas with one node per step of a Workflow Type, a pill for the start and one for each closing status, and arrows with the number of runs that took them. The run screen shows the same canvas with one run marked on it (`TemporalRunDiagram.tsx`), plus a stepper bar above the canvas with ShadCN `Button` controls and a native `<input type="range">` slider that moves through the run's steps. The arrows follow routes that ELK computes around the nodes. Nodes cannot be moved. A click selects a node, and a panel under the canvas then lists its facts and runs as text and buttons.
 - Why not a standard component:
@@ -299,7 +299,7 @@ It deliberately excludes:
 ### Temporal Grid Column Resize Handles
 
 - Files:
-  - [`ui/studio/views/temporal/TemporalWorkflowsGrid.tsx`](ui/studio/views/temporal/TemporalWorkflowsGrid.tsx)
+  - [`ui/studio/views/temporal/TemporalWorkflowsGrid.tsx`](../ui/studio/views/temporal/TemporalWorkflowsGrid.tsx)
 - Current UI:
   - A `role="separator"` strip on the right edge of each column header. Dragging it changes that column's `<col>` width in a fixed-layout ShadCN `Table`.
 - Why not a standard component:
@@ -385,7 +385,7 @@ These are the current high-signal places where Studio is bypassing a plausible s
 ### Sidebar Service Switcher
 
 - Files:
-  - [`ui/studio/Navigation.tsx`](ui/studio/Navigation.tsx)
+  - [`ui/studio/Navigation.tsx`](../ui/studio/Navigation.tsx)
 - Current UI:
   - A row of anchors styled as a segmented control, one per connected data service. A layout effect sets `data-mode` to the widest form that fits (`full`, `text`, `compact`), and the open service is marked with `aria-current="page"`.
 - Why not a standard component:

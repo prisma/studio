@@ -112,11 +112,15 @@ export function TemporalView() {
   // Where it was opened from is not in it, so a link is the same wherever it is
   // copied, and the left menu always marks Workflows. Opening a workflow adds a
   // browser history entry, so the Back button returns to the list with its filter.
-  const openExecution = (workflowId: string, runId?: string) => {
+  const openExecution = (
+    workflowId: string,
+    runId?: string,
+    targetNamespace?: string,
+  ) => {
     setImportedDetail(null);
     window.location.hash = createUrl({
       ...(temporalFollowParam ? { temporalFollowParam } : {}),
-      temporalNsParam: namespace,
+      temporalNsParam: targetNamespace || namespace,
       ...(runId ? { temporalRunParam: runId } : {}),
       temporalWfParam: workflowId,
       viewParam: "temporal",

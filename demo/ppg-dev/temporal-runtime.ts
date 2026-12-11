@@ -1,4 +1,4 @@
-import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import { type ChildProcess, execFile, spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -6,10 +6,12 @@ import * as path from "node:path";
 import * as proto from "@temporalio/proto";
 
 import { decodePayloads } from "../../data/temporal/history-grouping";
+import { ensurePortAvailable } from "./startup-diagnostics";
 import { encodeJsonPayloads, TemporalGrpcBffClient } from "./temporal-bff";
 
 const ws = proto.temporal.api.workflowservice.v1;
 const enums = proto.temporal.api.enums.v1;
+const ADMIN_KEY_MINT_TIMEOUT_MS = 5_000;
 
 function sec(seconds: number) {
   return proto.google.protobuf.Duration.fromObject({ seconds });
@@ -20,6 +22,12 @@ export interface DemoTemporalRuntime {
   adminUrl?: string;
   client: TemporalGrpcBffClient;
   cleanup: () => Promise<void>;
+  mode: "external" | "local";
+}
+
+export interface StartDemoTemporalRuntimeOptions {
+  /** When false, only connect to an explicitly configured external server. */
+  allowLocal?: boolean;
 }
 
 function findLocalTemporalNextBinary(): string | null {
@@ -48,27 +56,47 @@ function findLocalTemporalNextBinary(): string | null {
 async function waitForReadyz(
   adminUrl: string,
   child: ChildProcess,
+  spawnErrorPromise: Promise<never>,
 ): Promise<void> {
   const deadline = Date.now() + 15_000;
-  while (Date.now() < deadline) {
-    if (child.exitCode !== null) {
+  let aborted = false;
+
+  const pollPromise = (async () => {
+    while (!aborted && Date.now() < deadline) {
+      if (child.exitCode !== null || child.signalCode !== null) {
+        throw new Error(
+          `slate-temporal-next exited early with ${
+            child.exitCode !== null
+              ? `code ${child.exitCode}`
+              : `signal ${child.signalCode}`
+          }`,
+        );
+      }
+      try {
+        const res = await fetch(`${adminUrl}/readyz`, {
+          signal: AbortSignal.timeout(1000),
+        });
+        if (res.ok) return;
+      } catch {
+        // retry
+      }
+      if (aborted) return;
+      await sleep(50);
+    }
+    if (!aborted) {
       throw new Error(
-        `slate-temporal-next exited early with code ${child.exitCode}`,
+        `slate-temporal-next did not become ready at ${adminUrl}/readyz`,
       );
     }
-    try {
-      const res = await fetch(`${adminUrl}/readyz`, {
-        signal: AbortSignal.timeout(1000),
-      });
-      if (res.ok) return;
-    } catch {
-      // retry
-    }
-    await new Promise((r) => setTimeout(r, 50));
+  })();
+  // Avoid an unhandled rejection if spawnErrorPromise wins the race first.
+  pollPromise.catch(() => {});
+
+  try {
+    await Promise.race([pollPromise, spawnErrorPromise]);
+  } finally {
+    aborted = true;
   }
-  throw new Error(
-    `slate-temporal-next did not become ready at ${adminUrl}/readyz`,
-  );
 }
 
 function sleep(ms: number): Promise<void> {
@@ -95,11 +123,97 @@ function startDemoTemporalWorker(
 
     const wfType = task.workflowType?.name ?? "CustomWorkflow";
     const wfId = task.workflowExecution?.workflowId ?? "";
-    const events = task.history?.events ?? [];
+    const events: proto.temporal.api.history.v1.IHistoryEvent[] = [
+      ...(task.history?.events ?? []),
+    ];
+
+    let nextPageToken: Uint8Array | undefined =
+      task.nextPageToken && task.nextPageToken.length > 0
+        ? task.nextPageToken
+        : undefined;
+
+    if (nextPageToken) {
+      try {
+        while (nextPageToken) {
+          const page: proto.temporal.api.workflowservice.v1.GetWorkflowExecutionHistoryResponse =
+            await client.unary(
+              "GetWorkflowExecutionHistory",
+              ws.GetWorkflowExecutionHistoryRequest,
+              ws.GetWorkflowExecutionHistoryResponse,
+              {
+                execution: {
+                  ...(task.workflowExecution?.runId
+                    ? { runId: task.workflowExecution.runId }
+                    : {}),
+                  workflowId: wfId,
+                },
+                namespace,
+                nextPageToken,
+              },
+            );
+          if (page.history?.events?.length) {
+            events.push(...page.history.events);
+          }
+          const next =
+            page.nextPageToken && page.nextPageToken.length > 0
+              ? page.nextPageToken
+              : undefined;
+          if (
+            next &&
+            Buffer.compare(Buffer.from(next), Buffer.from(nextPageToken)) === 0
+          ) {
+            throw new Error("History pagination token did not advance");
+          }
+          nextPageToken = next;
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (task.query) {
+          await client.unary(
+            "RespondQueryTaskCompleted",
+            ws.RespondQueryTaskCompletedRequest,
+            ws.RespondQueryTaskCompletedResponse,
+            {
+              completedType: enums.QueryResultType.QUERY_RESULT_TYPE_FAILED,
+              errorMessage: message,
+              namespace,
+              taskToken: task.taskToken,
+            },
+          );
+        } else {
+          await client.unary(
+            "RespondWorkflowTaskFailed",
+            ws.RespondWorkflowTaskFailedRequest,
+            ws.RespondWorkflowTaskFailedResponse,
+            {
+              cause:
+                enums.WorkflowTaskFailedCause
+                  .WORKFLOW_TASK_FAILED_CAUSE_WORKFLOW_WORKER_UNHANDLED_FAILURE,
+              failure: {
+                message,
+                source: "studio-demo-worker",
+              },
+              identity: "studio-demo-worker",
+              namespace,
+              taskToken: task.taskToken,
+            },
+          );
+        }
+        return;
+      }
+    }
 
     let input: Record<string, unknown> = {};
+    let cancelRequested = false;
     const completedActivities = new Map<string, unknown>();
-    const failedActivities = new Map<string, string>();
+    const failedActivities = new Map<
+      string,
+      {
+        failure?: proto.temporal.api.failure.v1.IFailure | null;
+        message: string;
+      }
+    >();
+    const activityAttempts = new Map<string, number>();
     const scheduledActivities = new Set<string>();
     const firedTimers = new Set<string>();
     const startedTimers = new Set<string>();
@@ -115,9 +229,23 @@ function startDemoTemporalWorker(
         } else if (decoded !== undefined) {
           input = { value: decoded };
         }
+      } else if (evt.workflowExecutionCancelRequestedEventAttributes) {
+        cancelRequested = true;
       } else if (evt.activityTaskScheduledEventAttributes) {
         const actId = evt.activityTaskScheduledEventAttributes.activityId ?? "";
         scheduledActivities.add(actId);
+      } else if (evt.activityTaskStartedEventAttributes) {
+        const schedId = Number(
+          evt.activityTaskStartedEventAttributes.scheduledEventId ?? 0,
+        );
+        const schedEvt = events.find((e) => Number(e.eventId) === schedId);
+        const actId =
+          schedEvt?.activityTaskScheduledEventAttributes?.activityId ??
+          String(schedId);
+        const attempt = evt.activityTaskStartedEventAttributes.attempt;
+        if (typeof attempt === "number" && attempt > 0) {
+          activityAttempts.set(actId, attempt);
+        }
       } else if (evt.activityTaskCompletedEventAttributes) {
         const schedId = Number(
           evt.activityTaskCompletedEventAttributes.scheduledEventId ?? 0,
@@ -140,11 +268,44 @@ function startDemoTemporalWorker(
         const actId =
           schedEvt?.activityTaskScheduledEventAttributes?.activityId ??
           String(schedId);
-        failedActivities.set(
-          actId,
-          evt.activityTaskFailedEventAttributes.failure?.message ??
-            "Activity failed",
+        const failure = evt.activityTaskFailedEventAttributes.failure;
+        failedActivities.set(actId, {
+          failure,
+          message: failure?.message || "Activity failed",
+        });
+      } else if (evt.activityTaskTimedOutEventAttributes) {
+        const schedId = Number(
+          evt.activityTaskTimedOutEventAttributes.scheduledEventId ?? 0,
         );
+        const schedEvt = events.find((e) => Number(e.eventId) === schedId);
+        const actId =
+          schedEvt?.activityTaskScheduledEventAttributes?.activityId ??
+          String(schedId);
+        const failure = evt.activityTaskTimedOutEventAttributes.failure;
+        const timeoutType = failure?.timeoutFailureInfo?.timeoutType;
+        const timeoutTypeName =
+          timeoutType != null &&
+          timeoutType !== enums.TimeoutType.TIMEOUT_TYPE_UNSPECIFIED
+            ? enums.TimeoutType[timeoutType]
+            : undefined;
+        const message =
+          failure?.message ||
+          (timeoutTypeName
+            ? `Activity timed out (${timeoutTypeName})`
+            : "Activity timed out");
+        failedActivities.set(actId, {
+          failure: failure
+            ? { ...failure, message }
+            : {
+                message,
+                timeoutFailureInfo: {
+                  timeoutType:
+                    timeoutType ??
+                    enums.TimeoutType.TIMEOUT_TYPE_SCHEDULE_TO_CLOSE,
+                },
+              },
+          message,
+        });
       } else if (evt.timerStartedEventAttributes) {
         startedTimers.add(evt.timerStartedEventAttributes.timerId ?? "");
       } else if (evt.timerFiredEventAttributes) {
@@ -165,22 +326,20 @@ function startDemoTemporalWorker(
       }
     }
 
-    // Legacy query-only task (QueryWorkflow)
-    if (task.query) {
-      const qName = task.query.queryType ?? "";
-      let answer: unknown;
-
+    const evaluateQuery = (qName: string): unknown => {
       if (qName === "__temporal_workflow_metadata") {
         const phase = completedActivities.has("deposit")
           ? "Completed"
-          : scheduledActivities.has("deposit")
-            ? "Retrying depositFunds after withdrawFunds"
-            : startedTimers.has("fraudHoldTimer")
-              ? "Waiting on fraudHoldTimer"
-              : "Running withdrawFunds";
+          : failedActivities.has("deposit")
+            ? "Failed"
+            : scheduledActivities.has("deposit")
+              ? "Retrying depositFunds after withdrawFunds"
+              : startedTimers.has("fraudHoldTimer")
+                ? "Waiting on fraudHoldTimer"
+                : "Running withdrawFunds";
 
         if (wfType === "MoneyTransfer") {
-          answer = {
+          return {
             currentDetails: `Phase: ${phase}`,
             definition: {
               queryDefinitions: [
@@ -205,8 +364,9 @@ function startDemoTemporalWorker(
               updateDefinitions: [],
             },
           };
-        } else if (wfType === "SubscriptionRenewal") {
-          answer = {
+        }
+        if (wfType === "SubscriptionRenewal") {
+          return {
             currentDetails: startedTimers.has("renewalWindow")
               ? "Waiting for renewalWindow timer or renewNow signal."
               : "Starting renewal cycle.",
@@ -229,8 +389,9 @@ function startDemoTemporalWorker(
               updateDefinitions: [],
             },
           };
-        } else if (wfType === "ChargeOrder") {
-          answer = {
+        }
+        if (wfType === "ChargeOrder") {
+          return {
             currentDetails: completedActivities.has("issueReceipt")
               ? "Receipt issued."
               : failedActivities.has("chargeCard")
@@ -248,52 +409,62 @@ function startDemoTemporalWorker(
               updateDefinitions: [],
             },
           };
-        } else {
-          answer = {
-            definition: {
-              queryDefinitions: [],
-              signalDefinitions: [],
-              type: wfType,
-              updateDefinitions: [],
-            },
-          };
         }
-      } else if (qName === "__stack_trace") {
-        answer =
-          wfType === "MoneyTransfer"
-            ? `at depositFunds (activities/banking.ts:42:9)\nat MoneyTransfer (workflows/moneyTransfer.ts:31:16)`
-            : wfType === "SubscriptionRenewal"
-              ? `at sleep("renewalWindow") (workflows/subscriptionRenewal.ts:18:10)\nat SubscriptionRenewal (workflows/subscriptionRenewal.ts:12:5)`
-              : `at ${wfType} (workflows/${wfType}.ts:1:1)`;
-      } else {
-        answer =
-          wfType === "MoneyTransfer"
-            ? {
-                attempts: completedActivities.has("deposit") ? 1 : 3,
-                depositApprovedBySignal: signals.some(
-                  (s) => s.name === "approveDeposit" || s.name === "skipRetry",
-                ),
-                fraudHoldCleared: firedTimers.has("fraudHoldTimer"),
-                phase: completedActivities.has("deposit")
-                  ? "completed"
-                  : scheduledActivities.has("deposit")
-                    ? "depositing"
-                    : startedTimers.has("fraudHoldTimer")
-                      ? "fraud_hold"
-                      : "withdrawing",
-                query: qName,
-                refundable: completedActivities.has("withdraw"),
-                withdrawn: completedActivities.has("withdraw"),
-              }
-            : {
-                completedSteps: Array.from(completedActivities.keys()),
-                input,
-                query: qName,
-                signalsReceived: signals.map((s) => s.name),
-                workflowId: wfId,
-                workflowType: wfType,
-              };
+        return {
+          definition: {
+            queryDefinitions: [],
+            signalDefinitions: [],
+            type: wfType,
+            updateDefinitions: [],
+          },
+        };
       }
+      if (qName === "__stack_trace") {
+        return wfType === "MoneyTransfer"
+          ? `at depositFunds (activities/banking.ts:42:9)\nat MoneyTransfer (workflows/moneyTransfer.ts:31:16)`
+          : wfType === "SubscriptionRenewal"
+            ? `at sleep("renewalWindow") (workflows/subscriptionRenewal.ts:18:10)\nat SubscriptionRenewal (workflows/subscriptionRenewal.ts:12:5)`
+            : `at ${wfType} (workflows/${wfType}.ts:1:1)`;
+      }
+
+      if (wfType === "MoneyTransfer") {
+        const depositAttempts = activityAttempts.get("deposit");
+        return {
+          ...(depositAttempts !== undefined
+            ? { attempts: depositAttempts }
+            : {}),
+          depositApprovedBySignal: signals.some(
+            (s) => s.name === "approveDeposit" || s.name === "skipRetry",
+          ),
+          fraudHoldCleared: firedTimers.has("fraudHoldTimer"),
+          phase: completedActivities.has("deposit")
+            ? "completed"
+            : failedActivities.has("deposit")
+              ? "failed"
+              : scheduledActivities.has("deposit")
+                ? "depositing"
+                : startedTimers.has("fraudHoldTimer")
+                  ? "fraud_hold"
+                  : "withdrawing",
+          query: qName,
+          refundable: completedActivities.has("withdraw"),
+          withdrawn: completedActivities.has("withdraw"),
+        };
+      }
+
+      return {
+        completedSteps: Array.from(completedActivities.keys()),
+        input,
+        query: qName,
+        signalsReceived: signals.map((s) => s.name),
+        workflowId: wfId,
+        workflowType: wfType,
+      };
+    };
+
+    // Legacy query-only task (QueryWorkflow)
+    if (task.query) {
+      const answer = evaluateQuery(task.query.queryType ?? "");
 
       await client.unary(
         "RespondQueryTaskCompleted",
@@ -312,7 +483,12 @@ function startDemoTemporalWorker(
     const commands: proto.temporal.api.command.v1.ICommand[] = [];
     const queueName = task.workflowExecutionTaskQueue?.name || "billing";
 
-    if (wfType === "ChargeOrder") {
+    if (cancelRequested) {
+      commands.push({
+        cancelWorkflowExecutionCommandAttributes: {},
+        commandType: enums.CommandType.COMMAND_TYPE_CANCEL_WORKFLOW_EXECUTION,
+      });
+    } else if (wfType === "ChargeOrder") {
       if (!scheduledActivities.has("validateCart")) {
         commands.push({
           commandType: enums.CommandType.COMMAND_TYPE_SCHEDULE_ACTIVITY_TASK,
@@ -323,6 +499,23 @@ function startDemoTemporalWorker(
             scheduleToCloseTimeout: sec(30),
             startToCloseTimeout: sec(10),
             taskQueue: { name: queueName },
+          },
+        });
+      } else if (failedActivities.has("validateCart")) {
+        const validateFailure = failedActivities.get("validateCart")!;
+        commands.push({
+          commandType: enums.CommandType.COMMAND_TYPE_FAIL_WORKFLOW_EXECUTION,
+          failWorkflowExecutionCommandAttributes: {
+            failure: validateFailure.failure
+              ? {
+                  ...validateFailure.failure,
+                  message: validateFailure.message,
+                  source: validateFailure.failure.source || "billing-worker",
+                }
+              : {
+                  message: validateFailure.message,
+                  source: "billing-worker",
+                },
           },
         });
       } else if (
@@ -342,19 +535,26 @@ function startDemoTemporalWorker(
           },
         });
       } else if (failedActivities.has("chargeCard")) {
+        const chargeFailure = failedActivities.get("chargeCard")!;
         commands.push({
           commandType: enums.CommandType.COMMAND_TYPE_FAIL_WORKFLOW_EXECUTION,
           failWorkflowExecutionCommandAttributes: {
-            failure: {
-              applicationFailureInfo: {
-                nonRetryable: true,
-                type: "StripeCardDeclined",
-              },
-              message: failedActivities.get("chargeCard")!,
-              source: "billing-worker",
-              stackTrace:
-                "at chargeCard (activities/stripe.ts:48:11)\nat ChargeOrder (workflows/chargeOrder.ts:24:18)",
-            },
+            failure: chargeFailure.failure?.timeoutFailureInfo
+              ? {
+                  ...chargeFailure.failure,
+                  message: chargeFailure.message,
+                  source: chargeFailure.failure.source || "billing-worker",
+                }
+              : {
+                  applicationFailureInfo: {
+                    nonRetryable: true,
+                    type: "StripeCardDeclined",
+                  },
+                  message: chargeFailure.message,
+                  source: "billing-worker",
+                  stackTrace:
+                    "at chargeCard (activities/stripe.ts:48:11)\nat ChargeOrder (workflows/chargeOrder.ts:24:18)",
+                },
           },
         });
       } else if (
@@ -372,6 +572,23 @@ function startDemoTemporalWorker(
             scheduleToCloseTimeout: sec(30),
             startToCloseTimeout: sec(10),
             taskQueue: { name: queueName },
+          },
+        });
+      } else if (failedActivities.has("issueReceipt")) {
+        const receiptFailure = failedActivities.get("issueReceipt")!;
+        commands.push({
+          commandType: enums.CommandType.COMMAND_TYPE_FAIL_WORKFLOW_EXECUTION,
+          failWorkflowExecutionCommandAttributes: {
+            failure: receiptFailure.failure
+              ? {
+                  ...receiptFailure.failure,
+                  message: receiptFailure.message,
+                  source: receiptFailure.failure.source || "billing-worker",
+                }
+              : {
+                  message: receiptFailure.message,
+                  source: "billing-worker",
+                },
           },
         });
       } else if (completedActivities.has("issueReceipt")) {
@@ -393,17 +610,7 @@ function startDemoTemporalWorker(
       const skipRequested = signals.some(
         (s) => s.name === "approveDeposit" || s.name === "skipRetry",
       );
-      if (skipRequested) {
-        commands.push({
-          commandType:
-            enums.CommandType.COMMAND_TYPE_COMPLETE_WORKFLOW_EXECUTION,
-          completeWorkflowExecutionCommandAttributes: {
-            result: encodeJsonPayloads([
-              { completedViaSignal: true, transferId: wfId },
-            ]),
-          },
-        });
-      } else if (!scheduledActivities.has("withdraw")) {
+      if (!scheduledActivities.has("withdraw")) {
         commands.push({
           commandType: enums.CommandType.COMMAND_TYPE_SCHEDULE_ACTIVITY_TASK,
           scheduleActivityTaskCommandAttributes: {
@@ -415,6 +622,23 @@ function startDemoTemporalWorker(
             taskQueue: { name: queueName },
           },
         });
+      } else if (failedActivities.has("withdraw")) {
+        const withdrawFailure = failedActivities.get("withdraw")!;
+        commands.push({
+          commandType: enums.CommandType.COMMAND_TYPE_FAIL_WORKFLOW_EXECUTION,
+          failWorkflowExecutionCommandAttributes: {
+            failure: withdrawFailure.failure
+              ? {
+                  ...withdrawFailure.failure,
+                  message: withdrawFailure.message,
+                  source: withdrawFailure.failure.source || "bank-connector",
+                }
+              : {
+                  message: withdrawFailure.message,
+                  source: "bank-connector",
+                },
+          },
+        });
       } else if (
         completedActivities.has("withdraw") &&
         !startedTimers.has("fraudHoldTimer")
@@ -424,6 +648,34 @@ function startDemoTemporalWorker(
           startTimerCommandAttributes: {
             startToFireTimeout: sec(1),
             timerId: "fraudHoldTimer",
+          },
+        });
+      } else if (completedActivities.has("deposit")) {
+        commands.push({
+          commandType:
+            enums.CommandType.COMMAND_TYPE_COMPLETE_WORKFLOW_EXECUTION,
+          completeWorkflowExecutionCommandAttributes: {
+            result: encodeJsonPayloads([
+              {
+                deposit: completedActivities.get("deposit"),
+                settled: true,
+                transferId: wfId,
+              },
+            ]),
+          },
+        });
+      } else if (
+        skipRequested &&
+        completedActivities.has("withdraw") &&
+        firedTimers.has("fraudHoldTimer")
+      ) {
+        commands.push({
+          commandType:
+            enums.CommandType.COMMAND_TYPE_COMPLETE_WORKFLOW_EXECUTION,
+          completeWorkflowExecutionCommandAttributes: {
+            result: encodeJsonPayloads([
+              { completedViaSignal: true, transferId: wfId },
+            ]),
           },
         });
       } else if (
@@ -447,18 +699,21 @@ function startDemoTemporalWorker(
             taskQueue: { name: queueName },
           },
         });
-      } else if (completedActivities.has("deposit")) {
+      } else if (failedActivities.has("deposit")) {
+        const depositFailure = failedActivities.get("deposit")!;
         commands.push({
-          commandType:
-            enums.CommandType.COMMAND_TYPE_COMPLETE_WORKFLOW_EXECUTION,
-          completeWorkflowExecutionCommandAttributes: {
-            result: encodeJsonPayloads([
-              {
-                deposit: completedActivities.get("deposit"),
-                settled: true,
-                transferId: wfId,
-              },
-            ]),
+          commandType: enums.CommandType.COMMAND_TYPE_FAIL_WORKFLOW_EXECUTION,
+          failWorkflowExecutionCommandAttributes: {
+            failure: depositFailure.failure
+              ? {
+                  ...depositFailure.failure,
+                  message: depositFailure.message,
+                  source: depositFailure.failure.source || "bank-connector",
+                }
+              : {
+                  message: depositFailure.message,
+                  source: "bank-connector",
+                },
           },
         });
       }
@@ -514,6 +769,37 @@ function startDemoTemporalWorker(
             ]),
           },
         });
+      } else if (failedActivities.has("step1")) {
+        const stepFailure = failedActivities.get("step1")!;
+        commands.push({
+          commandType: enums.CommandType.COMMAND_TYPE_FAIL_WORKFLOW_EXECUTION,
+          failWorkflowExecutionCommandAttributes: {
+            failure: stepFailure.failure
+              ? {
+                  ...stepFailure.failure,
+                  message: stepFailure.message,
+                  source: stepFailure.failure.source || "studio-demo-worker",
+                }
+              : {
+                  message: stepFailure.message,
+                  source: "studio-demo-worker",
+                },
+          },
+        });
+      }
+    }
+
+    let queryResults:
+      | Record<string, proto.temporal.api.query.v1.IWorkflowQueryResult>
+      | undefined;
+    if (task.queries && Object.keys(task.queries).length > 0) {
+      queryResults = {};
+      for (const [queryId, query] of Object.entries(task.queries)) {
+        const answer = evaluateQuery(query.queryType ?? "");
+        queryResults[queryId] = {
+          answer: encodeJsonPayloads([answer]),
+          resultType: enums.QueryResultType.QUERY_RESULT_TYPE_ANSWERED,
+        };
       }
     }
 
@@ -525,6 +811,7 @@ function startDemoTemporalWorker(
         commands,
         identity: "studio-demo-worker",
         namespace,
+        ...(queryResults ? { queryResults } : {}),
         taskToken: task.taskToken,
       },
     );
@@ -853,28 +1140,64 @@ async function seedDemoWorkflows(client: TemporalGrpcBffClient): Promise<void> {
   }
 }
 
-function mintLocalAdminKey(binPath: string): {
+async function mintLocalAdminKey(binPath: string): Promise<{
   adminKey: string;
   adminToken: string;
-} | null {
-  try {
-    const out = execFileSync(
-      binPath,
-      ["admin", "token", "new", "--id", "studio-demo"],
-      { encoding: "utf8" },
-    );
-    const tokenMatch = out.match(/^token:\s*(\S+)/m);
-    const keyMatch = out.match(/^admin-key:\s*(\S+)/m);
-    if (tokenMatch?.[1] && keyMatch?.[1]) {
-      return { adminKey: keyMatch[1], adminToken: tokenMatch[1] };
+} | null> {
+  return await new Promise((resolve) => {
+    let settled = false;
+    const finish = (
+      result: { adminKey: string; adminToken: string } | null,
+    ) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(result);
+    };
+
+    let child: ChildProcess;
+    try {
+      child = execFile(
+        binPath,
+        ["admin", "token", "new", "--id", "studio-demo"],
+        { encoding: "utf8" },
+        (error, stdout) => {
+          if (error) {
+            finish(null);
+            return;
+          }
+          const tokenMatch = stdout.match(/^token:\s*(\S+)/m);
+          const keyMatch = stdout.match(/^admin-key:\s*(\S+)/m);
+          if (tokenMatch?.[1] && keyMatch?.[1]) {
+            finish({ adminKey: keyMatch[1], adminToken: tokenMatch[1] });
+            return;
+          }
+          finish(null);
+        },
+      );
+    } catch {
+      resolve(null);
+      return;
     }
-  } catch {
-    // fall back to unauthenticated /readyz-only mode
-  }
-  return null;
+
+    const timer = setTimeout(() => {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // ignore if already exited
+      }
+      finish(null);
+    }, ADMIN_KEY_MINT_TIMEOUT_MS);
+
+    child.once("error", () => {
+      finish(null);
+    });
+  });
 }
 
-export async function startDemoTemporalRuntime(): Promise<DemoTemporalRuntime | null> {
+export async function startDemoTemporalRuntime(
+  options: StartDemoTemporalRuntimeOptions = {},
+): Promise<DemoTemporalRuntime | null> {
   const externalAddress = process.env.STUDIO_TEMPORAL_ADDRESS?.trim();
   if (externalAddress) {
     const client = new TemporalGrpcBffClient({
@@ -901,10 +1224,14 @@ export async function startDemoTemporalRuntime(): Promise<DemoTemporalRuntime | 
         return Promise.resolve();
       },
       client,
+      mode: "external",
     };
   }
 
-  if (process.env.STUDIO_TEMPORAL_DISABLED === "1") {
+  if (
+    options.allowLocal === false ||
+    process.env.STUDIO_TEMPORAL_DISABLED === "1"
+  ) {
     return null;
   }
 
@@ -921,9 +1248,29 @@ export async function startDemoTemporalRuntime(): Promise<DemoTemporalRuntime | 
     process.env.STUDIO_TEMPORAL_ADMIN_PORT ?? "17243",
     10,
   );
+
+  if (grpcPort === adminPort) {
+    throw new Error(
+      `Local Temporal gRPC port and admin port cannot both be ${grpcPort}. Set STUDIO_TEMPORAL_PORT and STUDIO_TEMPORAL_ADMIN_PORT to distinct ports.`,
+    );
+  }
+
+  await Promise.all([
+    ensurePortAvailable({
+      envVar: "STUDIO_TEMPORAL_PORT",
+      port: grpcPort,
+      serviceName: "Local Temporal gRPC server",
+    }),
+    ensurePortAvailable({
+      envVar: "STUDIO_TEMPORAL_ADMIN_PORT",
+      port: adminPort,
+      serviceName: "Local Temporal admin server",
+    }),
+  ]);
+
   const address = `127.0.0.1:${grpcPort}`;
   const adminUrl = `http://127.0.0.1:${adminPort}`;
-  const minted = mintLocalAdminKey(binPath);
+  const minted = await mintLocalAdminKey(binPath);
 
   const serveArgs = [
     "serve",
@@ -947,28 +1294,94 @@ export async function startDemoTemporalRuntime(): Promise<DemoTemporalRuntime | 
 
   const child = spawn(binPath, serveArgs, { stdio: "ignore" });
 
-  await waitForReadyz(adminUrl, child);
-
-  const client = new TemporalGrpcBffClient({
-    address,
-    adminToken: minted?.adminToken,
-    adminUrl,
+  let childExited = false;
+  let rejectSpawnError: ((error: Error) => void) | null = null;
+  const spawnErrorPromise = new Promise<never>((_, reject) => {
+    rejectSpawnError = reject;
   });
-  const stopWorker = startDemoTemporalWorker(client, "default", [
-    "billing",
-    "default",
-  ]);
-  await seedDemoWorkflows(client);
+  // Avoid unhandled rejection if spawn emits error after startup already completed.
+  spawnErrorPromise.catch(() => {});
+
+  const childExitPromise = new Promise<void>((resolve) => {
+    const markDone = () => {
+      childExited = true;
+      resolve();
+    };
+    child.once("exit", markDone);
+    child.once("error", (error: Error) => {
+      markDone();
+      rejectSpawnError?.(error);
+    });
+  });
+
+  const stopChild = async () => {
+    if (!childExited && child.exitCode === null && child.signalCode === null) {
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        // Child may have exited before kill() was delivered.
+      }
+      const forceKillTimer = setTimeout(() => {
+        if (
+          !childExited &&
+          child.exitCode === null &&
+          child.signalCode === null
+        ) {
+          try {
+            child.kill("SIGKILL");
+          } catch {
+            // ignore
+          }
+        }
+      }, 3_000);
+      try {
+        await childExitPromise;
+      } finally {
+        clearTimeout(forceKillTimer);
+      }
+      return;
+    }
+
+    await childExitPromise;
+  };
+
+  let client: TemporalGrpcBffClient | null = null;
+  let stopWorker: (() => void) | null = null;
+
+  try {
+    await waitForReadyz(adminUrl, child, spawnErrorPromise);
+
+    client = new TemporalGrpcBffClient({
+      address,
+      adminToken: minted?.adminToken,
+      adminUrl,
+    });
+    stopWorker = startDemoTemporalWorker(client, "default", [
+      "billing",
+      "default",
+    ]);
+    await seedDemoWorkflows(client);
+  } catch (error) {
+    stopWorker?.();
+    client?.close();
+    if (!childExited && child.exitCode === null && child.signalCode === null) {
+      await stopChild();
+    }
+    throw error;
+  }
+
+  const activeClient = client;
+  const activeStopWorker = stopWorker;
 
   return {
     address,
     adminUrl,
     cleanup: async () => {
-      stopWorker();
-      client.close();
-      child.kill("SIGTERM");
-      await new Promise((resolve) => child.once("exit", resolve));
+      activeStopWorker();
+      activeClient.close();
+      await stopChild();
     },
-    client,
+    client: activeClient,
+    mode: "local",
   };
 }

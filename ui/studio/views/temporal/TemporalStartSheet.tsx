@@ -53,6 +53,7 @@ import {
   type TemporalJsonEditorHandle,
 } from "./TemporalJsonEditor";
 import {
+  TemporalConfirmDialog,
   TemporalField,
   temporalIconScale,
   TemporalNamespaceBadge,
@@ -188,10 +189,20 @@ function StartForm(props: TemporalStartSheetProps) {
   const [signalArgsText, setSignalArgsText] = useState("[]");
   // Why the last start failed. It stays in the form until the next try.
   const [startError, setStartError] = useState<string | null>(null);
+  const [confirmTerminateOpen, setConfirmTerminateOpen] = useState(false);
   // The type whose recent runs filled the form, so a later refresh of those
   // runs does not change a form the user is reading.
   const filledForType = useRef<string | null>(null);
   const editor = useRef<TemporalJsonEditorHandle | null>(null);
+  const isActiveOpening = useRef(open);
+
+  useEffect(() => {
+    isActiveOpening.current = open;
+
+    return () => {
+      isActiveOpening.current = false;
+    };
+  }, [open]);
 
   const typeName = workflowType.trim();
   const typeOptions = useMemo(
@@ -228,8 +239,9 @@ function StartForm(props: TemporalStartSheetProps) {
     return [...byInput.values()];
   }, [recentRuns]);
   const samples = useMemo(
-    () => readableRuns.map((run) => run.args),
-    [readableRuns],
+    () =>
+      (recentRuns ?? []).filter((run) => !run.isEncoded).map((run) => run.args),
+    [recentRuns],
   );
   const typeQueue = isKnownType ? recent.data?.taskQueue : undefined;
   const queueOptions = useMemo(() => {
@@ -283,6 +295,10 @@ function StartForm(props: TemporalStartSheetProps) {
   const changeType = (next: string) => {
     setWorkflowType(next);
 
+    if (filledForType.current !== next.trim()) {
+      filledForType.current = null;
+    }
+
     // The input of another type's run does not belong to this type.
     if (!isInputTouched && filledFrom) {
       setArgsText(EMPTY_INPUT);
@@ -322,9 +338,7 @@ function StartForm(props: TemporalStartSheetProps) {
                 : null;
   const canSubmit = missingField === null && !startWorkflow.isPending;
 
-  const handleSubmit = async () => {
-    if (!canSubmit) return;
-
+  const executeStart = async () => {
     setStartError(null);
 
     try {
@@ -342,386 +356,423 @@ function StartForm(props: TemporalStartSheetProps) {
         workflowType: typeName,
       });
       toast.success(`Started ${typeName} (${res.workflowId})`);
-      onOpenChange(false);
-      onStarted(res.workflowId, res.runId);
+
+      if (isActiveOpening.current) {
+        onOpenChange(false);
+        onStarted(res.workflowId, res.runId);
+      }
     } catch (err) {
-      setStartError(
-        err instanceof Error && err.message
-          ? err.message
-          : "The server gave no reason.",
-      );
+      if (isActiveOpening.current) {
+        setStartError(
+          err instanceof Error && err.message
+            ? err.message
+            : "The server gave no reason.",
+        );
+      }
     }
   };
 
+  const handleSubmit = async () => {
+    if (!canSubmit || confirmTerminateOpen) return;
+
+    if (idReusePolicy === "TERMINATE_IF_RUNNING") {
+      setConfirmTerminateOpen(true);
+      return;
+    }
+
+    await executeStart();
+  };
+
   return (
-    <SheetContent
-      side="right"
-      className={cn(
-        "flex w-full flex-col gap-0 p-0 sm:max-w-xl",
-        temporalIconScale,
-      )}
-      onOpenAutoFocus={(e) => {
-        e.preventDefault();
-        document.getElementById("temporal-start-type")?.focus();
-      }}
-      onEscapeKeyDown={(event) => {
-        // Escape closes the editor's list of suggestions first, not the form.
-        if (editor.current?.closeSuggestions()) {
-          event.preventDefault();
-        }
-      }}
-      onKeyDown={(event) => {
-        // The editor handles the same keys itself and marks them handled.
-        if (
-          event.key === "Enter" &&
-          (event.metaKey || event.ctrlKey) &&
-          !event.defaultPrevented
-        ) {
-          event.preventDefault();
-          void handleSubmit();
-        }
-      }}
-    >
-      <SheetHeader className="border-b border-border px-5 py-4">
-        <div className="flex items-center gap-2">
-          <SheetTitle className="text-base">
+    <>
+      <SheetContent
+        side="right"
+        className={cn(
+          "flex w-full flex-col gap-0 p-0 sm:max-w-xl",
+          temporalIconScale,
+        )}
+        onOpenAutoFocus={(e) => {
+          e.preventDefault();
+          document.getElementById("temporal-start-type")?.focus();
+        }}
+        onEscapeKeyDown={(event) => {
+          // Escape closes the editor's list of suggestions first, not the form.
+          if (editor.current?.closeSuggestions()) {
+            event.preventDefault();
+          }
+        }}
+        onKeyDown={(event) => {
+          // The editor handles the same keys itself and marks them handled.
+          if (
+            event.key === "Enter" &&
+            (event.metaKey || event.ctrlKey) &&
+            !event.defaultPrevented
+          ) {
+            event.preventDefault();
+            void handleSubmit();
+          }
+        }}
+      >
+        <SheetHeader className="border-b border-border px-5 py-4">
+          <div className="flex items-center gap-2">
+            <SheetTitle className="text-base">
+              {preset?.clonedFromWorkflowId
+                ? "Clone & Start Workflow"
+                : "Start Workflow"}
+            </SheetTitle>
+            <TemporalNamespaceBadge namespace={namespace} />
+          </div>
+          <SheetDescription className="text-xs">
             {preset?.clonedFromWorkflowId
-              ? "Clone & Start Workflow"
-              : "Start Workflow"}
-          </SheetTitle>
-          <TemporalNamespaceBadge namespace={namespace} />
-        </div>
-        <SheetDescription className="text-xs">
-          {preset?.clonedFromWorkflowId
-            ? `Pre-filled from ${preset.clonedFromWorkflowId}. Edit the inputs or ID, then start a new run.`
-            : "Choose a Workflow Type. The form fills in the Task Queue and the input that recent runs of it use."}
-        </SheetDescription>
-      </SheetHeader>
+              ? `Pre-filled from ${preset.clonedFromWorkflowId}. Edit the inputs or ID, then start a new run.`
+              : "Choose a Workflow Type. The form fills in the Task Queue and the input that recent runs of it use."}
+          </SheetDescription>
+        </SheetHeader>
 
-      <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-5 py-5 *:shrink-0">
-        <div className="grid grid-cols-2 gap-4">
-          <TemporalField htmlFor="temporal-start-type" label="Workflow Type">
-            <TemporalCombobox
-              id="temporal-start-type"
-              listLabel="Workflow Types"
-              onChange={changeType}
-              options={typeOptions}
-              placeholder="Choose or type"
-              value={workflowType}
-            />
-            {typeName.length > 0 && typeOptions.length > 0 && !isKnownType ? (
-              <FieldNote testId="temporal-start-type-note">
-                No run of this type yet. A Worker must have it registered.
-              </FieldNote>
-            ) : null}
-          </TemporalField>
+        <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-5 py-5 *:shrink-0">
+          <div className="grid grid-cols-2 gap-4">
+            <TemporalField htmlFor="temporal-start-type" label="Workflow Type">
+              <TemporalCombobox
+                id="temporal-start-type"
+                listLabel="Workflow Types"
+                onChange={changeType}
+                options={typeOptions}
+                placeholder="Choose or type"
+                value={workflowType}
+              />
+              {typeName.length > 0 && typeOptions.length > 0 && !isKnownType ? (
+                <FieldNote testId="temporal-start-type-note">
+                  No run of this type yet. A Worker must have it registered.
+                </FieldNote>
+              ) : null}
+            </TemporalField>
 
-          <TemporalField htmlFor="temporal-start-queue" label="Task Queue">
-            <TemporalCombobox
-              id="temporal-start-queue"
-              listLabel="Task Queues"
-              onChange={(next) => {
-                setTaskQueue(next);
-                setIsQueueTouched(true);
-              }}
-              options={queueOptions}
-              placeholder="Choose or type"
-              value={taskQueue}
-            />
-            {taskQueue.trim().length > 0 &&
-            queueOptions.length > 0 &&
-            !queueOptions.some(
-              (option) => option.value === taskQueue.trim(),
-            ) ? (
-              <FieldNote testId="temporal-start-queue-note">
-                No run uses this queue yet. A run waits until a Worker polls it.
-              </FieldNote>
-            ) : null}
-          </TemporalField>
-        </div>
-
-        <div className="grid grid-cols-2 gap-4">
-          <TemporalField
-            htmlFor="temporal-start-id"
-            label="Workflow ID"
-            action={
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                className="-mr-1.5 h-5 px-1.5 text-2xs font-normal text-muted-foreground"
-                onClick={() => {
-                  setIdSuffix(randomSuffix());
-                  setTypedWorkflowId(null);
+            <TemporalField htmlFor="temporal-start-queue" label="Task Queue">
+              <TemporalCombobox
+                id="temporal-start-queue"
+                listLabel="Task Queues"
+                onChange={(next) => {
+                  setTaskQueue(next);
+                  setIsQueueTouched(true);
                 }}
+                options={queueOptions}
+                placeholder="Choose or type"
+                value={taskQueue}
+              />
+              {taskQueue.trim().length > 0 &&
+              queueOptions.length > 0 &&
+              !queueOptions.some(
+                (option) => option.value === taskQueue.trim(),
+              ) ? (
+                <FieldNote testId="temporal-start-queue-note">
+                  No run uses this queue yet. A run waits until a Worker polls
+                  it.
+                </FieldNote>
+              ) : null}
+            </TemporalField>
+          </div>
+
+          <div className="grid grid-cols-2 gap-4">
+            <TemporalField
+              htmlFor="temporal-start-id"
+              label="Workflow ID"
+              action={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  className="-mr-1.5 h-5 px-1.5 text-2xs font-normal text-muted-foreground"
+                  onClick={() => {
+                    setIdSuffix(randomSuffix());
+                    setTypedWorkflowId(null);
+                  }}
+                >
+                  Generate
+                </Button>
+              }
+            >
+              <Input
+                id="temporal-start-id"
+                value={workflowId}
+                onChange={(e) => setTypedWorkflowId(e.target.value)}
+                placeholder="Workflow ID"
+                className="h-8 font-mono text-xs"
+              />
+            </TemporalField>
+
+            <TemporalField
+              htmlFor="temporal-start-reuse"
+              label="ID Reuse Policy"
+            >
+              <Select
+                value={idReusePolicy}
+                onValueChange={(v) => setIdReusePolicy(v as IdReusePolicy)}
               >
-                Generate
-              </Button>
+                <SelectTrigger
+                  id="temporal-start-reuse"
+                  className="h-8 text-xs"
+                  onKeyDown={(event) => {
+                    // Enter alone opens the list; with Cmd or Ctrl it starts, as in every other field.
+                    if (
+                      event.key === "Enter" &&
+                      (event.metaKey || event.ctrlKey)
+                    ) {
+                      event.preventDefault();
+                      void handleSubmit();
+                    }
+                  }}
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {Object.entries(ID_REUSE_POLICIES).map(([value, policy]) => (
+                    <SelectItem key={value} value={value}>
+                      {policy.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <FieldNote>{ID_REUSE_POLICIES[idReusePolicy].hint}</FieldNote>
+            </TemporalField>
+          </div>
+
+          <TemporalField
+            htmlFor="temporal-start-args"
+            label="Input (JSON list of arguments)"
+            action={
+              <div className="flex items-center">
+                {readableRuns.length > 0 ? (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        className="h-5 gap-1 px-1.5 text-2xs font-normal text-muted-foreground"
+                        data-testid="temporal-start-recent-inputs"
+                      >
+                        Recent Inputs
+                        <ChevronDown />
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end" className="w-96">
+                      <DropdownMenuLabel className="text-2xs font-normal text-muted-foreground">
+                        Inputs of the newest runs of {typeName}
+                      </DropdownMenuLabel>
+                      {readableRuns.slice(0, MAX_RECENT_INPUTS).map((run) => (
+                        <DropdownMenuItem
+                          key={run.runId}
+                          className="flex flex-col items-stretch gap-0.5"
+                          onSelect={() => fillFrom(run)}
+                        >
+                          <span className="flex items-center gap-1.5 text-xs">
+                            <WorkflowStatusIcon status={run.status} />
+                            <span className="min-w-0 flex-1 truncate font-mono text-foreground">
+                              {run.workflowId}
+                            </span>
+                            <span className="shrink-0 text-2xs text-muted-foreground">
+                              {formatRelativeTime(run.startTime)}
+                            </span>
+                          </span>
+                          <span className="truncate font-mono text-2xs text-muted-foreground">
+                            {oneLine(run.args)}
+                          </span>
+                        </DropdownMenuItem>
+                      ))}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                ) : null}
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  className="-mr-1.5 h-5 px-1.5 text-2xs font-normal text-muted-foreground"
+                  onClick={() => {
+                    if (!parsedArgs.error) {
+                      setArgsText(safeJsonPretty(parsedArgs.args));
+                    }
+                  }}
+                >
+                  Format
+                </Button>
+              </div>
             }
           >
-            <Input
-              id="temporal-start-id"
-              value={workflowId}
-              onChange={(e) => setTypedWorkflowId(e.target.value)}
-              placeholder="Workflow ID"
-              className="h-8 font-mono text-xs"
-            />
-          </TemporalField>
+            <TemporalJsonEditor
+              ariaLabel="Input, a JSON list of arguments"
+              handle={editor}
+              id="temporal-start-args"
+              isInvalid={Boolean(parsedArgs.error)}
+              onChange={(next) => {
+                // The editor also reports the text the form itself put in.
+                if (next !== argsText) {
+                  setArgsText(next);
+                  setIsInputTouched(true);
 
-          <TemporalField htmlFor="temporal-start-reuse" label="ID Reuse Policy">
-            <Select
-              value={idReusePolicy}
-              onValueChange={(v) => setIdReusePolicy(v as IdReusePolicy)}
-            >
-              <SelectTrigger
-                id="temporal-start-reuse"
-                className="h-8 text-xs"
-                onKeyDown={(event) => {
-                  // Enter alone opens the list; with Cmd or Ctrl it starts, as in every other field.
-                  if (
-                    event.key === "Enter" &&
-                    (event.metaKey || event.ctrlKey)
-                  ) {
-                    event.preventDefault();
-                    void handleSubmit();
+                  // An emptied editor holds nothing of the run it was filled from.
+                  if (next.trim() === "") {
+                    setFilledFrom(null);
                   }
-                }}
-              >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {Object.entries(ID_REUSE_POLICIES).map(([value, policy]) => (
-                  <SelectItem key={value} value={value}>
-                    {policy.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <FieldNote>{ID_REUSE_POLICIES[idReusePolicy].hint}</FieldNote>
-          </TemporalField>
-        </div>
-
-        <TemporalField
-          htmlFor="temporal-start-args"
-          label="Input (JSON list of arguments)"
-          action={
-            <div className="flex items-center">
-              {readableRuns.length > 0 ? (
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="xs"
-                      className="h-5 gap-1 px-1.5 text-2xs font-normal text-muted-foreground"
-                      data-testid="temporal-start-recent-inputs"
-                    >
-                      Recent Inputs
-                      <ChevronDown />
-                    </Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end" className="w-96">
-                    <DropdownMenuLabel className="text-2xs font-normal text-muted-foreground">
-                      Inputs of the newest runs of {typeName}
-                    </DropdownMenuLabel>
-                    {readableRuns.slice(0, MAX_RECENT_INPUTS).map((run) => (
-                      <DropdownMenuItem
-                        key={run.runId}
-                        className="flex flex-col items-stretch gap-0.5"
-                        onSelect={() => fillFrom(run)}
-                      >
-                        <span className="flex items-center gap-1.5 text-xs">
-                          <WorkflowStatusIcon status={run.status} />
-                          <span className="min-w-0 flex-1 truncate font-mono text-foreground">
-                            {run.workflowId}
-                          </span>
-                          <span className="shrink-0 text-2xs text-muted-foreground">
-                            {formatRelativeTime(run.startTime)}
-                          </span>
-                        </span>
-                        <span className="truncate font-mono text-2xs text-muted-foreground">
-                          {oneLine(run.args)}
-                        </span>
-                      </DropdownMenuItem>
-                    ))}
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              ) : null}
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                className="-mr-1.5 h-5 px-1.5 text-2xs font-normal text-muted-foreground"
-                onClick={() => {
-                  if (!parsedArgs.error) {
-                    setArgsText(safeJsonPretty(parsedArgs.args));
-                  }
-                }}
-              >
-                Format
-              </Button>
-            </div>
-          }
-        >
-          <TemporalJsonEditor
-            ariaLabel="Input, a JSON list of arguments"
-            handle={editor}
-            id="temporal-start-args"
-            isInvalid={Boolean(parsedArgs.error)}
-            onChange={(next) => {
-              // The editor also reports the text the form itself put in.
-              if (next !== argsText) {
-                setArgsText(next);
-                setIsInputTouched(true);
-
-                // An emptied editor holds nothing of the run it was filled from.
-                if (next.trim() === "") {
-                  setFilledFrom(null);
                 }
-              }
-            }}
-            onSubmit={() => void handleSubmit()}
-            samples={samples}
-            value={argsText}
-          />
-          <div
-            className="flex flex-col gap-1"
-            data-testid="temporal-start-input-notes"
-          >
-            {parsedArgs.error ? (
-              <p className="text-xs text-destructive">{parsedArgs.error}</p>
-            ) : null}
-            {filledFrom ? (
-              <FieldNote>
-                {isInputTouched
-                  ? "Based on the input of "
-                  : filledFrom.status === "Completed"
-                    ? "The input of the newest completed run, "
-                    : "The input of "}
-                <span className="font-mono text-foreground">
-                  {filledFrom.workflowId}
-                </span>
-                , started {formatRelativeTime(filledFrom.startTime)}.
-                {isInputTouched
-                  ? ""
-                  : " Change what must differ before you start."}
-              </FieldNote>
-            ) : isKnownType && recent.isLoading ? (
-              <FieldNote>Reading the inputs of recent runs…</FieldNote>
-            ) : null}
-            {differences.missing.length > 0 ? (
-              <FieldNote>
-                Every recent run also passes{" "}
-                <KeyList keys={differences.missing} />.
-              </FieldNote>
-            ) : null}
-            {differences.unknown.length > 0 ? (
-              <FieldNote>
-                No recent run passes <KeyList keys={differences.unknown} />.
-              </FieldNote>
-            ) : null}
-            {samples.length > 0 ? (
-              <FieldNote>
-                The editor suggests the keys and values of{" "}
-                {samples.length === 1
-                  ? "the recent run"
-                  : `${samples.length} recent runs`}
-                . Press Ctrl+Space to see them.
-              </FieldNote>
-            ) : encodedCount > 0 ? (
-              <FieldNote>
-                The inputs of recent runs are encoded, and no Codec Server
-                decoded them, so the form cannot suggest an input.
-              </FieldNote>
-            ) : null}
-          </div>
-        </TemporalField>
-
-        <div className="flex flex-col gap-4 border-t border-border pt-5">
-          <div className="flex items-center justify-between gap-4">
-            <div className="flex flex-col gap-1">
-              <Label htmlFor="temporal-sws-toggle" className="text-xs">
-                Signal-With-Start
-              </Label>
-              <p className="text-2xs text-muted-foreground">
-                Deliver a signal in the same request that starts the workflow.
-              </p>
-            </div>
-            <Switch
-              id="temporal-sws-toggle"
-              checked={useSignalWithStart}
-              onCheckedChange={setUseSignalWithStart}
+              }}
+              onSubmit={() => void handleSubmit()}
+              samples={samples}
+              value={argsText}
             />
+            <div
+              className="flex flex-col gap-1"
+              data-testid="temporal-start-input-notes"
+            >
+              {parsedArgs.error ? (
+                <p className="text-xs text-destructive">{parsedArgs.error}</p>
+              ) : null}
+              {filledFrom ? (
+                <FieldNote>
+                  {isInputTouched
+                    ? "Based on the input of "
+                    : filledFrom.status === "Completed"
+                      ? "The input of the newest completed run, "
+                      : "The input of "}
+                  <span className="font-mono text-foreground">
+                    {filledFrom.workflowId}
+                  </span>
+                  , started {formatRelativeTime(filledFrom.startTime)}.
+                  {isInputTouched
+                    ? ""
+                    : " Change what must differ before you start."}
+                </FieldNote>
+              ) : isKnownType && recent.isLoading ? (
+                <FieldNote>Reading the inputs of recent runs…</FieldNote>
+              ) : null}
+              {differences.missing.length > 0 ? (
+                <FieldNote>
+                  Every recent run also passes{" "}
+                  <KeyList keys={differences.missing} />.
+                </FieldNote>
+              ) : null}
+              {differences.unknown.length > 0 ? (
+                <FieldNote>
+                  No recent run passes <KeyList keys={differences.unknown} />.
+                </FieldNote>
+              ) : null}
+              {samples.length > 0 ? (
+                <FieldNote>
+                  The editor suggests the keys and values of{" "}
+                  {samples.length === 1
+                    ? "the recent run"
+                    : `${samples.length} recent runs`}
+                  . Press Ctrl+Space to see them.
+                </FieldNote>
+              ) : encodedCount > 0 ? (
+                <FieldNote>
+                  The inputs of recent runs are encoded, and no Codec Server
+                  decoded them, so the form cannot suggest an input.
+                </FieldNote>
+              ) : null}
+            </div>
+          </TemporalField>
+
+          <div className="flex flex-col gap-4 border-t border-border pt-5">
+            <div className="flex items-center justify-between gap-4">
+              <div className="flex flex-col gap-1">
+                <Label htmlFor="temporal-sws-toggle" className="text-xs">
+                  Signal-With-Start
+                </Label>
+                <p className="text-2xs text-muted-foreground">
+                  Deliver a signal in the same request that starts the workflow.
+                </p>
+              </div>
+              <Switch
+                id="temporal-sws-toggle"
+                checked={useSignalWithStart}
+                onCheckedChange={setUseSignalWithStart}
+              />
+            </div>
+
+            {useSignalWithStart ? (
+              <>
+                <TemporalField htmlFor="temporal-sws-name" label="Signal Name">
+                  <Input
+                    id="temporal-sws-name"
+                    value={signalName}
+                    onChange={(e) => setSignalName(e.target.value)}
+                    placeholder="Signal name"
+                    className="h-8 font-mono text-xs"
+                  />
+                </TemporalField>
+                <TemporalField
+                  htmlFor="temporal-sws-args"
+                  label="Signal Arguments (JSON)"
+                >
+                  <Textarea
+                    id="temporal-sws-args"
+                    value={signalArgsText}
+                    onChange={(e) => setSignalArgsText(e.target.value)}
+                    rows={3}
+                    className="font-mono text-xs md:text-xs"
+                    spellCheck={false}
+                  />
+                  {parsedSignalArgs.error ? (
+                    <p className="text-xs text-destructive">
+                      {parsedSignalArgs.error}
+                    </p>
+                  ) : null}
+                </TemporalField>
+              </>
+            ) : null}
           </div>
-
-          {useSignalWithStart ? (
-            <>
-              <TemporalField htmlFor="temporal-sws-name" label="Signal Name">
-                <Input
-                  id="temporal-sws-name"
-                  value={signalName}
-                  onChange={(e) => setSignalName(e.target.value)}
-                  placeholder="Signal name"
-                  className="h-8 font-mono text-xs"
-                />
-              </TemporalField>
-              <TemporalField
-                htmlFor="temporal-sws-args"
-                label="Signal Arguments (JSON)"
-              >
-                <Textarea
-                  id="temporal-sws-args"
-                  value={signalArgsText}
-                  onChange={(e) => setSignalArgsText(e.target.value)}
-                  rows={3}
-                  className="font-mono text-xs md:text-xs"
-                  spellCheck={false}
-                />
-                {parsedSignalArgs.error ? (
-                  <p className="text-xs text-destructive">
-                    {parsedSignalArgs.error}
-                  </p>
-                ) : null}
-              </TemporalField>
-            </>
-          ) : null}
         </div>
-      </div>
 
-      {startError ? (
-        <div
-          className="flex flex-col gap-1 border-t border-destructive/30 bg-destructive/10 px-5 py-2.5 text-xs text-foreground"
-          data-testid="temporal-start-error"
-          role="alert"
-        >
-          <span className="font-medium">Could not start the workflow.</span>
-          <span className="font-mono text-2xs break-words">{startError}</span>
-        </div>
-      ) : null}
-
-      <SheetFooter className="border-t border-border px-5 py-3 sm:items-center">
-        {missingField ? (
-          <p className="text-2xs text-muted-foreground sm:mr-auto">
-            {missingField}
-          </p>
+        {startError ? (
+          <div
+            className="flex flex-col gap-1 border-t border-destructive/30 bg-destructive/10 px-5 py-2.5 text-xs text-foreground"
+            data-testid="temporal-start-error"
+            role="alert"
+          >
+            <span className="font-medium">Could not start the workflow.</span>
+            <span className="font-mono text-2xs break-words">{startError}</span>
+          </div>
         ) : null}
-        <Button variant="outline" size="sm" onClick={() => onOpenChange(false)}>
-          Cancel
-        </Button>
-        <Button
-          size="sm"
-          disabled={!canSubmit}
-          onClick={() => void handleSubmit()}
-          data-testid="temporal-start-submit"
-        >
-          <Play />
-          {startWorkflow.isPending ? "Starting…" : "Start Workflow"}
-          <kbd className="ml-1 font-sans text-2xs opacity-70">
-            {isMacPlatform() ? "⌘↵" : "Ctrl+↵"}
-          </kbd>
-        </Button>
-      </SheetFooter>
-    </SheetContent>
+
+        <SheetFooter className="border-t border-border px-5 py-3 sm:items-center">
+          {missingField ? (
+            <p className="text-2xs text-muted-foreground sm:mr-auto">
+              {missingField}
+            </p>
+          ) : null}
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => onOpenChange(false)}
+          >
+            Cancel
+          </Button>
+          <Button
+            size="sm"
+            disabled={!canSubmit}
+            onClick={() => void handleSubmit()}
+            data-testid="temporal-start-submit"
+          >
+            <Play />
+            {startWorkflow.isPending ? "Starting…" : "Start Workflow"}
+            <kbd className="ml-1 font-sans text-2xs opacity-70">
+              {isMacPlatform() ? "⌘↵" : "Ctrl+↵"}
+            </kbd>
+          </Button>
+        </SheetFooter>
+      </SheetContent>
+
+      <TemporalConfirmDialog
+        confirmLabel="Terminate & Start"
+        description={`Starting ${typeName} with Workflow ID "${workflowId.trim()}" using Terminate If Running will immediately terminate any open workflow with the same ID, without running cleanup logic.`}
+        isPending={startWorkflow.isPending}
+        onConfirm={executeStart}
+        onOpenChange={setConfirmTerminateOpen}
+        open={confirmTerminateOpen}
+        title="Terminate any running workflow with this ID?"
+        variant="destructive"
+      />
+    </>
   );
 }
 

@@ -25,9 +25,13 @@ export function filterComboboxOptions(
   const startsWith = options.filter((option) =>
     option.value.toLowerCase().startsWith(needle),
   );
+  const exact = startsWith.filter(
+    (option) => option.value.toLowerCase() === needle,
+  );
 
   return [
-    ...startsWith,
+    ...exact,
+    ...startsWith.filter((option) => !exact.includes(option)),
     ...options.filter(
       (option) =>
         !startsWith.includes(option) &&
@@ -65,7 +69,8 @@ export function TemporalCombobox(props: {
   const items = hasTyped ? filterComboboxOptions(options, value) : options;
   const isShown = isOpen && items.length > 0;
   // What Enter and Tab take: the chosen item, or the first match of typed text.
-  const takenIndex = chosenIndex >= 0 ? chosenIndex : hasTyped ? 0 : -1;
+  const takenIndex =
+    chosenIndex >= 0 ? chosenIndex : hasTyped && value.trim() !== "" ? 0 : -1;
 
   const open = () => {
     setIsOpen(true);
@@ -100,7 +105,9 @@ export function TemporalCombobox(props: {
             aria-controls={isShown ? listId : undefined}
             aria-expanded={isShown}
             aria-activedescendant={
-              isShown && takenIndex >= 0 ? `${listId}-${takenIndex}` : undefined
+              isShown && takenIndex >= 0 && takenIndex < items.length
+                ? `${listId}-${takenIndex}`
+                : undefined
             }
             autoComplete="off"
             spellCheck={false}
@@ -144,12 +151,16 @@ export function TemporalCombobox(props: {
                 (event.key === "Enter" ||
                   (event.key === "Tab" && !event.shiftKey))
               ) {
-                // Tab goes on to the next field with the item taken.
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                }
+                const option = items[takenIndex];
 
-                take(items[takenIndex]!);
+                if (option) {
+                  // Tab goes on to the next field with the item taken.
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                  }
+
+                  take(option);
+                }
               }
             }}
           />

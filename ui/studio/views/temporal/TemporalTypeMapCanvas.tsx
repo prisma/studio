@@ -33,6 +33,7 @@ import type {
   TypeMapRunMoment,
   TypeMapRunPath,
 } from "@/data/temporal/type-map";
+import { Button } from "@/ui/components/ui/button";
 import { Skeleton } from "@/ui/components/ui/skeleton";
 import { cn } from "@/ui/lib/utils";
 
@@ -662,11 +663,11 @@ export function TemporalTypeMapCanvas(props: {
   const shape = useMemo(
     () =>
       JSON.stringify([
-        map.nodes.map((node) => [
-          node.id,
-          isRunDiagram || typeMapNodeHasMarks(node),
-          (node.messages?.length ?? 0) > 0,
-        ]),
+        map.nodes.map((node) => {
+          const size = typeMapNodeSize(node, isRunDiagram ? true : undefined);
+
+          return [node.id, size.width, size.height];
+        }),
         map.edges.map((edge) => edge.id),
       ]),
     [isRunDiagram, map],
@@ -674,6 +675,8 @@ export function TemporalTypeMapCanvas(props: {
   const [layout, setLayout] = useState<
     (TypeMapLayout & { shape: string }) | null
   >(null);
+  const [failedShape, setFailedShape] = useState<string | null>(null);
+  const [layoutRetry, setLayoutRetry] = useState(0);
   const container = useRef<HTMLDivElement>(null);
   const flow = useRef<ReactFlowInstance | null>(null);
   // While the pointer is on any arrow, every arrow shows its share.
@@ -728,18 +731,25 @@ export function TemporalTypeMapCanvas(props: {
     void layoutTypeMap(map, {
       allStepsTall: isRunDiagram,
       labelWidths,
-    }).then((result) => {
-      if (isCurrent) {
-        setLayout({ ...result, shape });
-      }
-    });
+    })
+      .then((result) => {
+        if (isCurrent) {
+          setFailedShape((prev) => (prev === shape ? null : prev));
+          setLayout({ ...result, shape });
+        }
+      })
+      .catch(() => {
+        if (isCurrent) {
+          setFailedShape(shape);
+        }
+      });
 
     return () => {
       isCurrent = false;
     };
     // `shape` stands for the parts of `map` that the layout reads.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [shape]);
+  }, [layoutRetry, shape]);
 
   const nodes = useMemo<Array<Node<TypeMapNodeData>>>(
     () =>
@@ -795,6 +805,13 @@ export function TemporalTypeMapCanvas(props: {
   );
   // The arrows to the steps that can come next, drawn dashed.
   const nextEdges = useMemo(() => new Set(run?.path.nextEdgeIds ?? []), [run]);
+  const takenNextEdges = useMemo(
+    () =>
+      run?.path.takenNextEdgeIds
+        ? new Set(run.path.takenNextEdgeIds)
+        : undefined,
+    [run],
+  );
   const edges = useMemo<Array<Edge<RoutedEdgeData>>>(
     () =>
       layout?.shape !== shape
@@ -807,7 +824,10 @@ export function TemporalTypeMapCanvas(props: {
             const isTaken = takenEdges?.has(edge.id) ?? false;
             const isNext = !isTaken && nextEdges.has(edge.id);
             const isTakenNext =
-              isNext && Boolean(run?.path.next?.[edge.to]?.isTaken);
+              isNext &&
+              (takenNextEdges
+                ? takenNextEdges.has(edge.id)
+                : Boolean(run?.path.next?.[edge.to]?.isTaken));
             const isStrong =
               isOfSelected || (selectedId === null && (isTaken || isTakenNext));
             const isFaint =
@@ -925,6 +945,30 @@ export function TemporalTypeMapCanvas(props: {
       );
     }
   }, [nodes, selectedId]);
+
+  if (failedShape === shape) {
+    return (
+      <div
+        className="flex size-full flex-col items-center justify-center gap-3 p-8 text-center text-xs text-muted-foreground"
+        data-testid="temporal-type-map-layout-error"
+        role="alert"
+      >
+        <p className="font-medium text-foreground">
+          Could not lay out this diagram.
+        </p>
+        <Button
+          variant="outline"
+          size="xs"
+          onClick={() => {
+            setFailedShape(null);
+            setLayoutRetry((count) => count + 1);
+          }}
+        >
+          Retry
+        </Button>
+      </div>
+    );
+  }
 
   if (nodes.length === 0) {
     return (

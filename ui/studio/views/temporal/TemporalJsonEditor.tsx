@@ -60,7 +60,7 @@ const jsonEditorTheme = EditorView.theme({
   "&": {
     backgroundColor: "transparent",
     color: "var(--foreground)",
-    fontSize: "12px",
+    fontSize: "var(--text-xs)",
   },
   "&.cm-focused": { outline: "none" },
   ".cm-completionDetail": {
@@ -91,7 +91,7 @@ const jsonEditorTheme = EditorView.theme({
   },
   ".cm-tooltip.cm-tooltip-autocomplete > ul": {
     fontFamily: "var(--font-family-monospace)",
-    fontSize: "12px",
+    fontSize: "var(--text-xs)",
     maxWidth: "420px",
     minWidth: "220px",
     padding: "4px",
@@ -115,6 +115,8 @@ const jsonEditorTheme = EditorView.theme({
 export interface TemporalJsonEditorHandle {
   /** Closes the list of suggestions. False when it was not open. */
   closeSuggestions: () => boolean;
+  /** Moves keyboard focus into the editor's editable area. */
+  focus: () => void;
 }
 
 /**
@@ -124,7 +126,8 @@ export interface TemporalJsonEditorHandle {
  * the values they have for that key.
  */
 export function TemporalJsonEditor(props: {
-  ariaLabel: string;
+  ariaLabel?: string;
+  ariaLabelledBy?: string;
   /** For a dialog that must close the suggestions before it closes itself. */
   handle?: RefObject<TemporalJsonEditorHandle | null>;
   id?: string;
@@ -138,6 +141,7 @@ export function TemporalJsonEditor(props: {
 }) {
   const {
     ariaLabel,
+    ariaLabelledBy,
     handle,
     id,
     isInvalid,
@@ -185,12 +189,19 @@ export function TemporalJsonEditor(props: {
         : null;
     };
 
+    const contentAttrs: Record<string, string> = {};
+    if (ariaLabelledBy) {
+      contentAttrs["aria-labelledby"] = ariaLabelledBy;
+    } else if (ariaLabel) {
+      contentAttrs["aria-label"] = ariaLabel;
+    }
+
     return [
       jsonLanguage,
       syntaxHighlighting(jsonHighlightStyle),
       jsonEditorTheme,
       EditorView.lineWrapping,
-      EditorView.contentAttributes.of({ "aria-label": ariaLabel }),
+      EditorView.contentAttributes.of(contentAttrs),
       autocompletion({ icons: false, override: [complete] }),
       Prec.highest(
         keymap.of([
@@ -205,7 +216,7 @@ export function TemporalJsonEditor(props: {
         ]),
       ),
     ];
-  }, [ariaLabel]);
+  }, [ariaLabel, ariaLabelledBy]);
 
   return (
     <CodeMirror
@@ -218,7 +229,7 @@ export function TemporalJsonEditor(props: {
         lineNumbers: false,
       }}
       className={cn(
-        "overflow-hidden rounded-md border border-input bg-transparent shadow-xs focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/50",
+        "overflow-hidden rounded-md border border-input bg-transparent text-xs shadow-xs focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/50",
         // Half-written JSON is invalid; the field turns red once the user leaves it.
         isInvalid && "[&:not(:focus-within)]:border-destructive",
       )}
@@ -233,6 +244,7 @@ export function TemporalJsonEditor(props: {
           handle.current = {
             closeSuggestions: () =>
               completionStatus(view.state) !== null && closeCompletion(view),
+            focus: () => view.focus(),
           };
         }
       }}

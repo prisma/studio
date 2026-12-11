@@ -1,5 +1,5 @@
 import { act } from "react";
-import { createRoot } from "react-dom/client";
+import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { TemporalExecutionDetail } from "@/data/temporal";
@@ -38,7 +38,10 @@ vi.mock("@/ui/hooks/use-navigation", () => ({
   useNavigation: () => ({
     createUrl: () => "#",
     setTemporalEventParam: vi.fn(),
+    setTemporalRunParam: vi.fn(),
+    setTemporalWfParam: vi.fn(),
     temporalEventParam: null,
+    temporalFollowParam: null,
   }),
 }));
 
@@ -94,10 +97,13 @@ function detailOf(workflowId: string, runId: string): TemporalExecutionDetail {
   };
 }
 
-function render(workflowId: string) {
+const mountedRoots: Root[] = [];
+
+function render(workflowId: string, runId?: string) {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
+  mountedRoots.push(root);
 
   act(() => {
     root.render(
@@ -107,16 +113,22 @@ function render(workflowId: string) {
         onClone={vi.fn()}
         onFollowModeChange={vi.fn()}
         onOpenExecution={vi.fn()}
+        runId={runId}
         workflowId={workflowId}
       />,
     );
   });
 
-  return { container, unmount: () => act(() => root.unmount()) };
+  return { container };
 }
 
 describe("TemporalExecutionDebugger", () => {
   afterEach(() => {
+    while (mountedRoots.length > 0) {
+      const root = mountedRoots.pop()!;
+      act(() => root.unmount());
+    }
+    vi.unstubAllGlobals();
     document.body.innerHTML = "";
     vi.clearAllMocks();
   });
@@ -124,13 +136,12 @@ describe("TemporalExecutionDebugger", () => {
   it("shows the run it was asked for", () => {
     detailMock.mockReturnValue({ data: detailOf("order-2", "run-2") });
 
-    const { container, unmount } = render("order-2");
+    const { container } = render("order-2");
 
     expect(container.textContent).toContain("Run run-2");
     expect(
       container.querySelector('[data-testid="temporal-back-to-grid"]'),
     ).toBeNull();
-    unmount();
   });
 
   it("shows the summary, the last details, the outcome and the facts only on the status, not as bars", () => {
@@ -145,7 +156,7 @@ describe("TemporalExecutionDebugger", () => {
       data: { currentDetails: "Charged 3 items" },
     });
 
-    const { container, unmount } = render("order-2");
+    const { container } = render("order-2");
 
     expect(container.textContent).not.toContain("Charge the order");
     expect(container.textContent).not.toContain("Namespace");
@@ -174,7 +185,6 @@ describe("TemporalExecutionDebugger", () => {
     expect(card.textContent).toContain("typeOf-order-2");
     expect(card.textContent).toContain("billing");
     expect(card.textContent).toContain("3 events");
-    unmount();
   });
 
   it("keeps the loaded run on screen when a refresh fails", () => {
@@ -184,7 +194,7 @@ describe("TemporalExecutionDebugger", () => {
       isError: true,
     });
 
-    const { container, unmount } = render("order-2");
+    const { container } = render("order-2");
 
     expect(container.textContent).toContain("Run run-2");
     expect(
@@ -194,25 +204,23 @@ describe("TemporalExecutionDebugger", () => {
     expect(
       container.querySelector('[data-testid="temporal-load-error"]'),
     ).toBeNull();
-    unmount();
   });
 
-  it("says that the run could not load when the first request fails, with a way to the Executions", () => {
+  it("says that the run could not load when the first request fails, with a way to Workflows", () => {
     detailMock.mockReturnValue({
       error: new Error("workflow not found for ID: order-2"),
       isError: true,
     });
 
-    const { container, unmount } = render("order-2");
+    const { container } = render("order-2");
     const error = container.querySelector(
       '[data-testid="temporal-load-error"]',
     )!;
 
     expect(error.textContent).toContain("Could not load this run");
     expect(error.textContent).toContain("workflow not found for ID: order-2");
-    expect(error.querySelector("a")!.textContent).toBe("Open Executions");
+    expect(error.querySelector("a")!.textContent).toBe("Open Workflows");
     expect(container.querySelector("h1")!.textContent).toContain("order-2");
-    unmount();
   });
 
   it("says that a closed run had no input and recorded no span, without 'undefined' or 'yet'", () => {
@@ -221,14 +229,13 @@ describe("TemporalExecutionDebugger", () => {
     detail.execution.status = "Terminated";
     detailMock.mockReturnValue({ data: detail });
 
-    const { container, unmount } = render("order-2");
+    const { container } = render("order-2");
 
     expect(container.textContent).not.toContain("undefined");
     expect(container.textContent).not.toContain("yet");
     expect(container.textContent).toContain(
       "This run was started with no input.",
     );
-    unmount();
   });
 
   it("does not show or query the run shown before while another run loads", () => {
@@ -238,14 +245,28 @@ describe("TemporalExecutionDebugger", () => {
       isFetching: true,
     });
 
-    const { container, unmount } = render("order-2");
+    const { container } = render("order-2");
 
     expect(container.textContent).not.toContain("typeOf-sub-1");
     expect(metadataMock).toHaveBeenLastCalledWith(
       expect.objectContaining({ enabled: false, runId: undefined }),
     );
-    unmount();
   });
+
+  it("does not show or query an earlier run of the same workflow when pinned to another runId", () => {
+    detailMock.mockReturnValue({
+      data: detailOf("order-2", "run-1"),
+      isFetching: true,
+    });
+
+    const { container } = render("order-2", "run-2");
+
+    expect(container.textContent).not.toContain("Run run-1");
+    expect(metadataMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ enabled: false, runId: undefined }),
+    );
+  });
+
   it("keeps the step the user moved to when switching between Grouped Spans and Raw Events", () => {
     vi.stubGlobal(
       "ResizeObserver",
@@ -279,7 +300,7 @@ describe("TemporalExecutionDebugger", () => {
     detail.rawEvents = [5, 6, 7, 8, 9, 10, 11].map(event);
     detailMock.mockReturnValue({ data: detail });
 
-    const { container, unmount } = render("order-2");
+    const { container } = render("order-2");
     const press = (label: string) =>
       act(() =>
         container
@@ -307,13 +328,12 @@ describe("TemporalExecutionDebugger", () => {
 
     press("Previous step");
     expect(marked("[data-temporal-event]")).toEqual(["5", "6", "7"]);
-    unmount();
-    vi.unstubAllGlobals();
   });
+
   it("closes and opens the side panel from the header", () => {
     detailMock.mockReturnValue({ data: detailOf("order-2", "run-2") });
 
-    const { container, unmount } = render("order-2");
+    const { container } = render("order-2");
     const toggle = () =>
       container.querySelector<HTMLButtonElement>(
         '[data-testid="temporal-inspector-toggle"]',
@@ -328,6 +348,5 @@ describe("TemporalExecutionDebugger", () => {
 
     act(() => toggle().click());
     expect(container.querySelector("#temporal-inspector")).not.toBeNull();
-    unmount();
   });
 });

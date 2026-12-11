@@ -104,16 +104,87 @@ describe("suggestInputCompletions", () => {
   });
 
   it("omits sibling keys that appear after the cursor and decodes escaped keys", () => {
-    expect(suggest('[{| "plan": "pro"}]').labels).toEqual([
+    expect(suggest('[{|, "plan": "pro"}]').labels).toEqual([
       "customer",
       "seats",
     ]);
+    // Without a separating comma before a following property, suppress insertion.
+    expect(suggest('[{| "plan": "pro"}]').options).toBeUndefined();
     expect(suggest('[{"pl\\u0061n": "pro", |}]').labels).toEqual([
       "customer",
       "seats",
     ]);
     // While editing an existing key, do not exclude the key under the cursor itself.
     expect(suggest('[{"pl|": "pro", "seats": 3}]').labels).toEqual(["plan"]);
+  });
+
+  it("replaces the full token for numbers and strings with punctuation or escapes", () => {
+    expect(suggest('[{"seats": 1|2}]').taken).toBe('[{"seats": 10}]');
+
+    const withEscapes: unknown[][] = [
+      [{ url: "https://example.com/a", value: 'a"b' }],
+    ];
+    const apply = (marked: string) => {
+      const cursor = marked.indexOf("|");
+      const text = marked.replace("|", "");
+      const result = suggestInputCompletions({
+        cursor,
+        samples: withEscapes,
+        text,
+      });
+
+      return result
+        ? `${text.slice(0, result.from)}${result.options[0]!.insert}${text.slice(result.to)}`
+        : text;
+    };
+
+    expect(apply('[{"url": "https|://old.example"}]')).toBe(
+      '[{"url": "https://example.com/a"}]',
+    );
+    expect(apply('[{"value": "a\\"|"}]')).toBe('[{"value": "a\\"b"}]');
+    expect(apply('[{"value": "a\\|"}]')).toBe('[{"value": "a\\"b"}]');
+  });
+
+  it("replaces an empty list at root and suppresses insertion before an existing value", () => {
+    const emptyList = suggest("|[]");
+
+    expect(JSON.parse(emptyList.taken)).toEqual(samples[0]);
+    expect(suggest('|[{"plan": "pro"}]').options).toBeUndefined();
+    expect(suggest('[{"customer": |{}}]').options).toBeUndefined();
+    expect(suggest('[{"plan": |"pro"}]').options).toBeUndefined();
+  });
+
+  it("keeps array item paths distinct from literal asterisk keys", () => {
+    const mixed: unknown[][] = [
+      [{ items: [{ count: 5 }] }],
+      [{ items: { "*": { count: 10 } } }],
+    ];
+    const marked = '[{"items": [{"count": |}]}]';
+    const result = suggestInputCompletions({
+      cursor: marked.indexOf("|"),
+      samples: mixed,
+      text: marked.replace("|", ""),
+    });
+
+    expect(result?.options.map((option) => option.label)).toEqual(["5"]);
+  });
+
+  it("counts equivalent JSON objects regardless of key order and preserves duplicate run counts", () => {
+    const reordered: unknown[][] = [
+      [{ plan: { region: "eu", tier: "pro" } }],
+      [{ plan: { tier: "pro", region: "eu" } }],
+      [{ plan: { region: "us", tier: "starter" } }],
+    ];
+    const marked = '[{"plan": |}]';
+    const result = suggestInputCompletions({
+      cursor: marked.indexOf("|"),
+      samples: reordered,
+      text: marked.replace("|", ""),
+    });
+
+    expect(result?.options).toHaveLength(2);
+    expect(result?.options[0]?.detail).toBe("2 of 3 runs");
+    expect(result?.options[1]?.detail).toBe("1 of 3 runs");
   });
 });
 
@@ -140,5 +211,14 @@ describe("compareInputWithSamples", () => {
       missing: [],
       unknown: [],
     });
+  });
+
+  it("checks own properties and requires keys to appear in every sampled run", () => {
+    expect(
+      compareInputWithSamples([{}], [[{ toString: "a" }], [{ toString: "b" }]]),
+    ).toEqual({ missing: ["toString"], unknown: [] });
+    expect(
+      compareInputWithSamples([{}], [[{ plan: "pro" }], ["legacy"]]),
+    ).toEqual({ missing: [], unknown: [] });
   });
 });

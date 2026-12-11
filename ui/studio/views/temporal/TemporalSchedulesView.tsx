@@ -24,16 +24,7 @@ import type {
 } from "@/data/temporal";
 import { Button } from "@/ui/components/ui/button";
 import { Checkbox } from "@/ui/components/ui/checkbox";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/ui/components/ui/dialog";
 import { Input } from "@/ui/components/ui/input";
-import { Label } from "@/ui/components/ui/label";
 import {
   Select,
   SelectContent,
@@ -89,6 +80,7 @@ import {
   TemporalStatusBadge,
   temporalTableHeadClass,
   TemporalTime,
+  useNow,
 } from "./TemporalPrimitives";
 
 const OVERLAP_POLICIES: TemporalScheduleOverlapPolicy[] = [
@@ -182,13 +174,51 @@ export function TemporalSchedulesView(props: TemporalSchedulesViewProps) {
   } = props;
 
   const [pageTokens, setPageTokens] = useState<string[]>([]);
+  const [filterText, setFilterText] = useState("");
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  // The open schedule is in the URL, so a link can open it and the browser's
+  // Back button closes it.
+  const { temporalScheduleParam, setTemporalScheduleParam } = useNavigation();
+  const activeScheduleId = temporalScheduleParam ?? null;
+  const setActiveScheduleId = (scheduleId: string | null) =>
+    void setTemporalScheduleParam(scheduleId, { history: "push" });
+  const [createOpen, setCreateOpen] = useState(false);
+  const [editingState, setEditingState] = useState<{
+    namespace: string;
+    schedule: TemporalScheduleDetail;
+  } | null>(null);
+  // Bind edit drafts to the namespace they were opened from so a namespace switch cannot save into another namespace.
+  const editingSchedule =
+    editingState?.namespace === namespace ? editingState.schedule : null;
+  const [bulkPauseOpen, setBulkPauseOpen] = useState(false);
+  const [bulkResumeConfirmOpen, setBulkResumeConfirmOpen] = useState(false);
+  const [bulkTriggerConfirmOpen, setBulkTriggerConfirmOpen] = useState(false);
+  const [bulkDeleteConfirmOpen, setBulkDeleteConfirmOpen] = useState(false);
+  // `isOpen` closes the dialog and keeps its text until it is gone.
+  const [triggering, setTriggering] = useState<{
+    isOpen: boolean;
+    schedule: TemporalScheduleSummary;
+  } | null>(null);
 
   useEffect(() => {
     setPageTokens([]);
+    setFilterText("");
+    setSelectedIds(new Set());
+    setCreateOpen(false);
+    setEditingState(null);
+    setBulkPauseOpen(false);
+    setBulkResumeConfirmOpen(false);
+    setBulkTriggerConfirmOpen(false);
+    setBulkDeleteConfirmOpen(false);
+    setTriggering(null);
   }, [namespace]);
+
+  // Renders again every few seconds, so the checked time keeps counting while refresh is paused.
+  useNow(5_000, true);
 
   const {
     data,
+    dataUpdatedAt,
     isLoading,
     isError,
     error,
@@ -201,6 +231,8 @@ export function TemporalSchedulesView(props: TemporalSchedulesViewProps) {
     pageToken: pageTokens.at(-1),
   });
   const hasNextPage = Boolean(data?.nextPageToken) && !isPlaceholderData;
+  const checkedAt =
+    data && dataUpdatedAt ? new Date(dataUpdatedAt).toISOString() : undefined;
   const {
     bulkScheduleAction,
     createSchedule,
@@ -211,26 +243,6 @@ export function TemporalSchedulesView(props: TemporalSchedulesViewProps) {
   } = useTemporalScheduleActions(namespace);
 
   const schedules = useMemo(() => data?.schedules ?? [], [data?.schedules]);
-  const [filterText, setFilterText] = useState("");
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
-  // The open schedule is in the URL, so a link can open it and the browser's
-  // Back button closes it.
-  const { temporalScheduleParam, setTemporalScheduleParam } = useNavigation();
-  const activeScheduleId = temporalScheduleParam ?? null;
-  const setActiveScheduleId = (scheduleId: string | null) =>
-    void setTemporalScheduleParam(scheduleId, { history: "push" });
-  const [createOpen, setCreateOpen] = useState(false);
-  const [editingSchedule, setEditingSchedule] =
-    useState<TemporalScheduleDetail | null>(null);
-  const [bulkPauseOpen, setBulkPauseOpen] = useState(false);
-  const [bulkPauseNote, setBulkPauseNote] = useState("Maintenance window");
-  const [bulkTriggerConfirmOpen, setBulkTriggerConfirmOpen] = useState(false);
-  const [bulkDeleteConfirmOpen, setBulkDeleteConfirmOpen] = useState(false);
-  // `isOpen` closes the dialog and keeps its text until it is gone.
-  const [triggering, setTriggering] = useState<{
-    isOpen: boolean;
-    schedule: TemporalScheduleSummary;
-  } | null>(null);
   const dialogOpener = useRef<HTMLElement | null>(null);
   // A narrow page has the filter and New Schedule in a row of their own, so there are two of each.
   const headerFilter = useRef<HTMLInputElement>(null);
@@ -392,8 +404,17 @@ export function TemporalSchedulesView(props: TemporalSchedulesViewProps) {
           <SummaryCount count={activeCount} label="active" />
           <SummaryCount count={pausedCount} label="paused" />
           {filtered.length < schedules.length ? (
-            <span className="ml-auto">
+            <span>
               The filter shows {filtered.length} of {schedules.length}
+            </span>
+          ) : null}
+          {checkedAt ? (
+            <span
+              className="ml-auto"
+              data-testid="temporal-schedules-checked-at"
+            >
+              Checked <TemporalTime iso={checkedAt} />
+              {followMode === "paused" ? " · Paused" : ""}
             </span>
           ) : null}
         </div>
@@ -421,7 +442,7 @@ export function TemporalSchedulesView(props: TemporalSchedulesViewProps) {
             }
           />
         ) : filtered.length === 0 ? (
-          <div className="flex flex-col items-center justify-center gap-3 p-10 text-center text-sm text-muted-foreground">
+          <div className="flex flex-col items-center justify-center gap-3 p-10 text-center text-xs text-muted-foreground">
             <CalendarClock className="size-6 opacity-60" />
             {schedules.length === 0 ? (
               <>
@@ -566,7 +587,11 @@ export function TemporalSchedulesView(props: TemporalSchedulesViewProps) {
                           title={`${sched.workflowType} · ${cadenceText(sched)}`}
                         >
                           {sched.paused ? (
-                            <span className="font-medium text-amber-700 @lg:hidden dark:text-amber-400">
+                            <span className="inline-flex items-center gap-1 font-medium text-foreground @lg:hidden">
+                              <Pause
+                                aria-hidden
+                                className="size-2.5 text-amber-700 dark:text-amber-300"
+                              />
                               Paused ·{" "}
                             </span>
                           ) : null}
@@ -740,7 +765,10 @@ export function TemporalSchedulesView(props: TemporalSchedulesViewProps) {
               variant="outline"
               size="sm"
               disabled={bulkScheduleAction.isPending}
-              onClick={() => void runBulk("unpause", "Resumed in bulk")}
+              onClick={(event) => {
+                dialogOpener.current = event.currentTarget;
+                setBulkResumeConfirmOpen(true);
+              }}
             >
               <Play />
               Resume
@@ -773,43 +801,45 @@ export function TemporalSchedulesView(props: TemporalSchedulesViewProps) {
         </div>
       ) : null}
 
-      <Dialog open={bulkPauseOpen} onOpenChange={setBulkPauseOpen}>
-        <DialogContent
-          className="sm:max-w-md"
-          onCloseAutoFocus={() => dialogOpener.current?.focus()}
-        >
-          <DialogHeader>
-            <DialogTitle>
-              Pause {pluralize(selectedSchedules.length, "schedule")}
-            </DialogTitle>
-            <DialogDescription>
-              The note is stored on every paused schedule, so other operators
-              can see why it stopped firing.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="bulk-pause-note">Maintenance note</Label>
-            <Input
-              id="bulk-pause-note"
-              value={bulkPauseNote}
-              onChange={(e) => setBulkPauseNote(e.target.value)}
-            />
-          </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setBulkPauseOpen(false)}>
-              Cancel
-            </Button>
-            <Button
-              onClick={() => {
-                setBulkPauseOpen(false);
-                void runBulk("pause", bulkPauseNote.trim());
-              }}
-            >
-              Pause {pluralize(selectedSchedules.length, "Schedule")}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <TemporalConfirmDialog
+        confirmLabel={`Pause ${pluralize(selectedSchedules.length, "Schedule")}`}
+        defaultReason="Maintenance window"
+        description={`This pauses ${selectedSummary}. The note is stored on every paused schedule, so other operators can see why it stopped firing.`}
+        isPending={bulkScheduleAction.isPending}
+        onConfirm={(note) => runBulk("pause", note)}
+        onOpenChange={(open) => {
+          setBulkPauseOpen(open);
+          if (!open) {
+            focusSoon(dialogOpener.current);
+          }
+        }}
+        open={bulkPauseOpen}
+        reasonLabel="Maintenance note"
+        reasonPlaceholder="Maintenance window"
+        showReasonInput
+        title={`Pause ${pluralize(selectedSchedules.length, "schedule")}?`}
+        variant="default"
+      />
+
+      <TemporalConfirmDialog
+        confirmLabel={`Resume ${pluralize(selectedSchedules.length, "Schedule")}`}
+        defaultReason="Resumed in bulk"
+        description={`This resumes ${selectedSummary} so they start firing on their configured cadence again.`}
+        isPending={bulkScheduleAction.isPending}
+        onConfirm={(note) => runBulk("unpause", note || "Resumed in bulk")}
+        onOpenChange={(open) => {
+          setBulkResumeConfirmOpen(open);
+          if (!open) {
+            focusSoon(dialogOpener.current);
+          }
+        }}
+        open={bulkResumeConfirmOpen}
+        reasonLabel="Resume note"
+        reasonPlaceholder="Resumed in bulk"
+        showReasonInput
+        title="Resume selected schedules?"
+        variant="default"
+      />
 
       <TemporalConfirmDialog
         confirmLabel={`Trigger ${pluralize(selectedSchedules.length, "Schedule")}`}
@@ -883,7 +913,7 @@ export function TemporalSchedulesView(props: TemporalSchedulesViewProps) {
         }}
         onEdit={(detail, opener) => {
           dialogOpener.current = opener;
-          setEditingSchedule(detail);
+          setEditingState({ namespace, schedule: detail });
         }}
         onOpenExecution={onOpenExecution}
         onPatch={async (id, input) => {
@@ -912,11 +942,14 @@ export function TemporalSchedulesView(props: TemporalSchedulesViewProps) {
           setCreateOpen(open);
 
           if (!open) {
-            setEditingSchedule(null);
+            setEditingState(null);
           }
         }}
         onSave={async (input) => {
-          if (editingSchedule) {
+          if (editingState) {
+            if (editingState.namespace !== namespace) {
+              return;
+            }
             await updateSchedule.mutateAsync(input);
             toast.success(`Saved schedule ${input.scheduleId}`);
           } else {
@@ -1045,8 +1078,15 @@ function ScheduleDetailSheet(props: {
     () => lastHourWindow().start,
   );
   const [backfillEnd, setBackfillEnd] = useState(() => lastHourWindow().end);
-  const [backfillPreview, setBackfillPreview] = useState<string[] | null>(null);
+  const [backfillPreview, setBackfillPreview] = useState<{
+    end: string;
+    namespace: string;
+    scheduleId: string;
+    start: string;
+    times: string[];
+  } | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
+  const previewRequestIdRef = useRef(0);
   const [backfillConfirmOpen, setBackfillConfirmOpen] = useState(false);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [triggerConfirmOpen, setTriggerConfirmOpen] = useState(false);
@@ -1055,6 +1095,11 @@ function ScheduleDetailSheet(props: {
   const lastOpenId = useRef<string | null>(null);
 
   useEffect(() => {
+    previewRequestIdRef.current += 1;
+    setPreviewLoading(false);
+    setBackfillPreview(null);
+    setBackfillConfirmOpen(false);
+
     if (!scheduleId) {
       return;
     }
@@ -1064,10 +1109,18 @@ function ScheduleDetailSheet(props: {
     lastOpenId.current = scheduleId;
     setBackfillStart(lastHour.start);
     setBackfillEnd(lastHour.end);
-    setBackfillPreview(null);
-  }, [scheduleId]);
+  }, [namespace, scheduleId]);
 
   const info = detail ?? summary;
+  const activeBackfillPreview =
+    backfillPreview !== null &&
+    info !== null &&
+    backfillPreview.namespace === namespace &&
+    backfillPreview.scheduleId === info.scheduleId &&
+    backfillPreview.start === backfillStart &&
+    backfillPreview.end === backfillEnd
+      ? backfillPreview
+      : null;
   const upcomingTimes = info
     ? (detail?.matchingTimes ?? info.nextActionTimes)
         .filter((iso) => Date.parse(iso) > Date.now())
@@ -1280,6 +1333,8 @@ function ScheduleDetailSheet(props: {
                       type="datetime-local"
                       value={backfillStart}
                       onChange={(e) => {
+                        previewRequestIdRef.current += 1;
+                        setPreviewLoading(false);
                         setBackfillStart(e.target.value);
                         setBackfillPreview(null);
                       }}
@@ -1298,6 +1353,8 @@ function ScheduleDetailSheet(props: {
                           : undefined
                       }
                       onChange={(e) => {
+                        previewRequestIdRef.current += 1;
+                        setPreviewLoading(false);
                         setBackfillEnd(e.target.value);
                         setBackfillPreview(null);
                       }}
@@ -1316,22 +1373,41 @@ function ScheduleDetailSheet(props: {
                     size="sm"
                     disabled={previewLoading || !isWindowValid}
                     onClick={() => {
+                      const reqId = ++previewRequestIdRef.current;
+                      const reqNamespace = namespace;
+                      const reqScheduleId = info.scheduleId;
+                      const reqStart = backfillStart;
+                      const reqEnd = backfillEnd;
                       setPreviewLoading(true);
                       void onPreviewMatching(
-                        info.scheduleId,
-                        `${backfillStart}:00.000Z`,
-                        `${backfillEnd}:00.000Z`,
+                        reqScheduleId,
+                        `${reqStart}:00.000Z`,
+                        `${reqEnd}:00.000Z`,
                       )
                         .then((res) => {
-                          setBackfillPreview(res.times);
+                          if (previewRequestIdRef.current !== reqId) {
+                            return;
+                          }
+                          setBackfillPreview({
+                            end: reqEnd,
+                            namespace: reqNamespace,
+                            scheduleId: reqScheduleId,
+                            start: reqStart,
+                            times: res.times,
+                          });
                         })
-                        .catch((err) =>
+                        .catch((err) => {
+                          if (previewRequestIdRef.current !== reqId) {
+                            return;
+                          }
                           toast.error(
                             `Could not preview the fire times: ${errorText(err)}`,
-                          ),
-                        )
+                          );
+                        })
                         .finally(() => {
-                          setPreviewLoading(false);
+                          if (previewRequestIdRef.current === reqId) {
+                            setPreviewLoading(false);
+                          }
                         });
                     }}
                     data-testid="temporal-backfill-preview-btn"
@@ -1341,34 +1417,47 @@ function ScheduleDetailSheet(props: {
                   <Button
                     variant="outline"
                     size="sm"
-                    disabled={!backfillPreview || backfillPreview.length === 0}
+                    disabled={
+                      !activeBackfillPreview ||
+                      activeBackfillPreview.times.length === 0
+                    }
                     onClick={(event) => {
                       dialogOpener.current = event.currentTarget;
                       setBackfillConfirmOpen(true);
                     }}
                   >
                     Run Backfill
-                    {backfillPreview ? ` (${backfillPreview.length})` : ""}
+                    {activeBackfillPreview
+                      ? ` (${activeBackfillPreview.times.length})`
+                      : ""}
                   </Button>
                 </div>
-                {backfillPreview !== null ? (
+                {activeBackfillPreview !== null ? (
                   <div
                     className="flex flex-col gap-1 text-foreground"
                     data-testid="temporal-backfill-preview-result"
                   >
-                    {backfillPreview.length === 0 ? (
+                    {activeBackfillPreview.times.length === 0 ? (
                       <p>No fire times match this window.</p>
                     ) : (
                       <>
-                        <p>{pluralize(backfillPreview.length, "fire time")}:</p>
+                        <p>
+                          {pluralize(
+                            activeBackfillPreview.times.length,
+                            "fire time",
+                          )}
+                          :
+                        </p>
                         <ul className="font-mono">
-                          {backfillPreview.slice(0, 4).map((iso) => (
-                            <li key={iso}>{formatUtc(iso)}</li>
-                          ))}
+                          {activeBackfillPreview.times
+                            .slice(0, 4)
+                            .map((iso) => (
+                              <li key={iso}>{formatUtc(iso)}</li>
+                            ))}
                         </ul>
-                        {backfillPreview.length > 4 ? (
+                        {activeBackfillPreview.times.length > 4 ? (
                           <p className="text-muted-foreground">
-                            and {backfillPreview.length - 4} more
+                            and {activeBackfillPreview.times.length - 4} more
                           </p>
                         ) : null}
                       </>
@@ -1444,19 +1533,20 @@ function ScheduleDetailSheet(props: {
         />
 
         <TemporalConfirmDialog
-          confirmLabel={`Start ${pluralize(backfillPreview?.length ?? 0, "Run")}`}
-          description={`This starts ${pluralize(backfillPreview?.length ?? 0, "workflow run")} for ${scheduleId ?? ""}. Backfill uses the ALLOW_ALL overlap policy, so the runs start even while another run is in progress.`}
+          confirmLabel={`Start ${pluralize(activeBackfillPreview?.times.length ?? 0, "Run")}`}
+          description={`This starts ${pluralize(activeBackfillPreview?.times.length ?? 0, "workflow run")} for ${scheduleId ?? ""}. Backfill uses the ALLOW_ALL overlap policy, so the runs start even while another run is in progress.`}
           onConfirm={async () => {
-            if (!info) return;
+            if (!info || !activeBackfillPreview) return;
+            const preview = activeBackfillPreview;
             try {
-              await onPatch(info.scheduleId, {
+              await onPatch(preview.scheduleId, {
                 action: "backfill",
-                backfillEndTime: `${backfillEnd}:00.000Z`,
-                backfillStartTime: `${backfillStart}:00.000Z`,
+                backfillEndTime: `${preview.end}:00.000Z`,
+                backfillStartTime: `${preview.start}:00.000Z`,
                 overlapPolicy: "ALLOW_ALL",
               });
               toast.success(
-                `Queued ${pluralize(backfillPreview?.length ?? 0, "backfill run")}`,
+                `Queued ${pluralize(preview.times.length, "backfill run")}`,
               );
               setBackfillPreview(null);
             } catch (err) {
@@ -1573,10 +1663,16 @@ export function ScheduleFormSheet(props: {
     useState<TemporalScheduleOverlapPolicy>("SKIP");
   const [notes, setNotes] = useState("");
   const [argsText, setArgsText] = useState("[{}]");
+  const [cadenceDirty, setCadenceDirty] = useState(false);
+  const [argsDirty, setArgsDirty] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const formSessionRef = useRef(0);
 
   useEffect(() => {
+    formSessionRef.current += 1;
+    setSubmitting(false);
+
     if (!open) {
       return;
     }
@@ -1597,6 +1693,8 @@ export function ScheduleFormSheet(props: {
       setOverlapPolicy("SKIP");
       setNotes("");
       setArgsText("[{}]");
+      setCadenceDirty(true);
+      setArgsDirty(true);
       return;
     }
 
@@ -1612,16 +1710,27 @@ export function ScheduleFormSheet(props: {
     );
     setOverlapPolicy(editing.overlapPolicy);
     setNotes(editing.notes ?? "");
+    setCadenceDirty(false);
+    setArgsDirty(false);
     setArgsText(
-      safeJsonPretty(
-        editing.workflowArgs === undefined
-          ? []
-          : Array.isArray(editing.workflowArgs)
-            ? editing.workflowArgs
-            : [editing.workflowArgs],
-      ),
+      editing.argsEncoded
+        ? ""
+        : safeJsonPretty(
+            editing.workflowArgs === undefined
+              ? []
+              : Array.isArray(editing.workflowArgs)
+                ? editing.workflowArgs
+                : [editing.workflowArgs],
+          ),
     );
-  }, [editing, open]);
+  }, [editing, namespace, open]);
+
+  useEffect(
+    () => () => {
+      formSessionRef.current += 1;
+    },
+    [],
+  );
 
   const parsedArgs = parseJsonArgsText(argsText);
   const interval = parseSeconds(intervalSeconds);
@@ -1643,10 +1752,11 @@ export function ScheduleFormSheet(props: {
       ? null
       : "Not a time zone name, such as Europe/Berlin.";
   const isInvalid =
-    cadenceError !== null ||
+    ((!editing || cadenceDirty) && cadenceError !== null) ||
     catchupError !== null ||
     timezoneError !== null ||
-    Boolean(parsedArgs.error);
+    ((!editing || !editing.argsEncoded || argsDirty) &&
+      Boolean(parsedArgs.error));
 
   const chooseWorkflowType = (value: string) => {
     const suggested = queueByWorkflowType[value];
@@ -1665,15 +1775,23 @@ export function ScheduleFormSheet(props: {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isInvalid) return;
+    const session = formSessionRef.current;
     setSubmitting(true);
     setSubmitError(null);
     try {
+      const includeCadence = !editing || cadenceDirty;
+      const includeArgs = !editing || !editing.argsEncoded || argsDirty;
       await onCreate({
-        args: parsedArgs.args,
-        ...(cadenceMode === "cron"
-          ? { cronExpression: cronExpression.trim() }
-          : { intervalSeconds: interval ?? undefined }),
+        ...(includeArgs ? { args: parsedArgs.args } : {}),
+        ...(includeCadence
+          ? cadenceMode === "cron"
+            ? { cronExpression: cronExpression.trim() }
+            : { intervalSeconds: interval ?? undefined }
+          : {}),
         ...(catchup ? { catchupWindowSeconds: catchup } : {}),
+        ...(editing?.conflictToken
+          ? { conflictToken: editing.conflictToken }
+          : {}),
         notes: notes.trim() || undefined,
         overlapPolicy,
         scheduleId: scheduleId.trim(),
@@ -1682,13 +1800,22 @@ export function ScheduleFormSheet(props: {
         ...(editing?.workflowIdPrefix
           ? { workflowIdPrefix: editing.workflowIdPrefix }
           : {}),
+        ...(editing?.jitterSeconds
+          ? { jitterSeconds: editing.jitterSeconds }
+          : {}),
         workflowType: workflowType.trim(),
       });
-      onOpenChange(false);
+      if (formSessionRef.current === session) {
+        onOpenChange(false);
+      }
     } catch (err) {
-      setSubmitError(errorText(err));
+      if (formSessionRef.current === session) {
+        setSubmitError(errorText(err));
+      }
     } finally {
-      setSubmitting(false);
+      if (formSessionRef.current === session) {
+        setSubmitting(false);
+      }
     }
   };
 
@@ -1761,9 +1888,10 @@ export function ScheduleFormSheet(props: {
               <TemporalField htmlFor="sched-cadence-mode" label="Cadence">
                 <Select
                   value={cadenceMode}
-                  onValueChange={(v) =>
-                    setCadenceMode(v === "cron" ? "cron" : "interval")
-                  }
+                  onValueChange={(v) => {
+                    setCadenceDirty(true);
+                    setCadenceMode(v === "cron" ? "cron" : "interval");
+                  }}
                 >
                   <SelectTrigger
                     id="sched-cadence-mode"
@@ -1791,11 +1919,14 @@ export function ScheduleFormSheet(props: {
                   value={
                     cadenceMode === "cron" ? cronExpression : intervalSeconds
                   }
-                  onChange={(e) =>
-                    cadenceMode === "cron"
-                      ? setCronExpression(e.target.value)
-                      : setIntervalSeconds(e.target.value)
-                  }
+                  onChange={(e) => {
+                    setCadenceDirty(true);
+                    if (cadenceMode === "cron") {
+                      setCronExpression(e.target.value);
+                    } else {
+                      setIntervalSeconds(e.target.value);
+                    }
+                  }}
                   className="h-8 font-mono text-xs"
                 />
                 <p
@@ -1903,13 +2034,27 @@ export function ScheduleFormSheet(props: {
               <TemporalJsonEditor
                 ariaLabel="Input Arguments (JSON)"
                 id="sched-args"
-                isInvalid={Boolean(parsedArgs.error)}
+                isInvalid={
+                  (!editing || !editing.argsEncoded || argsDirty) &&
+                  Boolean(parsedArgs.error)
+                }
                 minHeight="96px"
-                onChange={setArgsText}
+                onChange={(next) => {
+                  setArgsDirty(true);
+                  setArgsText(next);
+                }}
                 samples={[]}
                 value={argsText}
               />
-              {parsedArgs.error ? (
+              {editing?.argsEncoded && !argsDirty ? (
+                <p className="text-2xs text-muted-foreground">
+                  {editing.codecError
+                    ? `Existing arguments could not be decoded (${editing.codecError}). Leave blank to preserve them, or enter new JSON arguments to replace them.`
+                    : "Existing arguments are codec-encoded. Leave blank to preserve them, or enter new JSON arguments to replace them."}
+                </p>
+              ) : null}
+              {(!editing || !editing.argsEncoded || argsDirty) &&
+              parsedArgs.error ? (
                 <p className="text-xs text-destructive">{parsedArgs.error}</p>
               ) : null}
             </TemporalField>

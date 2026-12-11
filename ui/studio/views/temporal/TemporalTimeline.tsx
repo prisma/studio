@@ -6,7 +6,7 @@ import {
   Minus,
   Plus,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 
 import type { TemporalGroupedSpan, TemporalSpanKind } from "@/data/temporal";
 import { buildTimelineScale } from "@/data/temporal/timeline-scale";
@@ -21,6 +21,7 @@ import { cn } from "@/ui/lib/utils";
 import { formatDuration, spanBarClasses } from "./temporal-utils";
 import {
   TEMPORAL_SPAN_STATUS,
+  TemporalLoadError,
   TemporalStatusBadge,
 } from "./TemporalPrimitives";
 
@@ -58,7 +59,7 @@ const KIND_NAME: Record<TemporalSpanKind, string> = {
 
 interface TimelineRow {
   /** The run a nested row belongs to; clicking the row opens that run. */
-  child?: { runId?: string; workflowId: string };
+  child?: { namespace?: string; runId?: string; workflowId: string };
   depth: number;
   durationMs: number;
   key: string;
@@ -123,7 +124,11 @@ export function TemporalTimeline(props: {
   /** Spans highlighted by an adjacent view, such as the Diagram stepper. */
   highlightedSpanIds?: readonly string[];
   namespace: string;
-  onOpenExecution: (workflowId: string, runId?: string) => void;
+  onOpenExecution: (
+    workflowId: string,
+    runId?: string,
+    targetNamespace?: string,
+  ) => void;
   onSelectSpan: (spanId: string | null) => void;
   selectedSpanId: string | null;
   spans: TemporalGroupedSpan[];
@@ -243,12 +248,16 @@ export function TemporalTimeline(props: {
   const childDetails = useTemporalWorkflowDetails({
     namespace,
     runs: expandedChildSpans.map((span) => ({
+      namespace: span.childNamespace || namespace,
       runId: span.childRunId,
       workflowId: span.childWorkflowId!,
     })),
   });
   const childDetailKey = childDetails
-    .map((detail) => `${detail.status}:${detail.dataUpdatedAt}`)
+    .map(
+      (detail) =>
+        `${detail.status}:${detail.dataUpdatedAt}:${detail.errorUpdatedAt}`,
+    )
     .join("|");
 
   const rows = useMemo(() => {
@@ -277,8 +286,12 @@ export function TemporalTimeline(props: {
       const child = childIndex >= 0 ? childDetails[childIndex]?.data : null;
 
       for (const childSpan of child?.spans ?? []) {
+        if (!visibleKinds.has(childSpan.kind)) {
+          continue;
+        }
         result.push({
           child: {
+            namespace: span.childNamespace,
             runId: child!.execution.runId,
             workflowId: child!.execution.workflowId,
           },
@@ -780,6 +793,14 @@ export function TemporalTimeline(props: {
                 span.kind === "child-workflow" &&
                 Boolean(span.childWorkflowId);
               const isExpanded = expandedChildIds.includes(span.id);
+              const childQueryIndex =
+                isChildSpan && isExpanded
+                  ? expandedChildSpans.indexOf(span)
+                  : -1;
+              const childQuery =
+                childQueryIndex >= 0
+                  ? childDetails[childQueryIndex]
+                  : undefined;
               const left = scale.toFraction(row.startOffsetMs);
               const right = scale.toFraction(
                 row.startOffsetMs + row.durationMs,
@@ -795,187 +816,206 @@ export function TemporalTimeline(props: {
               const label = span.userSummary ?? span.label;
               const select = () => {
                 if (row.child) {
-                  onOpenExecution(row.child.workflowId, row.child.runId);
+                  onOpenExecution(
+                    row.child.workflowId,
+                    row.child.runId,
+                    row.child.namespace,
+                  );
                 } else {
                   onSelectSpan(isSelected ? null : span.id);
                 }
               };
 
               return (
-                <div
-                  key={row.key}
-                  className={cn(
-                    "group flex h-6 shrink-0 items-center text-xs hover:bg-muted",
-                    isSelected && "bg-muted",
-                    isHighlighted && "bg-prism-cyan-500/12",
-                  )}
-                  data-highlighted={isHighlighted ? "true" : undefined}
-                  data-testid={`temporal-timeline-row-${row.key}`}
-                >
+                <Fragment key={row.key}>
                   <div
                     className={cn(
-                      "sticky left-0 z-10 flex h-full shrink-0 items-center gap-1 bg-[color-mix(in_oklab,var(--muted)_20%,var(--background))] pr-2 group-hover:bg-muted",
+                      "group flex h-6 shrink-0 items-center text-xs hover:bg-muted",
                       isSelected && "bg-muted",
-                      isHighlighted &&
-                        "bg-[color-mix(in_oklab,var(--prism-cyan-500)_14%,var(--background))] group-hover:bg-[color-mix(in_oklab,var(--prism-cyan-500)_18%,var(--background))]",
+                      isHighlighted && "bg-prism-cyan-500/12",
                     )}
-                    style={{
-                      paddingLeft: 8 + row.depth * 16,
-                      width: labelWidth,
-                    }}
+                    data-highlighted={isHighlighted ? "true" : undefined}
+                    data-testid={`temporal-timeline-row-${row.key}`}
                   >
-                    {isChildSpan ? (
-                      <button
-                        type="button"
-                        tabIndex={isTabStop ? 0 : -1}
-                        aria-expanded={isExpanded}
-                        aria-label={`${isExpanded ? "Hide" : "Show"} the spans of ${span.childWorkflowId}`}
-                        className="flex size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                        onClick={() =>
-                          setExpandedChildIds((ids) =>
-                            isExpanded
-                              ? ids.filter((id) => id !== span.id)
-                              : [...ids, span.id],
-                          )
-                        }
-                      >
-                        {isExpanded ? (
-                          <ChevronDown className="size-3" />
-                        ) : (
-                          <ChevronRight className="size-3" />
-                        )}
-                      </button>
-                    ) : (
-                      <span className="w-4 shrink-0" />
-                    )}
-                    <button
-                      type="button"
-                      tabIndex={isTabStop ? 0 : -1}
-                      aria-pressed={row.child ? undefined : isSelected}
-                      data-timeline-label
-                      onClick={select}
-                      onFocus={() => setFocusedRowKey(row.key)}
-                      onKeyDown={moveBetweenRows}
+                    <div
                       className={cn(
-                        "h-full min-w-0 flex-1 truncate rounded-sm text-left font-mono text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                        isHighlighted && "font-medium",
+                        "sticky left-0 z-10 flex h-full shrink-0 items-center gap-1 bg-[color-mix(in_oklab,var(--muted)_20%,var(--background))] pr-2 group-hover:bg-muted",
+                        isSelected && "bg-muted",
+                        isHighlighted &&
+                          "bg-[color-mix(in_oklab,var(--prism-cyan-500)_14%,var(--background))] group-hover:bg-[color-mix(in_oklab,var(--prism-cyan-500)_18%,var(--background))]",
                       )}
-                      title={
-                        row.child
-                          ? `${label}: open ${row.child.workflowId}`
-                          : label
-                      }
+                      style={{
+                        paddingLeft: 8 + row.depth * 16,
+                        width: labelWidth,
+                      }}
                     >
-                      {label}
-                      {hadRetries ? (
-                        <span className="text-amber-700 dark:text-amber-300">
-                          {" "}
-                          ×{span.attempt}
-                        </span>
-                      ) : null}
-                    </button>
-                    {isChildSpan ? (
+                      {isChildSpan ? (
+                        <button
+                          type="button"
+                          tabIndex={isTabStop ? 0 : -1}
+                          aria-expanded={isExpanded}
+                          aria-label={`${isExpanded ? "Hide" : "Show"} the spans of ${span.childWorkflowId}`}
+                          className="flex size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          onClick={() =>
+                            setExpandedChildIds((ids) =>
+                              isExpanded
+                                ? ids.filter((id) => id !== span.id)
+                                : [...ids, span.id],
+                            )
+                          }
+                        >
+                          {isExpanded ? (
+                            <ChevronDown className="size-3" />
+                          ) : (
+                            <ChevronRight className="size-3" />
+                          )}
+                        </button>
+                      ) : (
+                        <span className="w-4 shrink-0" />
+                      )}
                       <button
                         type="button"
                         tabIndex={isTabStop ? 0 : -1}
-                        aria-label={`Open ${span.childWorkflowId}`}
-                        className="hidden size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:text-foreground focus-visible:flex focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover:flex"
-                        onClick={() =>
-                          onOpenExecution(
-                            span.childWorkflowId!,
-                            span.childRunId,
-                          )
+                        aria-pressed={row.child ? undefined : isSelected}
+                        data-timeline-label
+                        onClick={select}
+                        onFocus={() => setFocusedRowKey(row.key)}
+                        onKeyDown={moveBetweenRows}
+                        className={cn(
+                          "h-full min-w-0 flex-1 truncate rounded-sm text-left font-mono text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                          isHighlighted && "font-medium",
+                        )}
+                        title={
+                          row.child
+                            ? `${label}: open ${row.child.workflowId}`
+                            : label
                         }
                       >
-                        <ExternalLink className="size-3" />
+                        {label}
+                        {hadRetries ? (
+                          <span className="text-amber-700 dark:text-amber-300">
+                            {" "}
+                            ×{span.attempt}
+                          </span>
+                        ) : null}
                       </button>
-                    ) : null}
-                  </div>
+                      {isChildSpan ? (
+                        <button
+                          type="button"
+                          tabIndex={isTabStop ? 0 : -1}
+                          aria-label={`Open ${span.childWorkflowId}`}
+                          className="hidden size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:text-foreground focus-visible:flex focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover:flex group-focus-within:flex [@media(hover:none)]:flex"
+                          onClick={() =>
+                            onOpenExecution(
+                              span.childWorkflowId!,
+                              span.childRunId,
+                              span.childNamespace,
+                            )
+                          }
+                        >
+                          <ExternalLink className="size-3" />
+                        </button>
+                      ) : null}
+                    </div>
 
-                  {/* The label button carries the same action for keyboard users. */}
-                  <div
-                    aria-hidden
-                    className="relative h-full shrink-0 cursor-pointer"
-                    style={{ width: trackWidth }}
-                    data-timeline-track={row.key}
-                    onClick={select}
-                  >
-                    {scale.gaps.map((gap) => (
-                      <span
-                        key={gap.startFraction}
-                        className="absolute inset-y-0 bg-[repeating-linear-gradient(135deg,transparent_0_3px,var(--border)_3px_4px)] opacity-70"
-                        style={{
-                          left: `${gap.startFraction * 100}%`,
-                          width: `${(gap.endFraction - gap.startFraction) * 100}%`,
-                        }}
-                      />
-                    ))}
-                    {waitEnd > left ? (
-                      <span
-                        className={cn(
-                          "absolute top-1/2 h-1 -translate-y-1/2 rounded-sm",
-                          hadRetries
-                            ? "bg-amber-500/70"
-                            : "bg-muted-foreground/40",
-                        )}
-                        style={{
-                          left: `${left * 100}%`,
-                          width: `${(waitEnd - left) * 100}%`,
-                        }}
-                      />
-                    ) : null}
-                    {isMessage ? (
-                      <span
-                        className={cn(
-                          "absolute top-1/2 size-2 -translate-x-1/2 -translate-y-1/2 rotate-45 rounded-[1px]",
-                          spanBarClasses(span.kind, span.status),
-                          isHighlighted &&
-                            "ring-2 ring-prism-cyan-600 ring-offset-1 ring-offset-background dark:ring-prism-cyan-300",
-                        )}
-                        style={{ left: `${left * 100}%` }}
-                      />
-                    ) : (
-                      <span
-                        className={cn(
-                          "absolute top-1/2 h-2.5 min-w-[3px] -translate-y-1/2 overflow-hidden rounded-sm",
-                          barClasses(row),
-                          row.depth > 0 && "h-1.5 opacity-80",
-                          isHighlighted &&
-                            "ring-2 ring-prism-cyan-600 ring-offset-1 ring-offset-background dark:ring-prism-cyan-300",
-                        )}
-                        style={{
-                          left: `${waitEnd * 100}%`,
-                          width: `${Math.max(0, right - waitEnd) * 100}%`,
-                        }}
-                      />
-                    )}
-                    {/* Stripes over the part of a bar that lies in a shortened stretch. */}
-                    {scale.gaps.map((gap) =>
-                      gap.endFraction > waitEnd && gap.startFraction < right ? (
+                    {/* The label button carries the same action for keyboard users. */}
+                    <div
+                      aria-hidden
+                      className="relative h-full shrink-0 cursor-pointer"
+                      style={{ width: trackWidth }}
+                      data-timeline-track={row.key}
+                      onClick={select}
+                    >
+                      {scale.gaps.map((gap) => (
                         <span
                           key={gap.startFraction}
-                          className="absolute top-1/2 h-2.5 -translate-y-1/2 bg-[repeating-linear-gradient(135deg,transparent_0_3px,var(--background)_3px_5px)] opacity-60"
+                          className="absolute inset-y-0 bg-[repeating-linear-gradient(135deg,transparent_0_3px,var(--border)_3px_4px)] opacity-70"
                           style={{
-                            left: `${Math.max(gap.startFraction, waitEnd) * 100}%`,
-                            width: `${(Math.min(gap.endFraction, right) - Math.max(gap.startFraction, waitEnd)) * 100}%`,
+                            left: `${gap.startFraction * 100}%`,
+                            width: `${(gap.endFraction - gap.startFraction) * 100}%`,
                           }}
                         />
-                      ) : null,
-                    )}
-                  </div>
+                      ))}
+                      {waitEnd > left ? (
+                        <span
+                          className={cn(
+                            "absolute top-1/2 h-1 -translate-y-1/2 rounded-sm",
+                            hadRetries
+                              ? "bg-amber-500/70"
+                              : "bg-muted-foreground/40",
+                          )}
+                          style={{
+                            left: `${left * 100}%`,
+                            width: `${(waitEnd - left) * 100}%`,
+                          }}
+                        />
+                      ) : null}
+                      {isMessage ? (
+                        <span
+                          className={cn(
+                            "absolute top-1/2 size-2 -translate-x-1/2 -translate-y-1/2 rotate-45 rounded-[1px]",
+                            spanBarClasses(span.kind, span.status),
+                            isHighlighted &&
+                              "ring-2 ring-prism-cyan-600 ring-offset-1 ring-offset-background dark:ring-prism-cyan-300",
+                          )}
+                          style={{ left: `${left * 100}%` }}
+                        />
+                      ) : (
+                        <span
+                          className={cn(
+                            "absolute top-1/2 h-2.5 min-w-[3px] -translate-y-1/2 overflow-hidden rounded-sm",
+                            barClasses(row),
+                            row.depth > 0 && "h-1.5 opacity-80",
+                            isHighlighted &&
+                              "ring-2 ring-prism-cyan-600 ring-offset-1 ring-offset-background dark:ring-prism-cyan-300",
+                          )}
+                          style={{
+                            left: `${waitEnd * 100}%`,
+                            width: `${Math.max(0, right - waitEnd) * 100}%`,
+                          }}
+                        />
+                      )}
+                      {/* Stripes over the part of a bar that lies in a shortened stretch. */}
+                      {scale.gaps.map((gap) =>
+                        gap.endFraction > waitEnd &&
+                        gap.startFraction < right ? (
+                          <span
+                            key={gap.startFraction}
+                            className="absolute top-1/2 h-2.5 -translate-y-1/2 bg-[repeating-linear-gradient(135deg,transparent_0_3px,var(--background)_3px_5px)] opacity-60"
+                            style={{
+                              left: `${Math.max(gap.startFraction, waitEnd) * 100}%`,
+                              width: `${(Math.min(gap.endFraction, right) - Math.max(gap.startFraction, waitEnd)) * 100}%`,
+                            }}
+                          />
+                        ) : null,
+                      )}
+                    </div>
 
-                  <span
-                    className={cn(
-                      "sticky right-0 z-10 h-full shrink-0 bg-[color-mix(in_oklab,var(--muted)_20%,var(--background))] pr-3 text-right font-mono text-2xs leading-6 tabular-nums text-muted-foreground group-hover:bg-muted",
-                      isSelected && "bg-muted",
-                      isHighlighted &&
-                        "bg-[color-mix(in_oklab,var(--prism-cyan-500)_14%,var(--background))] font-medium text-foreground group-hover:bg-[color-mix(in_oklab,var(--prism-cyan-500)_18%,var(--background))]",
-                    )}
-                    style={{ width: DURATION_WIDTH }}
-                  >
-                    {formatDuration(row.durationMs)}
-                  </span>
-                </div>
+                    <span
+                      className={cn(
+                        "sticky right-0 z-10 h-full shrink-0 bg-[color-mix(in_oklab,var(--muted)_20%,var(--background))] pr-3 text-right font-mono text-2xs leading-6 tabular-nums text-muted-foreground group-hover:bg-muted",
+                        isSelected && "bg-muted",
+                        isHighlighted &&
+                          "bg-[color-mix(in_oklab,var(--prism-cyan-500)_14%,var(--background))] font-medium text-foreground group-hover:bg-[color-mix(in_oklab,var(--prism-cyan-500)_18%,var(--background))]",
+                      )}
+                      style={{ width: DURATION_WIDTH }}
+                    >
+                      {formatDuration(row.durationMs)}
+                    </span>
+                  </div>
+                  {childQuery?.isError && !childQuery.data ? (
+                    <div
+                      className="sticky left-0 border-y border-border/60 bg-background/80"
+                      style={{ maxWidth: containerWidth || undefined }}
+                    >
+                      <TemporalLoadError
+                        error={childQuery.error}
+                        onRetry={() => void childQuery.refetch()}
+                        title={`Could not load spans for ${span.childWorkflowId}.`}
+                      />
+                    </div>
+                  ) : null}
+                </Fragment>
               );
             })}
           </div>

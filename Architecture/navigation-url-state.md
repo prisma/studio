@@ -51,7 +51,8 @@ Only keys declared in [`ui/hooks/nuqs.ts`](../ui/hooks/nuqs.ts) are allowed:
 - `temporalWf`
 - `temporalRun`
 - `temporalSchedule`
-- `temporalStatus`
+- `temporalType`
+- `temporalStatus` (legacy; stripped from workflow URLs on load)
 - `temporalEvent`
 - `temporalFollow`
 - `aggregations`
@@ -136,7 +137,7 @@ Studio can be connected to three data services: the database, Streams, and Tempo
 
 - The open service MUST be derived from `view` through `getStudioServiceForView` in [`ui/studio/navigation-ui-state.ts`](../ui/studio/navigation-ui-state.ts): `stream` is Streams, `temporal` is Temporal, and every other view is the database. Do not add a URL key or other state for the open service.
 - When the service named by `view` is not connected, the sidebar shows the first connected service.
-- The service switcher MUST be rendered only when two or more services are connected.
+- The service switcher MUST be rendered whenever two or more services are connected—including existing hosts with both a database and Streams even when `temporalUrl` is absent—so the sidebar renders only the open service's list at a time rather than showing two service lists together.
 - Each service's sidebar content MUST keep the same order: scope picker, views, object list. Only the object list may scroll. The scope picker and views MUST stay outside the scrolling element. The whole sidebar scrolls only when the window is too short for the fixed parts plus the minimum list height.
 
 ### Remembered Location Per Service

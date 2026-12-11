@@ -38,7 +38,7 @@ In that mode the shell hides schema selection, table navigation, and database-on
 
 ## Temporal Workbench
 
-Studio can optionally connect to a Temporal server (`slate-temporal-next` or standard Temporal servers like `temporal server start-dev`) via a same-origin gRPC BFF configured through `temporalUrl`, adding a `Temporal` service to the sidebar with a namespace picker, the views `Workflows`, `Attention`, `Schedules`, `Workflow Types`, `Task Queues`, and (when Admin HTTP is enabled) `Cluster & Shards`, saved workflow views, and the most recent workflow runs.
+Studio can optionally connect to a Temporal server (`slate-temporal-next` or standard Temporal servers like `temporal server start-dev`) via a same-origin gRPC BFF configured through `temporalUrl`, adding a `Temporal` service to the sidebar with a namespace picker, the views `Workflow Types`, `Workflows` (with `Needs Attention` and built-in and saved workflow views beneath it), `Schedules`, `Task Queues`, `Workers` (when pollers are reported), and (when Admin HTTP is enabled) `Cluster & Shards`.
 The Workflows Grid and Execution Debugger provide Visibility search, live status count pills with icon-differentiated states, inline row expansion, confirmed bulk actions, cross-surface links to Streams and Tables, a failure/retry diagnostic strip, synchronized Gantt timeline, grouped spans or raw history events, Replay JSON export, a live Query/Signal/Update inspector, and a Start / Clone & Re-run sheet.
 Schedules add multi-select bulk pause (with shared maintenance note), bulk resume/trigger/delete, upcoming fire previews, and a visual backfill runner that previews exact matching times before firing; Task Queues expose live pollers or transparent synthesized queue health with sticky-queue reset; and Cluster & Shards surfaces live `slate-temporal-next` readiness, SlateDB storage/compaction, shard load, TTL-bounded admission overrides, shard handoff, and sampled traces.
 The Workflows search field takes a Temporal List Filter or plain text: pasting a workflow ID, a run ID or the start of a workflow type finds the matching workflows without any filter syntax, and an invalid filter shows the server's message at once.
@@ -47,15 +47,15 @@ Every Temporal screen shows the active namespace, and actions that stop, delete,
 
 ## Temporal Workflow Sorting and Paging
 
-The Workflows grid sorts by any column and pages through every match, with 50, 100 or 250 rows per page and a "Rows 51–100 of 6,012" counter.
+The Workflows grid sorts by Status, Type, Workflow ID, Task Queue, Started, Ended, Duration, or Events (Run ID, Memo, and Search Attribute columns are not sortable) and pages through every match, with 50, 100 or 250 rows per page and a "Rows 51–100 of 6,012" counter.
 In the Workflows grid, j and k move the cursor, the right arrow opens the cursor row's fold-out and the left arrow or Escape closes it. While a fold-out is open, j and k move it to the next run, so the runs' input, result and steps can be read one after another. The fold-out shows input and result as the same field list as the run screen.
 Temporal servers sort by at most one fixed order, so Studio's BFF reads every matching run (up to 10,000), sorts them, and keeps the result for a few seconds; above that limit the grid says so and lists the runs in the server's order.
-The default is newest first on every server, the sort is part of the URL, and Type and Workflow ID are separate columns.
+The default order depends on the server: standard Temporal servers report `open-first`, which the grid uses without a sort arrow, while `slate-temporal-next` defaults to newest first by start time. An explicit sort is part of the URL, and Type and Workflow ID are separate columns.
 
 ## Temporal Attention
 
 The Attention view lists the running workflows that will not finish without help: Workflow Tasks that keep failing, tasks that no Worker picks up, Activities that are retrying (with attempt count, last error and next attempt), and runs that take three times longer than 95% of closed runs of their type. It also lists the failures of the last hour.
-No Temporal filter can find these, so the BFF describes every running workflow and keeps the answer for 15 seconds. The sidebar shows the count.
+No Temporal filter can find these, so the BFF describes up to the 150 oldest running workflows and caches the answer for at least 30 seconds (longer when the previous fetch was slow). The sidebar shows the count.
 
 ## Temporal One-Click Queries, Signals and Updates
 
@@ -72,7 +72,7 @@ Every sleep of a run that sleeps between short Activities is shortened, and a ba
 
 The Workflows search field completes a List Filter while the user types: "Ta" offers `TaskQueue = ""`, and Tab writes it with the cursor inside the quotes.
 There it offers the values it knows: the Task Queues and Workflow Types of the namespace with their counts, the statuses, and time presets. After a complete comparison it offers AND and OR.
-Enter still runs the search exactly as typed, so plain text and pasted IDs work as before.
+When no suggestion is highlighted, Enter runs the search as typed, so plain text and pasted IDs work as before; after selecting a suggestion with an arrow key, Enter accepts that suggestion instead of running the search.
 
 ## Temporal Status Presets and Recent Filters
 
@@ -118,7 +118,7 @@ An Activity that a loop ran 20 times is one step with its count and 20 marks. Th
 
 ## Temporal Run Chains and Related Workflows
 
-A workflow that continued as new, was retried or runs on a cron lists its previous and next run in the run menu of the header. The Related tab lists the parent and root workflow, the Child Workflows this run started with their status, and every run of the same Workflow ID.
+A workflow that continued as new, was retried or runs on a cron lists its previous and next run in the run menu of the header. The Related tab shows the root, parent, current run, and Child Workflows this run started with their status; other runs of the same Workflow ID are in the Runs tab.
 
 ## Temporal Codec Server Support
 
@@ -140,13 +140,13 @@ Typing in the command palette finds workflows by workflow ID, run ID or type, an
 
 ## Temporal Task Queues
 
-Task Queues lists every queue of the namespace with exact counts of running, retrying and failed workflows, taken from all runs. It includes queues that only run Activities, which it finds in workflow histories, with their Activity Types and pending Activities.
+Task Queues lists the queues of the namespace with exact counts of running, retrying and failed workflows when all runs fit in Studio's copy. It discovers Activity-only queues (with their Activity Types and pending Activities) from sampled runs and their workflow histories, so an Activity-only queue outside that sample can be missing.
 On servers that report them it also shows the Workers polling each queue, and it says so when the server does not.
-In a namespace with more runs than Studio copies, it counts the running runs only, which stays exact, and leaves the failed and total counts empty. Each count links to the same runs in Workflows.
+In a namespace with more runs than Studio copies, it counts the running runs only. The running counts are exact while the namespace has 10,000 or fewer running runs; above that limit, they come from the first 1,000 running runs, and the screen says so. The failed and total counts stay empty. Each count links to the same runs in Workflows.
 
 ## Temporal Workflow Type Diagrams
 
-Workflow Types draws one diagram per Workflow Type: the Activities, Timers and Child Workflows that its runs take, top to bottom, with an arrow where one step followed another and the number of runs that went that way. Temporal stores no definition of a Workflow, so Studio draws the diagram from the histories of the 40 newest runs, with a few runs of every status. An info button beside the type's name in the header explains this, counts the sampled runs by status, says when the diagram was drawn, and redraws it from more runs: 100, then 200. The header's refresh button redraws it now, and "View All N Runs" opens the type's runs in Workflows.
+Workflow Types draws one diagram per Workflow Type: the Activities, Timers and Child Workflows that its runs take, top to bottom, with an arrow where one step followed another and the number of runs that went that way. Temporal stores no definition of a Workflow, so Studio draws the diagram from up to 40 sampled run histories chosen by status-balanced and progress-based selection (`pickTypeMapSample` reserves slots for every status, progressed open runs, and a balance of recent closed and open runs, so older runs can displace newer ones and diagram counts reflect that sample rather than strictly the 40 newest runs). An info button beside the type's name in the header explains this, counts the sampled runs by status, says when the diagram was drawn, and redraws it from more runs: 100, then 200. The header's refresh button redraws it now, and "View All N Runs" opens the type's runs in Workflows.
 A step is named by the summary the Workflow code gave it (the SDK's `summary` option), so one Activity Type used for four business steps draws four steps. Signals and Updates are listed on the step a run was waiting at when they arrived, not drawn as steps. A result field such as `status` with a few values splits the Completed end, such as "resolved" and "abandoned". When the sampled runs ran on several versions of the code (Worker Build IDs), the diagram draws the newest, and the info button draws the others.
 Each step shows how many runs are at it now, in how many it failed or was retried, and its median duration. Selecting a step lists those runs; a run's Workflow Type name links to its diagram.
 
@@ -162,7 +162,7 @@ Cluster & Shards names the load state of the server and of each shard (`ok`, `bu
 ## Temporal Bulk Actions on Every Match
 
 After selecting every row of a page, one click selects every running workflow that matches the search. Signal, cancel and terminate then run as a background job with a progress bar, a failure list and a Stop button.
-The job acts on up to 10,000 matches and reports each workflow it could not change.
+The job acts on up to 10,000 matches, counts every workflow it could not change, and retains and displays up to the first 20 failed workflow entries.
 
 ## Temporal Filter Builder and Grid Columns
 
@@ -234,7 +234,7 @@ Users can share links into a precise Studio state, and stale params are resolved
 ## One Data Service at a Time in the Sidebar
 
 Studio can be connected to a database, a Streams server, and a Temporal server at once, and the sidebar shows one of them at a time, so one service's long list never pushes another service's items off screen.
-Every service uses the same three zones: a scope picker (schema or namespace), its fixed views, and its object list (tables, streams, or saved views and recent workflow runs). Only the object list scrolls.
+Every service uses the same sidebar structure: a scope picker (schema or namespace), its fixed views, and its scrolling object list where applicable (tables or streams; Temporal nests its built-in and saved workflow views under `Workflows`). Only the object list scrolls.
 A switcher row above the zones appears only when two or more services are connected, so a session with one service looks like a tool built for that service. The switcher shows icons and labels when they fit, then labels only, then icons with a label on the open service.
 The database service is named after the connected engine (Postgres, MySQL, or SQLite), and the Temporal service shows a dot while workflows have failed and another service is open.
 

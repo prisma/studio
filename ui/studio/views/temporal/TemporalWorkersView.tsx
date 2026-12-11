@@ -85,7 +85,12 @@ export function TemporalWorkersView(props: {
 
       {data && dataUpdatedAt ? (
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b border-border px-4 py-2 text-xs text-muted-foreground">
-          <span>A Worker is listed by the identity it polls with</span>
+          <span>
+            A Worker is listed by the identity it polls with
+            {data.workersComplete === false
+              ? ` · Partial inventory (${data.probedQueueCount ?? 0} of ${data.totalQueueCount ?? 0} queues checked)`
+              : ""}
+          </span>
           <span data-testid="temporal-workers-as-of">
             As of <TemporalTime iso={new Date(dataUpdatedAt).toISOString()} />
             {followMode === "paused" ? " · Paused" : ""}

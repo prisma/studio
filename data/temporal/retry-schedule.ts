@@ -4,6 +4,8 @@ export interface ProjectedRetryAttempt {
   atMs: number;
   attempt: number;
   intervalMs: number;
+  /** True when the attempt time is conditional on the running attempt failing. */
+  isEstimated?: boolean;
   isFinal?: boolean;
 }
 
@@ -19,8 +21,17 @@ export interface ActivityRetryProjection {
   budgets: ActivityTimeoutBudget[];
   deadlineMs?: number;
   givesUpAtMs?: number;
-  givesUpReason: "max-attempts" | "schedule-to-close" | "unlimited";
+  givesUpReason:
+    | "cancel-requested"
+    | "max-attempts"
+    | "schedule-to-close"
+    | "unknown"
+    | "unlimited";
   nextAttemptInMs?: number;
+  /**
+   * Remaining attempts not yet started, including the current attempt when
+   * `state === "Scheduled"` and excluding it when already started.
+   */
   remainingAttempts: number | null;
   upcoming: ProjectedRetryAttempt[];
 }
@@ -32,8 +43,7 @@ function clamp01(n: number): number {
   return Math.max(0, Math.min(1, n));
 }
 
-function backoffIntervalMs(
-  attempt: number,
+function maxBackoffIntervalMs(
   policy: TemporalActivityPolicy | undefined,
 ): number {
   const initial = Math.max(
@@ -48,6 +58,23 @@ function backoffIntervalMs(
     policy?.maximumIntervalMs && policy.maximumIntervalMs > 0
       ? policy.maximumIntervalMs
       : initial * 100;
+
+  return coeff === 1 ? Math.min(initial, maxInterval) : maxInterval;
+}
+
+function backoffIntervalMs(
+  attempt: number,
+  policy: TemporalActivityPolicy | undefined,
+): number {
+  const initial = Math.max(
+    1,
+    policy?.initialIntervalMs ?? DEFAULT_INITIAL_INTERVAL_MS,
+  );
+  const coeff = Math.max(
+    1,
+    policy?.backoffCoefficient ?? DEFAULT_BACKOFF_COEFFICIENT,
+  );
+  const maxInterval = maxBackoffIntervalMs(policy);
   // Backoff before attempt `k` (k >= 2) uses exponent `k - 2`.
   const exponent = Math.max(0, attempt - 2);
   return Math.min(maxInterval, Math.round(initial * coeff ** exponent));
@@ -56,16 +83,30 @@ function backoffIntervalMs(
 /**
  * Projects an open or retrying Activity's upcoming retry schedule and active
  * timeout budgets using Temporal's exponential backoff rules.
+ *
+ * `maxUpcoming` limits only the preview entries in `upcoming`; `nextAttemptInMs`
+ * is still computed from the first admitted scheduled attempt.
  */
 export function projectActivityRetrySchedule(args: {
   attempt: number;
   expirationTimeIso?: string;
   lastHeartbeatIso?: string;
   lastStartedIso?: string;
-  maximumAttempts: number;
+  /**
+   * Live pending record maximum attempts (`0` means unlimited). When omitted,
+   * falls back to `policy.maximumAttempts`.
+   */
+  maximumAttempts?: number;
   nextAttemptIso?: string;
   nowMs: number;
   paused?: boolean;
+  /**
+   * Pending Activity's `scheduledTime` from `DescribeWorkflowExecution`, used
+   * as fallback next-attempt time for a `Scheduled` retry when
+   * `nextAttemptIso` is absent, separate from the original `scheduledTimeIso`
+   * used for Schedule-to-Close timeout budgets.
+   */
+  pendingScheduledTimeIso?: string;
   policy?: TemporalActivityPolicy;
   scheduledTimeIso?: string;
   state: "CancelRequested" | "Scheduled" | "Started" | "Unspecified";
@@ -81,39 +122,29 @@ export function projectActivityRetrySchedule(args: {
     nextAttemptIso,
     nowMs,
     paused,
+    pendingScheduledTimeIso,
     policy,
     scheduledTimeIso,
     state,
   } = args;
 
   const effectiveMaxAttempts =
-    maximumAttempts > 0 ? maximumAttempts : (policy?.maximumAttempts ?? 0);
+    maximumAttempts !== undefined
+      ? Math.max(0, maximumAttempts)
+      : Math.max(0, policy?.maximumAttempts ?? 0);
   const scheduledMs = scheduledTimeIso ? Date.parse(scheduledTimeIso) : NaN;
   const expirationMs = expirationTimeIso ? Date.parse(expirationTimeIso) : NaN;
   const deadlineMs = Number.isFinite(expirationMs)
     ? expirationMs
-    : Number.isFinite(scheduledMs) && policy?.scheduleToCloseTimeoutMs
+    : Number.isFinite(scheduledMs) &&
+        policy?.scheduleToCloseTimeoutMs &&
+        policy.scheduleToCloseTimeoutMs > 0
       ? scheduledMs + policy.scheduleToCloseTimeoutMs
       : undefined;
 
   const budgets: ActivityTimeoutBudget[] = [];
 
-  if (
-    policy?.scheduleToCloseTimeoutMs &&
-    policy.scheduleToCloseTimeoutMs > 0 &&
-    Number.isFinite(scheduledMs)
-  ) {
-    const totalMs = policy.scheduleToCloseTimeoutMs;
-    const elapsedMs = Math.max(0, nowMs - scheduledMs);
-    const leftMs = Math.max(0, totalMs - elapsedMs);
-    budgets.push({
-      elapsedMs,
-      label: "Schedule-to-Close",
-      leftMs,
-      share: clamp01(elapsedMs / totalMs),
-      totalMs,
-    });
-  } else if (deadlineMs !== undefined && Number.isFinite(scheduledMs)) {
+  if (deadlineMs !== undefined && Number.isFinite(scheduledMs)) {
     const totalMs = Math.max(1, deadlineMs - scheduledMs);
     const elapsedMs = Math.max(0, nowMs - scheduledMs);
     const leftMs = Math.max(0, deadlineMs - nowMs);
@@ -126,35 +157,39 @@ export function projectActivityRetrySchedule(args: {
     });
   }
 
+  const isAttemptRunning = state === "Started" || state === "CancelRequested";
+  const startedMs = lastStartedIso ? Date.parse(lastStartedIso) : NaN;
+
   if (
     policy?.startToCloseTimeoutMs &&
     policy.startToCloseTimeoutMs > 0 &&
-    state === "Started"
+    isAttemptRunning &&
+    Number.isFinite(startedMs)
   ) {
-    const startedMs = lastStartedIso ? Date.parse(lastStartedIso) : NaN;
-    if (Number.isFinite(startedMs)) {
-      const totalMs = policy.startToCloseTimeoutMs;
-      const elapsedMs = Math.max(0, nowMs - startedMs);
-      budgets.push({
-        elapsedMs,
-        label: "Start-to-Close",
-        leftMs: Math.max(0, totalMs - elapsedMs),
-        share: clamp01(elapsedMs / totalMs),
-        totalMs,
-      });
-    }
+    const totalMs = policy.startToCloseTimeoutMs;
+    const elapsedMs = Math.max(0, nowMs - startedMs);
+    budgets.push({
+      elapsedMs,
+      label: "Start-to-Close",
+      leftMs: Math.max(0, totalMs - elapsedMs),
+      share: clamp01(elapsedMs / totalMs),
+      totalMs,
+    });
   }
 
   if (
     policy?.heartbeatTimeoutMs &&
     policy.heartbeatTimeoutMs > 0 &&
-    state === "Started"
+    isAttemptRunning
   ) {
-    const refMs = lastHeartbeatIso
-      ? Date.parse(lastHeartbeatIso)
-      : lastStartedIso
-        ? Date.parse(lastStartedIso)
-        : NaN;
+    const heartbeatMs = lastHeartbeatIso ? Date.parse(lastHeartbeatIso) : NaN;
+    // Ignore heartbeats recorded on an earlier attempt before this attempt started.
+    const refMs =
+      Number.isFinite(startedMs) && Number.isFinite(heartbeatMs)
+        ? Math.max(startedMs, heartbeatMs)
+        : Number.isFinite(heartbeatMs)
+          ? heartbeatMs
+          : startedMs;
     if (Number.isFinite(refMs)) {
       const totalMs = policy.heartbeatTimeoutMs;
       const elapsedMs = Math.max(0, nowMs - refMs);
@@ -168,103 +203,200 @@ export function projectActivityRetrySchedule(args: {
     }
   }
 
-  const nextScheduledMs = nextAttemptIso ? Date.parse(nextAttemptIso) : NaN;
-  const hasExplicitNext = Number.isFinite(nextScheduledMs);
-  const firstNextAttempt =
-    state === "Scheduled" && hasExplicitNext && nextScheduledMs >= nowMs
-      ? attempt
-      : attempt + 1;
+  if (state === "CancelRequested") {
+    return {
+      budgets,
+      deadlineMs,
+      givesUpReason: "cancel-requested",
+      remainingAttempts: 0,
+      upcoming: [],
+    };
+  }
+
+  const firstNextAttempt = state === "Scheduled" ? attempt : attempt + 1;
+  const remainingByCap =
+    effectiveMaxAttempts > 0
+      ? Math.max(0, effectiveMaxAttempts - firstNextAttempt + 1)
+      : null;
+
+  if (paused) {
+    return {
+      budgets,
+      deadlineMs,
+      givesUpAtMs: effectiveMaxAttempts > 0 ? undefined : deadlineMs,
+      givesUpReason:
+        effectiveMaxAttempts > 0
+          ? "max-attempts"
+          : deadlineMs !== undefined
+            ? "schedule-to-close"
+            : "unlimited",
+      remainingAttempts: remainingByCap,
+      upcoming: [],
+    };
+  }
+
+  const explicitNextMs = nextAttemptIso ? Date.parse(nextAttemptIso) : NaN;
+  const fallbackNextMs =
+    state === "Scheduled" && pendingScheduledTimeIso
+      ? Date.parse(pendingScheduledTimeIso)
+      : NaN;
+  const scheduledNextMs = Number.isFinite(explicitNextMs)
+    ? explicitNextMs
+    : fallbackNextMs;
+  const hasExplicitFutureNext =
+    Number.isFinite(scheduledNextMs) && scheduledNextMs > nowMs;
+  const hasAuthoritativeNext =
+    state === "Scheduled" ||
+    (Number.isFinite(explicitNextMs) && explicitNextMs >= nowMs);
 
   const upcoming: ProjectedRetryAttempt[] = [];
   let cursorAttempt = firstNextAttempt;
   let cursorMs =
-    hasExplicitNext && nextScheduledMs >= nowMs
-      ? nextScheduledMs
-      : nowMs + backoffIntervalMs(cursorAttempt, policy);
+    state === "Scheduled"
+      ? hasExplicitFutureNext
+        ? scheduledNextMs
+        : nowMs
+      : hasAuthoritativeNext
+        ? explicitNextMs
+        : nowMs + backoffIntervalMs(cursorAttempt, policy);
 
-  if (!paused) {
-    // Walk future retries (up to a safe bound) to compute both the upcoming
-    // preview list and the final give-up timestamp.
-    const maxWalk = 500;
-    let walked = 0;
-    let lastValidAttempt = attempt;
-    let lastValidMs = nowMs;
+  // Walk future retries (up to a safe bound) to compute both the upcoming
+  // preview list and the final give-up policy.
+  const maxWalk = 500;
+  let walked = 0;
+  let lastValidAttempt = attempt;
+  let firstAdmittedAtMs: number | undefined;
 
-    while (walked < maxWalk) {
-      if (effectiveMaxAttempts > 0 && cursorAttempt > effectiveMaxAttempts) {
-        break;
-      }
-      if (deadlineMs !== undefined && cursorMs > deadlineMs) {
-        break;
-      }
-
-      const intervalMs =
-        walked === 0 && hasExplicitNext && nextScheduledMs >= nowMs
-          ? Math.max(0, nextScheduledMs - nowMs)
-          : backoffIntervalMs(cursorAttempt, policy);
-
-      if (upcoming.length < maxUpcoming) {
-        upcoming.push({
-          atMs: cursorMs,
-          attempt: cursorAttempt,
-          intervalMs,
-        });
-      }
-
-      lastValidAttempt = cursorAttempt;
-      lastValidMs = cursorMs;
-      cursorAttempt += 1;
-      cursorMs += backoffIntervalMs(cursorAttempt, policy);
-      walked += 1;
+  while (walked < maxWalk) {
+    if (effectiveMaxAttempts > 0 && cursorAttempt > effectiveMaxAttempts) {
+      break;
+    }
+    if (deadlineMs !== undefined && cursorMs > deadlineMs) {
+      break;
     }
 
-    const cappedByAttempts =
-      effectiveMaxAttempts > 0 && cursorAttempt > effectiveMaxAttempts;
-    const cappedByDeadline = deadlineMs !== undefined && cursorMs > deadlineMs;
-
-    if (
-      upcoming.length > 0 &&
-      upcoming[upcoming.length - 1]!.attempt === lastValidAttempt &&
-      (cappedByAttempts || cappedByDeadline)
-    ) {
-      upcoming[upcoming.length - 1]!.isFinal = true;
+    if (firstAdmittedAtMs === undefined) {
+      firstAdmittedAtMs = cursorMs;
     }
 
-    const nextAttemptInMs =
-      upcoming.length > 0 ? Math.max(0, upcoming[0]!.atMs - nowMs) : undefined;
+    const intervalMs =
+      walked === 0 && hasAuthoritativeNext
+        ? Math.max(0, cursorMs - nowMs)
+        : backoffIntervalMs(cursorAttempt, policy);
 
-    if (cappedByDeadline && (!cappedByAttempts || deadlineMs <= lastValidMs)) {
+    if (upcoming.length < maxUpcoming) {
+      upcoming.push({
+        atMs: cursorMs,
+        attempt: cursorAttempt,
+        intervalMs,
+        ...(hasAuthoritativeNext ? {} : { isEstimated: true }),
+      });
+    }
+
+    lastValidAttempt = cursorAttempt;
+    cursorAttempt += 1;
+    cursorMs += backoffIntervalMs(cursorAttempt, policy);
+    walked += 1;
+  }
+
+  const cappedByAttempts =
+    effectiveMaxAttempts > 0 && cursorAttempt > effectiveMaxAttempts;
+  const cappedByDeadline = deadlineMs !== undefined && cursorMs > deadlineMs;
+
+  if (
+    upcoming.length > 0 &&
+    upcoming[upcoming.length - 1]!.attempt === lastValidAttempt &&
+    (cappedByAttempts || cappedByDeadline)
+  ) {
+    upcoming[upcoming.length - 1]!.isFinal = true;
+  }
+
+  const nextAttemptInMs =
+    hasAuthoritativeNext && firstAdmittedAtMs !== undefined
+      ? Math.max(0, firstAdmittedAtMs - nowMs)
+      : undefined;
+
+  if (cappedByDeadline && !cappedByAttempts) {
+    return {
+      budgets,
+      deadlineMs,
+      givesUpAtMs: deadlineMs,
+      givesUpReason: "schedule-to-close",
+      nextAttemptInMs,
+      remainingAttempts: walked,
+      upcoming,
+    };
+  }
+
+  if (cappedByAttempts) {
+    return {
+      budgets,
+      deadlineMs,
+      givesUpReason: "max-attempts",
+      nextAttemptInMs,
+      remainingAttempts: remainingByCap,
+      upcoming,
+    };
+  }
+
+  // The bounded walk stopped at `maxWalk` before hitting a cap. Derive the
+  // limiting policy analytically without misclassifying finite limits.
+  if (effectiveMaxAttempts > 0 && deadlineMs === undefined) {
+    return {
+      budgets,
+      deadlineMs,
+      givesUpReason: "max-attempts",
+      nextAttemptInMs,
+      remainingAttempts: remainingByCap,
+      upcoming,
+    };
+  }
+
+  if (effectiveMaxAttempts === 0 && deadlineMs !== undefined) {
+    return {
+      budgets,
+      deadlineMs,
+      givesUpAtMs: deadlineMs,
+      givesUpReason: "schedule-to-close",
+      nextAttemptInMs,
+      remainingAttempts: null,
+      upcoming,
+    };
+  }
+
+  if (effectiveMaxAttempts > 0 && deadlineMs !== undefined) {
+    const remainingAfterCursor = Math.max(
+      0,
+      effectiveMaxAttempts - cursorAttempt,
+    );
+    const currentStep = backoffIntervalMs(cursorAttempt, policy);
+    const maxStep = maxBackoffIntervalMs(policy);
+    const minFinalAtMs = cursorMs + remainingAfterCursor * currentStep;
+    const maxFinalAtMs = cursorMs + remainingAfterCursor * maxStep;
+
+    if (maxFinalAtMs <= deadlineMs) {
       return {
         budgets,
         deadlineMs,
-        givesUpAtMs: deadlineMs,
-        givesUpReason: "schedule-to-close",
-        nextAttemptInMs,
-        remainingAttempts: walked,
-        upcoming,
-      };
-    }
-
-    if (cappedByAttempts) {
-      return {
-        budgets,
-        deadlineMs,
-        givesUpAtMs: lastValidMs,
         givesUpReason: "max-attempts",
         nextAttemptInMs,
-        remainingAttempts: Math.max(0, effectiveMaxAttempts - attempt),
+        remainingAttempts: remainingByCap,
         upcoming,
       };
     }
 
-    if (deadlineMs !== undefined) {
+    if (minFinalAtMs > deadlineMs) {
+      const remaining =
+        currentStep === maxStep && cursorMs <= deadlineMs
+          ? walked + Math.floor((deadlineMs - cursorMs) / currentStep) + 1
+          : null;
       return {
         budgets,
         deadlineMs,
         givesUpAtMs: deadlineMs,
         givesUpReason: "schedule-to-close",
         nextAttemptInMs,
-        remainingAttempts: null,
+        remainingAttempts: remaining,
         upcoming,
       };
     }
@@ -272,7 +404,7 @@ export function projectActivityRetrySchedule(args: {
     return {
       budgets,
       deadlineMs,
-      givesUpReason: "unlimited",
+      givesUpReason: "unknown",
       nextAttemptInMs,
       remainingAttempts: null,
       upcoming,
@@ -282,17 +414,9 @@ export function projectActivityRetrySchedule(args: {
   return {
     budgets,
     deadlineMs,
-    givesUpAtMs: deadlineMs,
-    givesUpReason:
-      effectiveMaxAttempts > 0
-        ? "max-attempts"
-        : deadlineMs !== undefined
-          ? "schedule-to-close"
-          : "unlimited",
-    remainingAttempts:
-      effectiveMaxAttempts > 0
-        ? Math.max(0, effectiveMaxAttempts - attempt)
-        : null,
-    upcoming: [],
+    givesUpReason: "unlimited",
+    nextAttemptInMs,
+    remainingAttempts: null,
+    upcoming,
   };
 }

@@ -32,8 +32,19 @@ const STANDARD_ENCODINGS = new Set([
   "json/protobuf",
 ]);
 
+const BASE64_PATTERN =
+  /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}(?:==)?|[A-Za-z0-9+/]{3}=?)?$/;
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value != null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isValidBase64(value: unknown): value is string {
+  return typeof value === "string" && BASE64_PATTERN.test(value);
+}
+
 function isRawPayload(value: unknown): value is RawTemporalPayload {
-  if (value == null || typeof value !== "object" || Array.isArray(value)) {
+  if (!isPlainObject(value)) {
     return false;
   }
 
@@ -50,6 +61,18 @@ export function payloadEncoding(payload: RawTemporalPayload): string {
   return Buffer.from(payload.metadata?.encoding ?? []).toString("utf8");
 }
 
+function isEncodedPayload(payload: RawTemporalPayload): boolean {
+  return !STANDARD_ENCODINGS.has(payloadEncoding(payload));
+}
+
+function isPayloadList(value: unknown): value is RawTemporalPayload[] {
+  return (
+    Array.isArray(value) &&
+    value.length > 0 &&
+    value.every((entry) => isRawPayload(entry))
+  );
+}
+
 /**
  * Finds every payload under `root` that a codec wrote, at any depth. History
  * events, pending Activities, Query results and Schedule actions all carry
@@ -57,17 +80,20 @@ export function payloadEncoding(payload: RawTemporalPayload): string {
  */
 export function collectEncodedPayloads(root: unknown): RawTemporalPayload[] {
   const found: RawTemporalPayload[] = [];
+  const visited = new WeakSet<object>();
   const visit = (value: unknown) => {
     if (value == null || typeof value !== "object") {
       return;
     }
 
-    if (value instanceof Uint8Array) {
+    if (value instanceof Uint8Array || visited.has(value)) {
       return;
     }
 
+    visited.add(value);
+
     if (isRawPayload(value)) {
-      if (!STANDARD_ENCODINGS.has(payloadEncoding(value))) {
+      if (isEncodedPayload(value)) {
         found.push(value);
       }
 
@@ -84,6 +110,56 @@ export function collectEncodedPayloads(root: unknown): RawTemporalPayload[] {
   return found;
 }
 
+type DecodeUnit =
+  | { kind: "list"; payloads: RawTemporalPayload[] }
+  | { kind: "singleton"; payload: RawTemporalPayload };
+
+/**
+ * Collects decode targets while preserving original payload-list boundaries so
+ * positional codecs see each list in order (including unencoded siblings) and
+ * singleton payload fields as separate 1-element units.
+ */
+function collectDecodeUnits(root: unknown): DecodeUnit[] {
+  const units: DecodeUnit[] = [];
+  const visited = new WeakSet<object>();
+
+  const visit = (value: unknown) => {
+    if (value == null || typeof value !== "object") {
+      return;
+    }
+
+    if (value instanceof Uint8Array || visited.has(value)) {
+      return;
+    }
+
+    visited.add(value);
+
+    if (isPayloadList(value)) {
+      if (value.some(isEncodedPayload)) {
+        units.push({ kind: "list", payloads: value });
+      }
+
+      return;
+    }
+
+    if (isRawPayload(value)) {
+      if (isEncodedPayload(value)) {
+        units.push({ kind: "singleton", payload: value });
+      }
+
+      return;
+    }
+
+    for (const entry of Array.isArray(value) ? value : Object.values(value)) {
+      visit(entry);
+    }
+  };
+
+  visit(root);
+
+  return units;
+}
+
 function toWire(payload: RawTemporalPayload): WirePayload {
   return {
     data: Buffer.from(payload.data ?? []).toString("base64"),
@@ -93,6 +169,52 @@ function toWire(payload: RawTemporalPayload): WirePayload {
         Buffer.from(value).toString("base64"),
       ]),
     ),
+  };
+}
+
+function validateWirePayload(value: unknown, index: number): WirePayload {
+  if (!isPlainObject(value)) {
+    throw new Error(
+      `the codec server returned an invalid payload at index ${index}`,
+    );
+  }
+
+  const { data, metadata } = value;
+
+  if (data !== undefined && !isValidBase64(data)) {
+    throw new Error(
+      `the codec server returned invalid base64 data at index ${index}`,
+    );
+  }
+
+  if (!isPlainObject(metadata)) {
+    throw new Error(
+      `the codec server returned missing metadata at index ${index}`,
+    );
+  }
+
+  const encoding = metadata.encoding;
+
+  if (
+    !isValidBase64(encoding) ||
+    Buffer.from(encoding, "base64").length === 0
+  ) {
+    throw new Error(
+      `the codec server returned missing or invalid encoding metadata at index ${index}`,
+    );
+  }
+
+  for (const [key, entryValue] of Object.entries(metadata)) {
+    if (!isValidBase64(entryValue)) {
+      throw new Error(
+        `the codec server returned invalid base64 metadata "${key}" at index ${index}`,
+      );
+    }
+  }
+
+  return {
+    ...(data !== undefined ? { data } : {}),
+    metadata: metadata as Record<string, string>,
   };
 }
 
@@ -108,27 +230,39 @@ function fromWire(payload: WirePayload): RawTemporalPayload {
   };
 }
 
+function normalizeUrl(url: string): string {
+  try {
+    return new URL(url).href;
+  } catch {
+    return url;
+  }
+}
+
 export async function callCodec(
   config: TemporalCodecConfig,
   direction: "decode" | "encode",
   namespace: string,
   payloads: RawTemporalPayload[],
 ): Promise<RawTemporalPayload[]> {
-  const response = await fetch(
-    `${config.endpoint.replace(/\/+$/, "")}/${direction}`,
-    {
-      body: JSON.stringify({ payloads: payloads.map(toWire) }),
-      headers: {
-        "content-type": "application/json",
-        "x-namespace": namespace,
-        ...(config.authorization
-          ? { authorization: config.authorization }
-          : {}),
-      },
-      method: "POST",
-      signal: AbortSignal.timeout(10_000),
+  const requestUrl = `${config.endpoint.replace(/\/+$/, "")}/${direction}`;
+  const response = await fetch(requestUrl, {
+    body: JSON.stringify({ payloads: payloads.map(toWire) }),
+    headers: {
+      "content-type": "application/json",
+      "x-namespace": namespace,
+      ...(config.authorization ? { authorization: config.authorization } : {}),
     },
-  );
+    method: "POST",
+    redirect: "error",
+    signal: AbortSignal.timeout(10_000),
+  });
+
+  if (
+    response.redirected ||
+    (response.url && normalizeUrl(response.url) !== normalizeUrl(requestUrl))
+  ) {
+    throw new Error(`the codec server redirected ${direction}`);
+  }
 
   if (!response.ok) {
     throw new Error(
@@ -136,18 +270,33 @@ export async function callCodec(
     );
   }
 
-  const body = (await response.json()) as { payloads?: WirePayload[] };
+  const body: unknown = await response.json();
 
-  if (
-    !Array.isArray(body.payloads) ||
-    body.payloads.length !== payloads.length
-  ) {
+  if (!isPlainObject(body) || !Array.isArray(body.payloads)) {
     throw new Error(
-      `the codec server returned ${body.payloads?.length ?? 0} payloads for ${payloads.length}`,
+      `the codec server returned an invalid ${direction} response`,
     );
   }
 
-  return body.payloads.map(fromWire);
+  const rawPayloads: unknown[] = body.payloads;
+  const countValid =
+    direction === "encode"
+      ? payloads.length === 0
+        ? rawPayloads.length === 0
+        : rawPayloads.length >= 1 && rawPayloads.length <= payloads.length
+      : rawPayloads.length === payloads.length;
+
+  if (!countValid) {
+    throw new Error(
+      `the codec server returned ${rawPayloads.length} payloads for ${payloads.length}`,
+    );
+  }
+
+  const validated = rawPayloads.map((entry, index) =>
+    validateWirePayload(entry, index),
+  );
+
+  return validated.map(fromWire);
 }
 
 export interface CodecDecodeResult {
@@ -166,28 +315,38 @@ export async function decodePayloadsInPlace(
   namespace: string,
   root: unknown,
 ): Promise<CodecDecodeResult> {
-  const encoded = collectEncodedPayloads(root);
+  const initialEncodedCount = collectEncodedPayloads(root).length;
 
-  if (encoded.length === 0 || !config) {
-    return { decoded: 0, encoded: encoded.length };
+  if (initialEncodedCount === 0 || !config) {
+    return { decoded: 0, encoded: initialEncodedCount };
   }
 
-  try {
-    const decoded = await callCodec(config, "decode", namespace, encoded);
+  const units = collectDecodeUnits(root);
+  let decodedCount = 0;
 
-    encoded.forEach((payload, index) => {
-      payload.data = decoded[index]!.data;
-      payload.metadata = decoded[index]!.metadata;
-    });
+  try {
+    for (const unit of units) {
+      const targets = unit.kind === "list" ? unit.payloads : [unit.payload];
+      const decoded = await callCodec(config, "decode", namespace, targets);
+
+      targets.forEach((payload, index) => {
+        const wasEncoded = isEncodedPayload(payload);
+        payload.data = decoded[index]!.data;
+        payload.metadata = decoded[index]!.metadata;
+        if (wasEncoded && !isEncodedPayload(payload)) {
+          decodedCount += 1;
+        }
+      });
+    }
 
     return {
-      decoded: encoded.length,
+      decoded: decodedCount,
       encoded: collectEncodedPayloads(root).length,
     };
   } catch (error) {
     return {
-      decoded: 0,
-      encoded: encoded.length,
+      decoded: decodedCount,
+      encoded: collectEncodedPayloads(root).length,
       error: error instanceof Error ? error.message : String(error),
     };
   }

@@ -1,8 +1,10 @@
 import { act } from "react";
-import { createRoot } from "react-dom/client";
+import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { TemporalInteractPanel } from "./TemporalInteractPanel";
+
+const uiStateStore = new Map<string, unknown>();
 
 const queryWorkflow = vi.fn().mockResolvedValue({
   durationMs: 12,
@@ -16,6 +18,10 @@ const updateWorkflow = vi.fn().mockResolvedValue({
   updateId: "u1",
 });
 
+vi.mock("@/ui/studio/context", () => ({
+  useStudio: () => ({ temporalUrl: "http://localhost:4000/temporal" }),
+}));
+
 vi.mock("@/ui/hooks/use-temporal", () => ({
   useTemporalActions: () => ({
     queryWorkflow: { mutateAsync: queryWorkflow },
@@ -24,29 +30,48 @@ vi.mock("@/ui/hooks/use-temporal", () => ({
   }),
   useTemporalWorkflowMetadata: () => ({
     data: { queries: [], signals: [], updates: [] },
+    isError: false,
     isLoading: false,
+    refetch: vi.fn(),
   }),
 }));
 
 vi.mock("@/ui/hooks/use-ui-state", async () => {
   const React = await import("react");
   return {
-    useUiState: <T,>(_key: string, initial: T) => {
-      const [state, setState] = React.useState(initial);
-      return [state, setState, vi.fn()] as const;
+    useUiState: <T,>(key: string, initial: T) => {
+      const [state, setState] = React.useState<T>(() =>
+        uiStateStore.has(key) ? (uiStateStore.get(key) as T) : initial,
+      );
+      const setShared = React.useCallback(
+        (updater: T | ((prev: T) => T)) => {
+          setState((prev) => {
+            const next =
+              typeof updater === "function"
+                ? (updater as (prev: T) => T)(prev)
+                : updater;
+            uiStateStore.set(key, next);
+            return next;
+          });
+        },
+        [key],
+      );
+      return [state, setShared, vi.fn()] as const;
     },
   };
 });
 
 vi.mock("./TemporalJsonEditor", () => ({
   TemporalJsonEditor: (props: {
-    ariaLabel: string;
+    ariaLabel?: string;
+    ariaLabelledBy?: string;
     id: string;
     onChange: (value: string) => void;
     value: string;
   }) => (
     <textarea
       aria-label={props.ariaLabel}
+      aria-labelledby={props.ariaLabelledBy}
       id={props.id}
       value={props.value}
       onChange={(e) => props.onChange(e.target.value)}
@@ -59,7 +84,14 @@ vi.mock("./TemporalJsonEditor", () => ({
 ).IS_REACT_ACT_ENVIRONMENT = true;
 
 describe("TemporalInteractPanel", () => {
+  let root: Root | null = null;
+
   afterEach(() => {
+    if (root) {
+      act(() => root!.unmount());
+      root = null;
+    }
+    uiStateStore.clear();
     document.body.innerHTML = "";
     vi.clearAllMocks();
   });
@@ -67,10 +99,10 @@ describe("TemporalInteractPanel", () => {
   it("hides Signal and Update controls in the custom form on closed runs", () => {
     const container = document.createElement("div");
     document.body.append(container);
-    const root = createRoot(container);
+    root = createRoot(container);
 
     act(() => {
-      root.render(
+      root!.render(
         <TemporalInteractPanel
           isRunning={false}
           namespace="default"
@@ -90,17 +122,15 @@ describe("TemporalInteractPanel", () => {
       container.querySelector('[data-testid="temporal-interact-submit"]')!
         .textContent,
     ).toContain("Run Query");
-
-    act(() => root.unmount());
   });
 
   it("remembers custom interactions per workflow type", async () => {
     const container = document.createElement("div");
     document.body.append(container);
-    const root = createRoot(container);
+    root = createRoot(container);
 
     act(() => {
-      root.render(
+      root!.render(
         <TemporalInteractPanel
           isRunning={true}
           namespace="default"
@@ -145,6 +175,41 @@ describe("TemporalInteractPanel", () => {
         .textContent,
     ).toContain("transferStatus");
 
-    act(() => root.unmount());
+    // Switching to another workflow type must not show MoneyTransfer's recents.
+    act(() => {
+      root!.render(
+        <TemporalInteractPanel
+          isRunning={true}
+          namespace="default"
+          runId="run-2"
+          spans={[]}
+          workflowId="ord-2"
+          workflowType="ChargeOrder"
+        />,
+      );
+    });
+
+    expect(
+      container.querySelector('[data-testid="temporal-interact-recent"]'),
+    ).toBeNull();
+
+    // Switching back restores MoneyTransfer's recent entry.
+    act(() => {
+      root!.render(
+        <TemporalInteractPanel
+          isRunning={true}
+          namespace="default"
+          runId="run-1"
+          spans={[]}
+          workflowId="xfer-1"
+          workflowType="MoneyTransfer"
+        />,
+      );
+    });
+
+    expect(
+      container.querySelector('[data-testid="temporal-interact-recent"]')!
+        .textContent,
+    ).toContain("transferStatus");
   });
 });

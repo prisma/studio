@@ -126,6 +126,7 @@ describe("TemporalWorkflowRuns", () => {
     workflowsResult.isError = false;
     workflowsResult.isFetching = false;
     workflowsResult.isLoading = false;
+    useTemporalWorkflowsMock.mockImplementation(() => workflowsResult);
 
     container = document.createElement("div");
     document.body.append(container);
@@ -200,13 +201,23 @@ describe("TemporalWorkflowRuns", () => {
   });
 
   it("counts and filters a chain of more than one page on the server", () => {
-    workflowsResult.data = {
+    const unfiltered = {
       executions: [
         makeRun("01a20d4c-0130", "TimedOut"),
         makeRun("01a20d4c-0129", "Terminated"),
       ],
       nextPageToken: "page-2",
     };
+    const filtered = {
+      executions: [makeRun("01a20d4c-0130", "TimedOut")],
+    };
+
+    useTemporalWorkflowsMock.mockImplementation((args) => ({
+      ...workflowsResult,
+      data: args.query.includes('ExecutionStatus = "TimedOut"')
+        ? filtered
+        : unfiltered,
+    }));
     countsResult.data = {
       countsByStatus: { Terminated: 117, TimedOut: 13 },
       totalCount: 130,
@@ -243,6 +254,16 @@ describe("TemporalWorkflowRuns", () => {
       }),
     );
     expect(container.textContent).not.toContain("#130");
+    expect(
+      container.querySelector(
+        '[data-testid="temporal-chain-row-01a20d4c-0130"]',
+      ),
+    ).not.toBeNull();
+    expect(
+      container.querySelector(
+        '[data-testid="temporal-chain-row-01a20d4c-0129"]',
+      ),
+    ).toBeNull();
   });
 
   it("shows no run numbers when the server cannot count a long chain", () => {

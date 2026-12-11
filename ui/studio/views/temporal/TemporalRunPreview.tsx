@@ -51,6 +51,8 @@ import {
 import { payloadSizeText, TemporalPayloadView } from "./TemporalPayloadView";
 import {
   TEMPORAL_SPAN_STATUS,
+  TemporalLoadError,
+  TemporalRefreshError,
   TemporalSectionLabel,
   TemporalSpanStatusIcon,
 } from "./TemporalPrimitives";
@@ -113,12 +115,28 @@ export function TemporalRunPreview(props: {
     streams.find((stream) => stream.observability?.request?.eventsStream)
       ?.observability?.request?.eventsStream ??
     streams[0]?.name;
-  const { data: detail, isLoading } = useTemporalWorkflowDetail({
+  const {
+    data: detail,
+    error,
+    isError,
+    isLoading,
+    refetch,
+  } = useTemporalWorkflowDetail({
     followMode: "paused",
     namespace,
     runId: execution.runId,
     workflowId: execution.workflowId,
   });
+
+  if (isError && !detail) {
+    return (
+      <TemporalLoadError
+        error={error}
+        onRetry={() => void refetch()}
+        title={`Could not load preview for ${execution.workflowId}.`}
+      />
+    );
+  }
 
   if (isLoading || !detail) {
     return (
@@ -147,10 +165,17 @@ export function TemporalRunPreview(props: {
 
   return (
     <div className="@container flex flex-col gap-3">
+      {isError ? (
+        <TemporalRefreshError
+          className="rounded-md border"
+          error={error}
+          onRetry={() => void refetch()}
+        />
+      ) : null}
       <div className="flex items-start justify-between gap-x-6">
         <div className="flex min-h-7 min-w-0 flex-wrap items-baseline gap-x-4 gap-y-0.5 text-xs text-muted-foreground">
           {detail.summary ? (
-            <span className="text-sm text-foreground">{detail.summary}</span>
+            <span className="text-xs text-foreground">{detail.summary}</span>
           ) : null}
           {outcome ? (
             <span data-testid="temporal-preview-outcome">

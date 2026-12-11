@@ -265,6 +265,22 @@ describe("ScheduleFormSheet", () => {
       expect.objectContaining({ intervalSeconds: 90, taskQueue: "orders" }),
     );
   });
+
+  it("preserves jitterSeconds when saving an edited schedule", async () => {
+    mount(sheet({ ...nightly, jitterSeconds: 45 }, true));
+
+    await act(async () => {
+      submit().click();
+      await settle();
+    });
+
+    expect(onSave).toHaveBeenCalledWith(
+      expect.objectContaining({
+        jitterSeconds: 45,
+        scheduleId: "nightly-payouts",
+      }),
+    );
+  });
 });
 
 describe("TemporalSchedulesView", () => {

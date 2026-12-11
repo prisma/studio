@@ -49,6 +49,7 @@ import { useNavigation } from "../hooks/use-navigation";
 import { useNavigationTableList } from "../hooks/use-navigation-table-list";
 import {
   useTemporalCapabilities,
+  useTemporalNamespaces,
   useTemporalSchedules,
   useTemporalWorkflows,
 } from "../hooks/use-temporal";
@@ -541,6 +542,9 @@ function StudioCommandPalette() {
   const handleExplicitThemeToggle = useCallback(() => {
     setThemeMode(isDarkMode ? "light" : "dark");
   }, [isDarkMode, setThemeMode]);
+  const { data: temporalNamespaces = [] } = useTemporalNamespaces();
+  const temporalNamespace =
+    temporalNsParam ?? temporalNamespaces[0]?.name ?? "default";
   const viewItems = useMemo(() => {
     const items: CommandPaletteItem[] = [];
 
@@ -583,7 +587,7 @@ function StudioCommandPalette() {
     }
 
     if (hasTemporal) {
-      const ns = temporalNsParam ?? "default";
+      const ns = temporalNamespace;
       const temporalLabel = (name: string) =>
         isTemporalOnly ? name : `Temporal ${name}`;
 
@@ -741,11 +745,10 @@ function StudioCommandPalette() {
     query,
     temporalCapabilities,
     temporalFollow,
-    temporalNsParam,
+    temporalNamespace,
   ]);
   // Workflows and schedules come from the Temporal server, so the palette asks
   // for them only once typing has paused.
-  const temporalNamespace = temporalNsParam ?? "default";
   const [temporalSearch, setTemporalSearch] = useState("");
 
   useEffect(() => {
@@ -754,12 +757,18 @@ function StudioCommandPalette() {
     return () => clearTimeout(timer);
   }, [query]);
 
+  const isTemporalConnected =
+    typeof temporalUrl === "string" && temporalUrl.length > 0;
   const isTemporalSearchActive =
-    typeof temporalUrl === "string" && isOpen && temporalSearch.length >= 2;
+    isTemporalConnected && isOpen && temporalSearch.length >= 2;
+  const isScheduleSearchEnabled =
+    isTemporalSearchActive && temporalCapabilities?.supportsSchedules !== false;
   const {
     data: matchingWorkflows,
+    error: workflowSearchError,
     isError: hasWorkflowSearchFailed,
     isPlaceholderData: isPreviousWorkflowSearch,
+    refetch: refetchWorkflowSearch,
   } = useTemporalWorkflows({
     enabled: isTemporalSearchActive,
     followMode: "paused",
@@ -768,19 +777,26 @@ function StudioCommandPalette() {
     pageSize: 6,
     query: toVisibilityQuery(temporalSearch),
   });
-  const { data: scheduleList } = useTemporalSchedules({
-    enabled: isTemporalSearchActive,
-    followMode: "paused",
-    namespace: temporalNamespace,
-  });
+  const { data: scheduleList, isPlaceholderData: isPreviousScheduleList } =
+    useTemporalSchedules({
+      enabled: isScheduleSearchEnabled,
+      fetchAllPages: true,
+      followMode: "paused",
+      namespace: temporalNamespace,
+    });
   // The runs on screen must be the answer to the text in the field, never to an earlier text.
   const hasWorkflowAnswer =
     isTemporalSearchActive &&
     temporalSearch === query.trim() &&
     matchingWorkflows !== undefined &&
     !isPreviousWorkflowSearch;
+  const showWorkflowSearchError =
+    isTemporalSearchActive &&
+    temporalSearch === query.trim() &&
+    hasWorkflowSearchFailed &&
+    !hasWorkflowAnswer;
   const isSearchingWorkflows =
-    typeof temporalUrl === "string" &&
+    isTemporalConnected &&
     isOpen &&
     query.trim().length >= 2 &&
     !hasWorkflowAnswer &&
@@ -816,7 +832,7 @@ function StudioCommandPalette() {
   );
   const scheduleItems = useMemo<CommandPaletteItem[]>(
     () =>
-      isTemporalSearchActive
+      isScheduleSearchEnabled && !isPreviousScheduleList
         ? (scheduleList?.schedules ?? [])
             .filter((schedule) =>
               matchesCommandSearch({
@@ -845,7 +861,8 @@ function StudioCommandPalette() {
         : [],
     [
       createUrl,
-      isTemporalSearchActive,
+      isPreviousScheduleList,
+      isScheduleSearchEnabled,
       query,
       scheduleList,
       temporalFollow,
@@ -1076,6 +1093,27 @@ function StudioCommandPalette() {
                     Searching…
                   </div>
                 </CommandGroup>
+              ) : showWorkflowSearchError ? (
+                <CommandGroup heading="Workflows">
+                  <div
+                    className="flex items-center justify-between gap-2 px-3 py-2 text-xs text-destructive"
+                    data-testid="command-palette-workflow-search-error"
+                    role="alert"
+                  >
+                    <span className="min-w-0 truncate">
+                      {workflowSearchError instanceof Error
+                        ? workflowSearchError.message
+                        : "Could not search workflows."}
+                    </span>
+                    <button
+                      type="button"
+                      className="shrink-0 rounded border border-border bg-background px-2 py-0.5 text-2xs font-medium text-foreground hover:bg-secondary"
+                      onClick={() => void refetchWorkflowSearch?.()}
+                    >
+                      Retry
+                    </button>
+                  </div>
+                </CommandGroup>
               ) : (
                 renderSection({
                   items: workflowItems,
@@ -1091,7 +1129,9 @@ function StudioCommandPalette() {
                 items: viewItems,
                 label: "Navigation",
               })}
-              {!shouldShowAppearanceSection && !isSearchingWorkflows ? (
+              {!shouldShowAppearanceSection &&
+              !isSearchingWorkflows &&
+              !showWorkflowSearchError ? (
                 <CommandEmpty>No matching commands.</CommandEmpty>
               ) : null}
             </CommandList>

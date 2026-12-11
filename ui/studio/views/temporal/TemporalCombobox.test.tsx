@@ -100,6 +100,15 @@ describe("TemporalCombobox", () => {
     expect(input.value).toBe("subscriptionBilling");
   });
 
+  it("does not take the first option when the typed text is cleared", () => {
+    const input = render();
+
+    type(input, "bill");
+    type(input, "");
+    press(input, "Enter");
+    expect(input.value).toBe("");
+  });
+
   it("keeps a value that is not in the list", () => {
     const input = render();
 
@@ -112,12 +121,19 @@ describe("TemporalCombobox", () => {
 });
 
 describe("filterComboboxOptions", () => {
-  it("puts the options that start with the text before those that hold it", () => {
+  it("puts exact matches before other prefix matches and contains matches", () => {
     expect(
       filterComboboxOptions(
         [{ value: "subscriptionBilling" }, { value: "billing" }],
         "bill",
       ).map((option) => option.value),
     ).toEqual(["billing", "subscriptionBilling"]);
+
+    expect(
+      filterComboboxOptions(
+        [{ value: "orders-dlq" }, { value: "orders" }],
+        "orders",
+      ).map((option) => option.value),
+    ).toEqual(["orders", "orders-dlq"]);
   });
 });

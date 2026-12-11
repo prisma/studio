@@ -1,7 +1,7 @@
 import * as proto from "@temporalio/proto";
 
 import {
-  decodePayloads,
+  decodeSinglePayload,
   decodeTimestampIso,
 } from "../../data/temporal/history-grouping";
 import type {
@@ -25,7 +25,9 @@ export function decodeDurationSeconds(
       : typeof dur.seconds === "object" && dur.seconds?.toNumber
         ? dur.seconds.toNumber()
         : 0;
-  return s > 0 ? s : undefined;
+  const nanos = typeof dur.nanos === "number" ? dur.nanos : 0;
+  const total = s + nanos / 1_000_000_000;
+  return total > 0 ? total : undefined;
 }
 
 export function overlapPolicyToEnum(
@@ -72,9 +74,15 @@ export function formatScheduleSpecSummary(
 ): string {
   if (!spec) return "Custom schedule";
   if (spec.cronString && spec.cronString.length > 0) {
+    if (spec.cronString.length > 1) {
+      return `${spec.cronString.length} cron expressions`;
+    }
     return `Cron ${spec.cronString[0]}`;
   }
   if (spec.interval && spec.interval.length > 0) {
+    if (spec.interval.length > 1) {
+      return `${spec.interval.length} intervals`;
+    }
     const secs = decodeDurationSeconds(spec.interval[0]?.interval as never);
     if (secs) {
       if (secs % 86400 === 0) return `Every ${secs / 86400}d`;
@@ -84,6 +92,9 @@ export function formatScheduleSpecSummary(
     }
   }
   if (spec.structuredCalendar && spec.structuredCalendar.length > 0) {
+    if (spec.structuredCalendar.length > 1) {
+      return `${spec.structuredCalendar.length} calendars`;
+    }
     return "Calendar spec";
   }
   return "Custom schedule";
@@ -114,48 +125,50 @@ export function structuredCalendarToCron(
 
   const seconds = calendar.second ?? [];
   const onlySecondZero =
-    seconds.length === 0 ||
-    (seconds.length === 1 &&
-      (seconds[0]!.start ?? 0) === 0 &&
-      (seconds[0]!.end ?? 0) === 0);
+    seconds.length === 1 &&
+    (seconds[0]!.start ?? 0) === 0 &&
+    Math.max(seconds[0]!.end ?? 0, seconds[0]!.start ?? 0) === 0;
 
   if (!onlySecondZero || (calendar.year ?? []).length > 0) {
     return undefined;
   }
 
-  const field = (name: keyof typeof CRON_FIELD_BOUNDS): string => {
+  const field = (name: keyof typeof CRON_FIELD_BOUNDS): string | undefined => {
     const [min, max] = CRON_FIELD_BOUNDS[name];
     const ranges = calendar[name] ?? [];
 
     if (ranges.length === 0) {
-      // An absent field means its lowest value, except day of week, which means every day.
-      return name === "dayOfWeek" ? "*" : String(min);
+      // In Temporal's StructuredCalendarSpec, an empty non-year field matches nothing.
+      return undefined;
     }
 
     return ranges
       .map((range) => {
         const start = range.start ?? 0;
         const end = Math.max(range.end ?? 0, start);
+        if (start === end) {
+          return String(start);
+        }
         const step = range.step && range.step > 1 ? range.step : 1;
-        const span =
-          start === min && end === max
-            ? "*"
-            : start === end
-              ? String(start)
-              : `${start}-${end}`;
+        const span = start === min && end === max ? "*" : `${start}-${end}`;
 
         return step > 1 ? `${span}/${step}` : span;
       })
       .join(",");
   };
 
-  return [
+  const parts = [
     field("minute"),
     field("hour"),
     field("dayOfMonth"),
     field("month"),
     field("dayOfWeek"),
-  ].join(" ");
+  ];
+  if (parts.some((part) => part === undefined)) {
+    return undefined;
+  }
+
+  return parts.join(" ");
 }
 
 export function mapScheduleSummary(
@@ -174,20 +187,47 @@ export function mapScheduleSummary(
     workflowId: a.startWorkflowResult?.workflowId || undefined,
   }));
 
-  const intervalSeconds = sched?.spec?.interval?.[0]
-    ? decodeDurationSeconds(sched.spec.interval[0].interval as never)
+  const spec = sched?.spec;
+  const cronCount = spec?.cronString?.length ?? 0;
+  const intervalCount = spec?.interval?.length ?? 0;
+  const structuredCalCount = spec?.structuredCalendar?.length ?? 0;
+  const legacyCalCount = spec?.calendar?.length ?? 0;
+  const hasExclusions =
+    (spec?.excludeCalendar?.length ?? 0) > 0 ||
+    (spec?.excludeStructuredCalendar?.length ?? 0) > 0;
+  const singleIntervalOnly =
+    !hasExclusions &&
+    intervalCount === 1 &&
+    cronCount === 0 &&
+    structuredCalCount === 0 &&
+    legacyCalCount === 0;
+  const singleCronOnly =
+    !hasExclusions &&
+    intervalCount === 0 &&
+    legacyCalCount === 0 &&
+    ((cronCount === 1 && structuredCalCount === 0) ||
+      (cronCount === 0 && structuredCalCount === 1));
+
+  const intervalSeconds = singleIntervalOnly
+    ? decodeDurationSeconds(spec?.interval?.[0]?.interval as never)
     : undefined;
   // A standard server stores a cron string as a structured calendar and returns that.
-  const cronExpression =
-    sched?.spec?.cronString?.[0] ||
-    structuredCalendarToCron(sched?.spec?.structuredCalendar?.[0]) ||
-    undefined;
+  const cronExpression = singleCronOnly
+    ? spec?.cronString?.[0] ||
+      structuredCalendarToCron(spec?.structuredCalendar?.[0]) ||
+      undefined
+    : undefined;
+  const inputPayloads = startWf?.input?.payloads;
+  const workflowArgs =
+    inputPayloads && inputPayloads.length > 0
+      ? inputPayloads.map((payload) => decodeSinglePayload(payload as never))
+      : undefined;
 
   return {
     actionCount: Number(info?.actionCount ?? 0),
     cadenceSummary: cronExpression
       ? `Cron ${cronExpression}`
-      : formatScheduleSpecSummary(sched?.spec),
+      : formatScheduleSpecSummary(spec),
     cronExpression,
     intervalSeconds,
     lastAction: recentActions[recentActions.length - 1],
@@ -209,8 +249,8 @@ export function mapScheduleSummary(
     })),
     scheduleId,
     taskQueue: startWf?.taskQueue?.name || "default",
-    ...(sched?.spec?.timezoneName ? { timezone: sched.spec.timezoneName } : {}),
-    workflowArgs: decodePayloads(startWf?.input as never),
+    ...(spec?.timezoneName ? { timezone: spec.timezoneName } : {}),
+    workflowArgs,
     workflowIdPrefix: startWf?.workflowId || undefined,
     workflowType: startWf?.workflowType?.name || "Unknown",
   };

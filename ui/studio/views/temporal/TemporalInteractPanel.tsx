@@ -1,5 +1,5 @@
 import { History, Play, Send } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import type { TemporalGroupedSpan } from "@/data/temporal";
@@ -12,11 +12,17 @@ import {
   useTemporalWorkflowMetadata,
 } from "@/ui/hooks/use-temporal";
 import { useUiState } from "@/ui/hooks/use-ui-state";
+import { useStudio } from "@/ui/studio/context";
 
 import { parseJsonArgsText, safeJsonPretty } from "./temporal-utils";
-import { TemporalJsonEditor } from "./TemporalJsonEditor";
+import {
+  TemporalJsonEditor,
+  type TemporalJsonEditorHandle,
+} from "./TemporalJsonEditor";
 import {
   TemporalField,
+  TemporalLoadError,
+  TemporalRefreshError,
   TemporalSectionLabel,
   TemporalSegmentedControl,
 } from "./TemporalPrimitives";
@@ -87,6 +93,16 @@ interface RecentInteraction {
 
 const MAX_RECENT_INTERACTIONS = 6;
 
+function getOwnRecentInteractions(
+  map: Record<string, RecentInteraction[]>,
+  key: string,
+): RecentInteraction[] {
+  return Object.prototype.hasOwnProperty.call(map, key) &&
+    Array.isArray(map[key])
+    ? map[key]
+    : [];
+}
+
 export function TemporalInteractPanel(props: {
   isRunning: boolean;
   namespace: string;
@@ -97,6 +113,7 @@ export function TemporalInteractPanel(props: {
 }) {
   const { isRunning, namespace, runId, spans, workflowId, workflowType } =
     props;
+  const { temporalUrl } = useStudio();
   const metadata = useTemporalWorkflowMetadata({
     namespace,
     runId,
@@ -104,15 +121,16 @@ export function TemporalInteractPanel(props: {
   });
   const { queryWorkflow, signalWorkflow, updateWorkflow } =
     useTemporalActions(namespace);
+  const storageKey = `temporal:recent-interactions:${encodeURIComponent(temporalUrl ?? "")}:${encodeURIComponent(namespace)}`;
   const [recentByType, setRecentByType] = useUiState<
     Record<string, RecentInteraction[]>
-  >("temporal:recent-interactions", {}, { persistent: true });
+  >(storageKey, {}, { persistent: true });
   const recentKey = workflowType || "__default__";
-  const recent = recentByType[recentKey] ?? [];
+  const recent = getOwnRecentInteractions(recentByType, recentKey);
 
   const rememberInteraction = (entry: RecentInteraction) => {
     setRecentByType((prev) => {
-      const current = prev[recentKey] ?? [];
+      const current = getOwnRecentInteractions(prev, recentKey);
       const next = [
         entry,
         ...current.filter(
@@ -247,13 +265,23 @@ export function TemporalInteractPanel(props: {
         ) : null,
       )}
 
-      {!metadata.isLoading && !metadata.data ? (
+      {metadata.isError && metadata.data ? (
+        <TemporalRefreshError
+          className="rounded-md border"
+          error={metadata.error}
+          onRetry={() => void metadata.refetch()}
+        />
+      ) : null}
+
+      {metadata.isError && !metadata.data ? (
+        <TemporalLoadError
+          error={metadata.error}
+          onRetry={() => void metadata.refetch()}
+          title="No Worker reported the handlers of this Workflow."
+        />
+      ) : !metadata.isLoading && !metadata.data ? (
         <p className="text-2xs text-muted-foreground">
-          No Worker reported the handlers of this Workflow
-          {metadata.error instanceof Error
-            ? ` (${metadata.error.message})`
-            : ""}
-          . Type a name below.
+          No Worker reported the handlers of this Workflow. Type a name below.
         </p>
       ) : null}
 
@@ -286,13 +314,27 @@ function HandlerRow(props: {
   const [argsText, setArgsText] = useState("[]");
   const [isPending, setIsPending] = useState(false);
   const [output, setOutput] = useState<InteractOutput | null>(null);
+  const inFlightRef = useRef(false);
 
   const submit = async (args: unknown[]) => {
+    if (disabled || inFlightRef.current) {
+      return;
+    }
+
+    inFlightRef.current = true;
     setIsPending(true);
-    setOutput(await onRun(args));
-    setIsPending(false);
+    try {
+      setOutput(await onRun(args));
+    } finally {
+      inFlightRef.current = false;
+      setIsPending(false);
+    }
   };
   const submitTypedArgs = () => {
+    if (disabled || inFlightRef.current) {
+      return;
+    }
+
     const parsed = parseJsonArgsText(argsText);
 
     if (parsed.error) {
@@ -394,6 +436,10 @@ function CustomInteraction(props: {
   const [argsText, setArgsText] = useState("[]");
   const [isPending, setIsPending] = useState(false);
   const [output, setOutput] = useState<InteractOutput | null>(null);
+  const inFlightRef = useRef(false);
+  const requestGenRef = useRef(0);
+  const argsEditorHandle = useRef<TemporalJsonEditorHandle | null>(null);
+  const argsLabelId = "temporal-interact-args-label";
   const effectiveKind: InteractKind = isRunning ? kind : "query";
   const visibleRecent = isRunning
     ? recent
@@ -413,6 +459,10 @@ function CustomInteraction(props: {
   }
 
   const submit = async () => {
+    if (inFlightRef.current) {
+      return;
+    }
+
     const parsed = parseJsonArgsText(argsText);
 
     if (parsed.error) {
@@ -427,10 +477,24 @@ function CustomInteraction(props: {
       return;
     }
 
+    const gen = ++requestGenRef.current;
+    inFlightRef.current = true;
     onRemember({ argsText, kind: effectiveKind, name: trimmedName });
     setIsPending(true);
-    setOutput(await onRun(effectiveKind, trimmedName, parsed.args ?? []));
-    setIsPending(false);
+    try {
+      const nextOutput = await onRun(
+        effectiveKind,
+        trimmedName,
+        parsed.args ?? [],
+      );
+
+      if (requestGenRef.current === gen) {
+        setOutput(nextOutput);
+      }
+    } finally {
+      inFlightRef.current = false;
+      setIsPending(false);
+    }
   };
 
   return (
@@ -440,6 +504,7 @@ function CustomInteraction(props: {
           ariaLabel="Interaction type"
           className="w-full"
           onChange={(next) => {
+            requestGenRef.current += 1;
             setKind(next);
             setOutput(null);
           }}
@@ -465,6 +530,7 @@ function CustomInteraction(props: {
                 size="xs"
                 className="font-mono font-normal"
                 onClick={() => {
+                  requestGenRef.current += 1;
                   setKind(item.kind);
                   setName(item.name);
                   setArgsText(item.argsText);
@@ -491,9 +557,14 @@ function CustomInteraction(props: {
           className="h-8 font-mono text-xs"
         />
       </TemporalField>
-      <TemporalField htmlFor="temporal-interact-args" label="Arguments (JSON)">
+      <TemporalField
+        label="Arguments (JSON)"
+        labelId={argsLabelId}
+        onLabelClick={() => argsEditorHandle.current?.focus()}
+      >
         <TemporalJsonEditor
-          ariaLabel="Arguments (JSON)"
+          ariaLabelledBy={argsLabelId}
+          handle={argsEditorHandle}
           id="temporal-interact-args"
           isInvalid={Boolean(parseJsonArgsText(argsText).error)}
           minHeight="76px"

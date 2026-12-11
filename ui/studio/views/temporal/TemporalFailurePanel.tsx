@@ -26,9 +26,13 @@ function frameLocation(frame: StackFrame, short: boolean): string {
   return frame.line === undefined ? file : `${file}:${frame.line}`;
 }
 
-function copy(text: string, what: string) {
-  void navigator.clipboard.writeText(text);
-  toast.success(`Copied ${what}`);
+async function copy(text: string, what: string) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast.success(`Copied ${what}`);
+  } catch (e) {
+    toast.error(e instanceof Error ? e.message : `Could not copy ${what}`);
+  }
 }
 
 /** `Start-To-Close` for `START_TO_CLOSE`. */
@@ -117,7 +121,7 @@ export function TemporalFailurePanel(props: {
       <div className="flex flex-col gap-1 p-3">
         <div className="flex items-center gap-1.5">
           <XCircle aria-hidden className="size-3.5 shrink-0 text-destructive" />
-          <span className="font-mono text-sm font-semibold text-foreground">
+          <span className="font-mono text-xs font-semibold text-foreground">
             {title}
           </span>
         </div>
@@ -149,7 +153,7 @@ export function TemporalFailurePanel(props: {
                 title="Copy the file and line"
                 className="h-5 w-5 px-0 text-muted-foreground"
                 onClick={() =>
-                  copy(
+                  void copy(
                     `${frameLocation(origin, false)}${origin.column === undefined ? "" : `:${origin.column}`}`,
                     "the file and line",
                   )
@@ -213,7 +217,7 @@ export function TemporalFailurePanel(props: {
                 variant="ghost"
                 size="xs"
                 className="text-muted-foreground"
-                onClick={() => copy(stackTrace, "the stack trace")}
+                onClick={() => void copy(stackTrace, "the stack trace")}
               >
                 <Copy />
                 Copy

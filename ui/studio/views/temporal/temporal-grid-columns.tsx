@@ -183,10 +183,13 @@ function attributeColumn(id: string): WorkflowColumn {
     defaultWidth: 160,
     id,
     label: source === "memo" ? `Memo: ${key}` : key,
-    render: (run) =>
-      formatAttribute(
-        (source === "memo" ? run.memo : run.searchAttributes)[key],
-      ),
+    render: (run) => {
+      const sourceMap = source === "memo" ? run.memo : run.searchAttributes;
+
+      return formatAttribute(
+        Object.hasOwn(sourceMap, key) ? sourceMap[key] : undefined,
+      );
+    },
   };
 }
 

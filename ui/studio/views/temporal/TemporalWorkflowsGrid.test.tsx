@@ -514,22 +514,22 @@ describe("TemporalWorkflowsGrid", () => {
     ]);
   });
 
-  it("says that refresh is paused on a page too narrow for the control, and offers to resume", () => {
-    const hiddenBelow = () =>
+  it("keeps the Paused/Live control visible at narrow widths while paused", () => {
+    const hiddenWrapper = () =>
       [...container.querySelectorAll('[role="radio"]')]
         .find((radio) => radio.textContent === "Paused")!
-        .closest('[class*="@max-"][class*=":hidden"]')!.className;
+        .closest('[class*="@max-"][class*=":hidden"]');
 
     render();
-    expect(hiddenBelow()).toContain("@max-2xl:hidden");
-    expect(find("temporal-paused-note")).toBeNull();
+    expect(hiddenWrapper()?.className).toContain("@max-2xl:hidden");
 
     render({ followMode: "paused" });
-    expect(hiddenBelow()).not.toContain("@max-2xl:hidden");
-    expect(hiddenBelow()).toContain("@max-lg:hidden");
-    expect(find("temporal-paused-note")!.className).toContain("@max-lg:flex");
+    expect(hiddenWrapper()).toBeNull();
 
-    click(find("temporal-paused-note")!.querySelector("button"));
+    const liveButton = [...container.querySelectorAll('[role="radio"]')].find(
+      (radio) => radio.textContent === "Live",
+    );
+    click(liveButton);
     expect(onFollowModeChange).toHaveBeenCalledWith("live");
   });
 
@@ -543,5 +543,49 @@ describe("TemporalWorkflowsGrid", () => {
     render();
 
     expect(lastRequest().pageSize).toBe(50);
+
+    const selectTrigger = container.querySelector<HTMLButtonElement>(
+      '[aria-label="Rows per page"]',
+    )!;
+    const choosePageSize = (label: string) => {
+      act(() => {
+        selectTrigger.focus();
+        selectTrigger.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            bubbles: true,
+            cancelable: true,
+            key: "Enter",
+          }),
+        );
+      });
+      const option = [...document.querySelectorAll('[role="option"]')].find(
+        (item) => item.textContent?.includes(label),
+      ) as HTMLElement | undefined;
+
+      expect(option).toBeDefined();
+      act(() => option!.click());
+    };
+
+    choosePageSize("100 per page");
+    expect(navigation.setPageSizeParam).toHaveBeenLastCalledWith("100");
+
+    navigation.pageSizeParam = "100";
+    render();
+
+    choosePageSize("50 per page");
+    expect(navigation.setPageSizeParam).toHaveBeenLastCalledWith(null);
+  });
+
+  it("disables selection and hides the bulk bar while showing placeholder rows", () => {
+    workflowsResult.isPlaceholderData = true;
+    render();
+
+    const boxes = [
+      ...container.querySelectorAll<HTMLButtonElement>('[role="checkbox"]'),
+    ];
+
+    expect(boxes.length).toBeGreaterThan(0);
+    expect(boxes.every((box) => box.disabled)).toBe(true);
+    expect(find("temporal-bulk-bar")).toBeNull();
   });
 });

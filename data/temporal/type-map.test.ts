@@ -3,11 +3,14 @@ import { describe, expect, it } from "vitest";
 import {
   buildTypeMap,
   extractRunBuildId,
+  extractRunVersion,
   formatTimerLength,
   mergeRunIntoTypeMap,
+  nextTypeMapSampleSize,
   pickTypeMapSample,
   runMomentOnTypeMap,
   runPathOnTypeMap,
+  runVersionKey,
   timerProgress,
   typeMapNeighbours,
   typeMapNodeIdOfSpan,
@@ -112,15 +115,16 @@ describe("buildTypeMap", () => {
 
     // Whitespace is one space, so a line break in a summary is the same step.
     expect(
-      node("activity:chargePayment:Charge the card on file"),
+      node("split:activity:chargePayment:Charge%20the%20card%20on%20file"),
     ).toMatchObject({
       implementation: "chargePayment",
       label: "Charge the card on file",
       runCount: 2,
     });
-    expect(node("activity:chargePayment:Charge a saved wallet")?.runCount).toBe(
-      1,
-    );
+    expect(
+      node("split:activity:chargePayment:Charge%20a%20saved%20wallet")
+        ?.runCount,
+    ).toBe(1);
     // An execution with no summary keeps the Activity Type as its name.
     expect(node("activity:chargePayment")).toMatchObject({
       label: "chargePayment",
@@ -179,7 +183,7 @@ describe("buildTypeMap", () => {
 
     expect(map.nodes.map((node) => node.id)).toEqual([
       "start",
-      "timer:Wait for payment until the block date",
+      "timer:summary:Wait for payment until the block date",
       "timer:Timer",
       "end:Completed",
     ]);
@@ -208,8 +212,8 @@ describe("buildTypeMap", () => {
     expect(map.nodes.map((node) => node.kind)).not.toContain("signal");
     expect(edgesOf(map)).toEqual([
       "activity:markResolved > end:Completed (2)",
-      "start > timer:Wait for payment (2)",
-      "timer:Wait for payment > activity:markResolved (2)",
+      "start > timer:summary:Wait for payment (2)",
+      "timer:summary:Wait for payment > activity:markResolved (2)",
     ]);
     expect(map.messages).toEqual([
       { kind: "signal", name: "invoicePaid", runCount: 2 },
@@ -217,7 +221,8 @@ describe("buildTypeMap", () => {
     ]);
     // Paid during the wait, or after it ended: both at the wait. The Update came before any step.
     expect(
-      map.nodes.find((node) => node.id === "timer:Wait for payment")?.messages,
+      map.nodes.find((node) => node.id === "timer:summary:Wait for payment")
+        ?.messages,
     ).toEqual([{ kind: "signal", name: "invoicePaid", runCount: 2 }]);
   });
 
@@ -414,14 +419,14 @@ describe("runPathOnTypeMap", () => {
     ).toEqual([
       ["start", "done"],
       ["activity:validateOrder", "done"],
-      ["timer:Timer 30s", "now"],
+      ["timer:ms:30000", "now"],
     ]);
-    expect(path.steps["timer:Timer 30s"]!.openSpan?.startedEventId).toBe(8);
+    expect(path.steps["timer:ms:30000"]!.openSpan?.startedEventId).toBe(8);
     expect(path.edgeIds).toEqual([
       "start\nactivity:validateOrder",
-      "activity:validateOrder\ntimer:Timer 30s",
+      "activity:validateOrder\ntimer:ms:30000",
     ]);
-    expect(typeMapStepId(waiting.spans[1]!, map)).toBe("timer:Timer 30s");
+    expect(typeMapStepId(waiting.spans[1]!, map)).toBe("timer:ms:30000");
   });
 
   it("counts a step of the run that the diagram does not have", () => {
@@ -431,7 +436,7 @@ describe("runPathOnTypeMap", () => {
   });
 
   it("names what runs do before and after a step, the most common first", () => {
-    const { after, before } = typeMapNeighbours(map, "timer:Timer 30s");
+    const { after, before } = typeMapNeighbours(map, "timer:ms:30000");
 
     expect(before.map((item) => [item.node.label, item.runCount])).toEqual([
       ["validateOrder", 2],
@@ -528,7 +533,7 @@ describe("runMomentOnTypeMap", () => {
     ).toEqual(["activity:chargePayment", "end:Canceled"]);
     // At the Signal, the diagram shows the step the run was at.
     expect(typeMapNodeIdOfSpan(approved, approved.spans[1]!, approvalMap)).toBe(
-      "timer:Timer 30m",
+      "timer:ms:1800000",
     );
     expect(typeMapStepId(approved.spans[1]!, approvalMap)).toBeNull();
   });
@@ -609,15 +614,15 @@ describe("mergeRunIntoTypeMap", () => {
 
     expect(merged.nodes.map((node) => [node.id, node.runCount])).toEqual([
       ["start", 1],
-      ["timer:Timer 1m", 1],
+      ["timer:ms:60000", 1],
       ["activity:chargeSubscription", 0],
       ["activity:sendInvoice", 0],
     ]);
     expect(edgesOf(merged)).toEqual([
       "activity:chargeSubscription > activity:sendInvoice (0)",
-      "activity:sendInvoice > timer:Timer 1m (0)",
-      "start > timer:Timer 1m (1)",
-      "timer:Timer 1m > activity:chargeSubscription (0)",
+      "activity:sendInvoice > timer:ms:60000 (0)",
+      "start > timer:ms:60000 (1)",
+      "timer:ms:60000 > activity:chargeSubscription (0)",
     ]);
     expect(runPathOnTypeMap(progressed, merged).unknownStepCount).toBe(0);
   });
@@ -761,5 +766,277 @@ describe("extractRunBuildId", () => {
         },
       ]),
     ).toBe("929c37c5df16");
+  });
+
+  it("reads deploymentVersion on the first WorkflowTaskCompleted and keeps version kinds distinct", () => {
+    const dep = extractRunVersion([
+      {
+        attributes: {
+          deploymentVersion: { buildId: "v2", deploymentName: "billing" },
+        },
+        eventId: 4,
+        eventTime: "2026-11-23T10:00:00.000Z",
+        eventType: "WorkflowTaskCompleted",
+        offsetMs: 0,
+      },
+    ]);
+    const legacySameLabel = extractRunVersion([
+      {
+        attributes: { workerVersion: { buildId: "billing:v2" } },
+        eventId: 4,
+        eventTime: "2026-11-23T10:00:00.000Z",
+        eventType: "WorkflowTaskCompleted",
+        offsetMs: 0,
+      },
+    ]);
+    const legacyUnversioned = extractRunVersion([
+      {
+        attributes: { workerVersion: { buildId: "unversioned" } },
+        eventId: 4,
+        eventTime: "2026-11-23T10:00:00.000Z",
+        eventType: "WorkflowTaskCompleted",
+        offsetMs: 0,
+      },
+    ]);
+
+    expect(dep?.label).toBe("billing:v2");
+    expect(legacySameLabel?.label).toBe("billing:v2");
+    expect(runVersionKey(dep)).not.toBe(runVersionKey(legacySameLabel));
+    expect(runVersionKey(legacyUnversioned)).not.toBe(runVersionKey(undefined));
+  });
+});
+
+describe("type-map edge cases", () => {
+  it("preserves node IDs containing newlines in edges and during relations", () => {
+    const map = buildTypeMap([
+      run("nl-1", "Completed", [
+        step("Wait\nfor approval", 5, 11),
+        step("notify", 7, 9),
+        step("finish", 13, 15),
+      ]),
+    ]);
+
+    expect(
+      map.edges.find((e) => e.from === "activity:Wait\nfor approval"),
+    ).toMatchObject({
+      from: "activity:Wait\nfor approval",
+      to: "activity:finish",
+    });
+    expect(map.during).toEqual([
+      {
+        at: "activity:Wait\nfor approval",
+        runCount: 1,
+        starts: "activity:notify",
+      },
+    ]);
+  });
+
+  it("keeps summarized Timers separate from unsummarized Timers with matching display labels", () => {
+    const map = buildTypeMap([
+      run("t-1", "Completed", [
+        step("Timer: 1", 5, 7, { kind: "timer", timerMs: 30_000 }),
+        step("Timer: 2", 9, 11, {
+          kind: "timer",
+          timerMs: 300_000,
+          userSummary: "Timer 30s",
+        }),
+      ]),
+    ]);
+
+    const timers = map.nodes.filter((n) => n.kind === "timer");
+
+    expect(timers).toHaveLength(2);
+    expect(timers.map((n) => n.label)).toEqual(["Timer 30s", "Timer 30s"]);
+    expect(
+      map.edges.some(
+        (e) =>
+          e.from === "timer:ms:30000" && e.to === "timer:summary:Timer 30s",
+      ),
+    ).toBe(true);
+  });
+
+  it("keeps split Activities separate from unsummarized Activities containing colons", () => {
+    const map = buildTypeMap([
+      run("s-1", "Completed", [
+        step("notify", 5, 7, { userSummary: "email" }),
+        step("notify:email", 9, 11),
+      ]),
+    ]);
+
+    const activities = map.nodes.filter((n) => n.kind === "activity");
+
+    expect(activities).toHaveLength(2);
+    expect(
+      map.edges.some(
+        (e) =>
+          e.from === "split:activity:notify:email" &&
+          e.to === "activity:notify:email",
+      ),
+    ).toBe(true);
+  });
+
+  it("attaches messages and open-run fallback to the step that closed last, and resolves pre-step signals to Start", () => {
+    const r = run("overlap-1", "Running", [
+      step("Signal: early", 2, 2, { kind: "signal" }),
+      step("longA", 5, 15),
+      step("shortB", 7, 10),
+      step("Signal: afterBoth", 16, 16, { kind: "signal" }),
+    ]);
+    const map = buildTypeMap([r]);
+
+    expect(map.nodes.find((n) => n.id === "activity:longA")?.messages).toEqual([
+      { kind: "signal", name: "afterBoth", runCount: 1 },
+    ]);
+    expect(
+      map.nodes.find((n) => n.id === "activity:shortB")?.messages,
+    ).toBeUndefined();
+    expect(
+      map.nodes.find((n) => n.id === "activity:longA")?.waitingRunCount,
+    ).toBe(1);
+    expect(
+      map.nodes.find((n) => n.id === "activity:shortB")?.waitingRunCount,
+    ).toBe(0);
+    expect(typeMapNodeIdOfSpan(r, r.spans[0]!, map)).toBe("start");
+  });
+
+  it("omits inferred terminal edges when historyTruncated is true", () => {
+    const map = buildTypeMap([
+      {
+        ...run("trunc-1", "Completed", [step("stepA", 5, 7)]),
+        historyTruncated: true,
+      },
+    ]);
+
+    expect(map.statusCounts).toEqual({ Completed: 1 });
+    expect(map.edges.some((e) => e.to.startsWith("end:"))).toBe(false);
+  });
+
+  it("keeps all open spans for parallel occurrences of one step", () => {
+    const parallel = run("p-1", "Running", [
+      step("charge", 5, undefined, { id: "charge-1" }),
+      step("charge", 6, undefined, { id: "charge-2" }),
+    ]);
+    const map = buildTypeMap([parallel]);
+    const path = runPathOnTypeMap(parallel, map);
+
+    expect(path.steps["activity:charge"]?.openSpans?.map((s) => s.id)).toEqual([
+      "charge-1",
+      "charge-2",
+    ]);
+  });
+
+  it("marks consecutive repeats, repeated during steps, and actual taken next edge", () => {
+    // Consecutive repeat: Charge -> Charge
+    const repeat = run("rep-1", "Completed", [
+      step("Charge", 5, 7),
+      step("Charge", 9, 11),
+    ]);
+    const repeatMap = buildTypeMap([repeat]);
+
+    expect(repeatMap.edges.some((e) => e.from === e.to)).toBe(false);
+    expect(
+      runMomentOnTypeMap(repeat, repeatMap, 0).next["activity:Charge"]?.isTaken,
+    ).toBe(true);
+
+    // Parallel A and B where only A -> C is taken while B remains open
+    const aThenC = run("ab-1", "Completed", [
+      step("A", 5, 10),
+      step("B", 6, 20),
+      step("C", 12, 14),
+    ]);
+    const bThenC = run("ab-2", "Completed", [
+      step("B", 5, 8),
+      step("C", 10, 12),
+    ]);
+    const abMap = buildTypeMap([aThenC, bThenC]);
+    const moment = runMomentOnTypeMap(aThenC, abMap, 1);
+
+    expect(moment.next["activity:C"]?.isTaken).toBe(true);
+    expect(moment.takenNextEdgeIds).toEqual(["activity:A\nactivity:C"]);
+    expect(moment.nextEdgeIds).toContain("activity:B\nactivity:C");
+
+    // Repeated overlapping step during a Timer
+    const repeatedDuring = run("dur-1", "Completed", [
+      step("Timer: 1", 5, 25, { kind: "timer", timerMs: 60_000 }),
+      step("ping", 8, 10),
+      step("ping", 14, 16),
+    ]);
+    const duringMap = buildTypeMap([repeatedDuring]);
+    const afterFirstPing = runMomentOnTypeMap(repeatedDuring, duringMap, 1);
+
+    expect(afterFirstPing.next["activity:ping"]?.isTaken).toBe(true);
+  });
+
+  it("merges missing during relations and strips sampled messages from run-only nodes", () => {
+    const base = buildTypeMap([
+      run("m-1", "Running", [
+        step("Timer: 1", 5, undefined, { kind: "timer", timerMs: 60_000 }),
+      ]),
+    ]);
+    const inspected = run("m-2", "Running", [
+      step("Timer: 1", 5, undefined, { kind: "timer", timerMs: 60_000 }),
+      step("Charge", 8, undefined),
+      step("Signal: approve", 9, 9, { kind: "signal" }),
+    ]);
+    const merged = mergeRunIntoTypeMap(base, inspected);
+
+    expect(merged.during).toEqual([
+      { at: "timer:ms:60000", runCount: 0, starts: "activity:Charge" },
+    ]);
+    expect(
+      merged.nodes.find((n) => n.id === "activity:Charge")?.messages,
+    ).toBeUndefined();
+  });
+
+  it("clamps timerProgress elapsed time when nowMs precedes timer start", () => {
+    const started = "2026-11-23T10:00:00.000Z";
+
+    expect(
+      timerProgress(
+        { timerMs: 30_000, timestamp: started },
+        Date.parse(started) - 10_000,
+      ),
+    ).toEqual({
+      firesAtMs: Date.parse(started) + 30_000,
+      leftMs: 30_000,
+      lengthMs: 30_000,
+      share: 0,
+    });
+  });
+
+  it("reserves progressed open slots in pickTypeMapSample even for small limits", () => {
+    const sec = (n: number) =>
+      new Date(
+        Date.parse("2026-11-23T10:00:00.000Z") + n * 1_000,
+      ).toISOString();
+    const runs = [
+      { ...execution("new-1", "Running", sec(100)), historyLength: 2 },
+      { ...execution("new-2", "Running", sec(99)), historyLength: 2 },
+      { ...execution("new-3", "Running", sec(98)), historyLength: 2 },
+      { ...execution("done-1", "Completed", sec(97)), historyLength: 10 },
+      { ...execution("progressed", "Running", sec(10)), historyLength: 200 },
+    ];
+    const sample = pickTypeMapSample(runs, 4);
+
+    expect(sample.map((item) => item.workflowId)).toContain("progressed");
+  });
+
+  it("compares candidateCount against sampleSize in nextTypeMapSampleSize", () => {
+    expect(
+      nextTypeMapSampleSize({
+        candidateCount: 40,
+        candidatesComplete: true,
+        runCount: 39,
+        sampleSize: 40,
+      }),
+    ).toBe(40);
+    expect(
+      nextTypeMapSampleSize({
+        candidateCount: 41,
+        candidatesComplete: true,
+        runCount: 40,
+        sampleSize: 40,
+      }),
+    ).toBe(100);
   });
 });
