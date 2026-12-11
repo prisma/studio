@@ -82,9 +82,22 @@ describe("postgresjs executor", () => {
       "2000-01-01 00:00:00 BC",
     );
     expect(parsers[1082]?.("2026-11-28")).toEqual(new Date("2026-11-28"));
-    expect(parsers[1184]?.("2026-11-28 09:30:00+00")).toEqual(
-      new Date("2026-11-28T09:30:00.000Z"),
+  });
+
+  it("returns timestamp and timestamptz text as-is so fractional digits survive the read", () => {
+    const { postgresjs } = createPostgresJsMock();
+
+    createPostgresJSExecutor(postgresjs);
+
+    const { parsers } = postgresjs.options;
+
+    expect(parsers[1114]?.("2026-03-29 01:02:03.123456")).toBe(
+      "2026-03-29 01:02:03.123456",
     );
+    expect(parsers[1184]?.("2026-03-29 01:02:03.123456+02")).toBe(
+      "2026-03-29 01:02:03.123456+02",
+    );
+    expect(parsers[1114]?.("2026-11-28 09:30:00")).toBe("2026-11-28 09:30:00");
   });
 
   it("sends temporal text that a JS Date cannot represent to Postgres unchanged", () => {
@@ -100,8 +113,8 @@ describe("postgresjs executor", () => {
     }
 
     expect(serializers[1082]?.("2000-01-01 BC")).toBe("2000-01-01 BC");
-    expect(serializers[1184]?.("2026-11-28 09:30:00+00")).toBe(
-      "2026-11-28T09:30:00.000Z",
+    expect(serializers[1184]?.("2026-03-29 01:02:03.123456+02")).toBe(
+      "2026-03-29 01:02:03.123456+02",
     );
     expect(serializers[1114]?.(new Date("2026-11-28T09:30:00.000Z"))).toBe(
       "2026-11-28T09:30:00.000Z",
@@ -254,7 +267,125 @@ describe("postgresjs executor", () => {
       date_col: "2025-01-01",
       id: 1,
       timestamp_col: "2025-01-01T00:00:00.000Z",
-      timestamptz_col: new Date("2025-01-01T01:00:00.000Z"),
+      timestamptz_col: "2025-01-01T01:00:00.000Z",
+    });
+  });
+
+  it("normalizes timestamp and timestamptz text to canonical UTC with full fractional digits", async () => {
+    const { postgresjs, unsafe } = createPostgresJsMock();
+    const result = Object.assign(
+      [
+        {
+          id: 1,
+          ts: "2026-03-29 01:02:03.123456",
+          ts_list: ["2026-03-29 01:02:03.123456", "2026-03-29 01:02:03"],
+          ts_tz: "2026-03-29 01:02:03.123456+02",
+          ts_tz_whole_seconds: "2026-03-29 01:02:03+00",
+          ts_tz_trimmed: "2026-03-29 01:02:03.1",
+        },
+      ],
+      {
+        columns: [
+          { name: "id", type: 23 },
+          { name: "ts", type: 1114 },
+          { name: "ts_list", type: 1115 },
+          { name: "ts_tz", type: 1184 },
+          { name: "ts_tz_whole_seconds", type: 1184 },
+          { name: "ts_tz_trimmed", type: 1184 },
+        ],
+      },
+    );
+
+    unsafe.mockResolvedValue(result);
+
+    const executor = createPostgresJSExecutor(postgresjs);
+    const [error, rows] = await executor.execute({
+      parameters: [],
+      sql: "select 1",
+    });
+
+    expect(error).toBeNull();
+    expect(rows?.[0]).toEqual({
+      id: 1,
+      ts: "2026-03-29T01:02:03.123456Z",
+      ts_list: ["2026-03-29T01:02:03.123456Z", "2026-03-29T01:02:03Z"],
+      ts_tz: "2026-03-28T23:02:03.123456Z",
+      ts_tz_whole_seconds: "2026-03-29T01:02:03Z",
+      ts_tz_trimmed: "2026-03-29T01:02:03.1Z",
+    });
+  });
+
+  it("passes BC timestamp text through normalization unchanged", async () => {
+    const { postgresjs, unsafe } = createPostgresJsMock();
+    const result = Object.assign(
+      [
+        {
+          ts: "2000-01-01 00:00:00 BC",
+          ts_tz: "2000-01-01 00:00:00+00 BC",
+        },
+      ],
+      {
+        columns: [
+          { name: "ts", type: 1114 },
+          { name: "ts_tz", type: 1184 },
+        ],
+      },
+    );
+
+    unsafe.mockResolvedValue(result);
+
+    const executor = createPostgresJSExecutor(postgresjs);
+    const [error, rows] = await executor.execute({
+      parameters: [],
+      sql: "select 1",
+    });
+
+    expect(error).toBeNull();
+    expect(rows?.[0]).toEqual({
+      ts: "2000-01-01 00:00:00 BC",
+      ts_tz: "2000-01-01 00:00:00+00 BC",
+    });
+  });
+
+  it("normalizes results of transactional queries too", async () => {
+    const { begin, postgresjs, unsafe } = createPostgresJsMock({
+      beginImpl: (callback) =>
+        Promise.resolve(
+          callback({
+            unsafe: unsafe as unknown as (
+              sql: string,
+              parameters?: unknown,
+            ) => Promise<unknown>,
+          }),
+        ),
+    });
+    const result = Object.assign(
+      [
+        {
+          id: 1,
+          ts: "2026-03-29 01:02:03.123456",
+        },
+      ],
+      {
+        columns: [
+          { name: "id", type: 23 },
+          { name: "ts", type: 1114 },
+        ],
+      },
+    );
+
+    unsafe.mockResolvedValue(result);
+
+    const executor = createPostgresJSExecutor(postgresjs);
+    const [error, results] = await executor.executeTransaction!([
+      { parameters: [], sql: "select * from invoices" },
+    ]);
+
+    expect(error).toBeNull();
+    expect(begin).toHaveBeenCalledTimes(1);
+    expect(results?.[0]?.[0]).toEqual({
+      id: 1,
+      ts: "2026-03-29T01:02:03.123456Z",
     });
   });
 

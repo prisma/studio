@@ -1,4 +1,4 @@
-import dayjs from "dayjs";
+import dayjs, { type Dayjs } from "dayjs";
 import localeData from "dayjs/plugin/localeData";
 import { useEffect, useMemo } from "react";
 
@@ -54,14 +54,25 @@ function getLocalUtcOffsetLabel(date: Date = new Date()): string {
 }
 
 /**
- * Formats a value for change detection. Text dayjs cannot parse, such as
+ * Builds the text used to decide whether an edit changed the value. The
+ * formatted instant hides digits beyond milliseconds, so the full
+ * fractional-seconds text from the value replaces the `SSS` token to keep
+ * sub-millisecond edits detectable. Text dayjs cannot parse, such as
  * Postgres's `infinity` and `-infinity`, is compared as typed so switching
  * between two such values still counts as a change.
  */
-function formatComparableDateValue(value: string, format: string): string {
+function getComparableDateValue(value: string, format: string): string {
   const date = dayjs(value);
 
-  return date.isValid() ? date.format(format) : value.trim();
+  if (!date.isValid()) {
+    return value.trim();
+  }
+
+  const fraction = /\.\d+/.exec(value)?.[0];
+
+  return fraction
+    ? date.format(format.replace("SSS", fraction.slice(1)))
+    : date.format(format);
 }
 
 export function DateInput(props: DateInputProps) {
@@ -143,6 +154,19 @@ export function DateInput(props: DateInputProps) {
   const hasTimePrecision = group === "time" || format.includes(":");
   const localTimezoneLabel = useMemo(() => getLocalUtcOffsetLabel(), []);
 
+  /**
+   * Calendar and time-part edits rebuild the value from a dayjs object,
+   * which cannot hold digits beyond milliseconds. Keeping the fractional
+   * seconds of the current text preserves them across such edits.
+   */
+  const formatWithStoredFraction = (date: Dayjs): string => {
+    const fraction = /\.\d+/.exec(inputValue)?.[0];
+
+    return fraction
+      ? date.format(format.replace("SSS", fraction.slice(1)))
+      : date.format(format);
+  };
+
   const handleOnChange = (event: React.ChangeEvent<HTMLInputElement>) => {
     baseHandleOnChange(event);
 
@@ -199,7 +223,7 @@ export function DateInput(props: DateInputProps) {
 
     setSelectedDate(newSelectedNativeDate);
     setCurrentMonth(newSelectedNativeDate);
-    setValue(newSelectedDate.format(format));
+    setValue(formatWithStoredFraction(newSelectedDate));
   };
 
   const { handleCancel, handleKeyDown, handleSave } = usePopoverActions({
@@ -208,8 +232,8 @@ export function DateInput(props: DateInputProps) {
       const formattedInputValue =
         !inputValue && isRequired && !fkColumn
           ? getDate0(format)
-          : formatComparableDateValue(inputValue, format);
-      const formattedValue = formatComparableDateValue(valueAsString, format);
+          : getComparableDateValue(inputValue, format);
+      const formattedValue = getComparableDateValue(valueAsString, format);
 
       if (formattedInputValue !== formattedValue) {
         onSubmit(!inputValue ? emptyValue : inputValue);
@@ -287,7 +311,7 @@ export function DateInput(props: DateInputProps) {
       setCurrentMonth(newDate.toDate());
     }
 
-    setValue(newDate.format(format));
+    setValue(formatWithStoredFraction(newDate));
 
     if (newDateParts.year !== undefined)
       setYearValue(String(newDateParts.year));

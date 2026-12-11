@@ -164,6 +164,74 @@ describe("DateInput", () => {
     harness.cleanup();
   });
 
+  it("does not save a microsecond timestamp left unchanged", () => {
+    const onSubmit = vi.fn();
+    const harness = renderDateInput(
+      createColumn({ format: "YYYY-MM-DD HH:mm:ss.SSSZZ", group: "datetime" }),
+      { onSubmit, value: "2026-03-29T01:02:03.123456Z" },
+    );
+
+    typeAndPressEnter(harness.container, "2026-03-29T01:02:03.123456Z");
+
+    expect(onSubmit).not.toHaveBeenCalled();
+
+    harness.cleanup();
+  });
+
+  it("saves a sub-millisecond fractional edit", () => {
+    const onSubmit = vi.fn();
+    const harness = renderDateInput(
+      createColumn({ format: "YYYY-MM-DD HH:mm:ss.SSSZZ", group: "datetime" }),
+      { onSubmit, value: "2026-03-29T01:02:03.123456Z" },
+    );
+
+    typeAndPressEnter(harness.container, "2026-03-29 01:02:03.123457");
+
+    expect(onSubmit).toHaveBeenCalledWith("2026-03-29 01:02:03.123457");
+
+    harness.cleanup();
+  });
+
+  it("keeps the stored fractional seconds when a picker edit changes the time", () => {
+    const onSubmit = vi.fn();
+    const harness = renderDateInput(
+      createColumn({ format: "YYYY-MM-DD HH:mm:ss.SSSZZ", group: "datetime" }),
+      { onSubmit, value: "2026-03-29T01:02:03.123456Z" },
+    );
+
+    const secondInput = [
+      ...document.querySelectorAll<HTMLInputElement>('input[type="number"]'),
+    ].find((input) => input.value === "03");
+    const setNativeValue = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      "value",
+    )?.set;
+
+    if (!secondInput) {
+      throw new Error("Could not find the second input");
+    }
+
+    act(() => {
+      setNativeValue?.call(secondInput, "7");
+      secondInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+
+    const draftInput =
+      harness.container.querySelector<HTMLInputElement>('input[type="text"]');
+
+    expect(draftInput?.value).toBe("2026-03-29 01:02:07.123456+0000");
+
+    act(() => {
+      draftInput?.dispatchEvent(
+        new KeyboardEvent("keydown", { bubbles: true, key: "Enter" }),
+      );
+    });
+
+    expect(onSubmit).toHaveBeenCalledWith("2026-03-29 01:02:07.123456+0000");
+
+    harness.cleanup();
+  });
+
   it("marks the stored day as selected when opened normally", () => {
     const view = renderDateInput(
       createColumn({ format: "YYYY-MM-DD HH:mm:ss", group: "datetime" }),
