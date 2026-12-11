@@ -4816,18 +4816,25 @@ describe("TemporalGrpcBffClient security, correctness, and stability fixes", () 
     client.close();
   });
 
-  it("retains pending Activities from a newer snapshot when the cached Running list is older", async () => {
+  it("retains pending Activities and Workflow Task rows from a newer snapshot when the cached Running list is older", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-12-01T00:00:00.000Z"));
 
     const client = new TemporalGrpcBffClient({ address: "127.0.0.1:1" });
     let allCalls = 0;
+    let runningCalls = 0;
+    let resolveRunningRefresh: (() => void) | undefined;
+    const probedQueues: string[] = [];
 
     vi.spyOn(client, "unary").mockImplementation(((
       method: string,
       _req: unknown,
       _res: unknown,
-      request: { query?: string },
+      request: {
+        nextPageToken?: Uint8Array;
+        query?: string;
+        taskQueue?: { name?: string };
+      },
     ) => {
       if (method === "ListWorkflowExecutions") {
         if ((request.query ?? "") === "") {
@@ -4837,16 +4844,24 @@ describe("TemporalGrpcBffClient security, correctness, and stability fixes", () 
               executions: [{ ...execution("wf-new"), taskQueue: "orders" }],
             });
           }
-          // Later unfiltered scan exceeds the 10k copy budget.
+          // Later unfiltered scan advances distinct continuation tokens past 10k rows.
+          const pageNum = allCalls - 1;
           return Promise.resolve({
             executions: Array.from({ length: 1_000 }, (_, i) =>
-              execution(`wf-old-${i}`),
+              execution(`wf-old-${pageNum}-${i}`),
             ),
-            nextPageToken: Buffer.from("more"),
+            nextPageToken: Buffer.from(`page-${pageNum + 1}`),
           });
         }
-        // Running-only list cached at t=0 is empty (taken before wf-new started).
-        return Promise.resolve({ executions: [] });
+        runningCalls += 1;
+        if (runningCalls === 1) {
+          // Running-only list cached at t=0 is empty (taken before wf-new started).
+          return Promise.resolve({ executions: [] });
+        }
+        // Hold the stale-while-revalidate Running refresh open until listTaskQueues finishes.
+        return new Promise((resolve) => {
+          resolveRunningRefresh = () => resolve({ executions: [] });
+        });
       }
       if (method === "DescribeWorkflowExecution") {
         return Promise.resolve({
@@ -4865,6 +4880,136 @@ describe("TemporalGrpcBffClient security, correctness, and stability fixes", () 
               state: 1,
             },
           ],
+          pendingWorkflowTask: {
+            attempt: 1,
+            scheduledTime: {
+              nanos: 0,
+              seconds: Math.floor(
+                Date.parse("2026-11-30T23:59:00.000Z") / 1000,
+              ),
+            },
+            state: 1,
+          },
+        });
+      }
+      if (method === "ListSchedules") {
+        return Promise.resolve({ schedules: [] });
+      }
+      if (method === "DescribeTaskQueue") {
+        if (request.taskQueue?.name) {
+          probedQueues.push(request.taskQueue.name);
+        }
+        return Promise.resolve({ pollers: [] });
+      }
+      return Promise.resolve({});
+    }) as never);
+
+    try {
+      // t=0: prime an empty cached Running-only list (visFinishedAt = t0).
+      await client.matchingRuns("default", 'ExecutionStatus = "Running"');
+      // t=5s: wf-new is visible in the unfiltered list and recorded in attention-snapshot (describeStartedAt = t0+5s).
+      vi.advanceTimersByTime(5_000);
+      await client.getAttention("default");
+      // t=16s: trigger unfiltered background refresh and wait until it publishes value: null (>10k rows).
+      vi.advanceTimersByTime(11_000);
+      await client.matchingRuns("default", "");
+      for (let i = 0; i < 40; i++) {
+        await Promise.resolve();
+        const latestAll = await client.matchingRuns("default", "");
+        if (latestAll.value === null) {
+          break;
+        }
+      }
+      expect((await client.matchingRuns("default", "")).value).toBeNull();
+
+      const tq = await client.listTaskQueues("default");
+      expect(tq.complete).toBe(false);
+      const paymentsQueue = tq.queues.find((q) => q.name === "payments");
+      const ordersQueue = tq.queues.find((q) => q.name === "orders");
+      expect(paymentsQueue?.pendingActivityCount).toBe(1);
+      // Retained waiting Workflow Task creates its Task Queue row before probing without inventing workflow counts.
+      expect(ordersQueue).toBeDefined();
+      expect(ordersQueue?.health).toBe("stalled");
+      expect(ordersQueue?.activeWorkflowCount).toBe(0);
+      expect(probedQueues).toContain("orders");
+      expect(tq.activityObservation?.checkedRunning).toBe(1);
+      expect(tq.activityObservation?.totalRunning).toBe(1);
+    } finally {
+      resolveRunningRefresh?.();
+      client.close();
+    }
+  });
+
+  it("drops closed-run demand when visibility supersedes the run's Describe before the full snapshot finishes", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-01T00:00:00.000Z"));
+
+    const client = new TemporalGrpcBffClient({ address: "127.0.0.1:1" });
+    let allCalls = 0;
+    let resolveSlowDescribe: (() => void) | undefined;
+
+    vi.spyOn(client, "unary").mockImplementation(((
+      method: string,
+      _req: unknown,
+      _res: unknown,
+      request: {
+        execution?: { workflowId?: string };
+        query?: string;
+      },
+    ) => {
+      if (method === "ListWorkflowExecutions") {
+        if ((request.query ?? "") === "") {
+          allCalls += 1;
+          if (allCalls === 1) {
+            return Promise.resolve({
+              executions: [
+                { ...execution("wf-closing"), taskQueue: "orders" },
+                { ...execution("wf-slow"), taskQueue: "orders" },
+              ],
+            });
+          }
+          // At t=12s visibility confirms wf-closing is Completed while wf-slow is still Running.
+          return Promise.resolve({
+            executions: [
+              {
+                ...execution("wf-closing"),
+                status: "WORKFLOW_EXECUTION_STATUS_COMPLETED",
+                taskQueue: "orders",
+              },
+              { ...execution("wf-slow"), taskQueue: "orders" },
+            ],
+          });
+        }
+        return Promise.resolve({ executions: [] });
+      }
+      if (method === "DescribeWorkflowExecution") {
+        if (request.execution?.workflowId === "wf-closing") {
+          // Finishes at t=1s while wf-closing still had a pending Activity on payments.
+          return new Promise((resolve) => {
+            setTimeout(() => {
+              resolve({
+                pendingActivities: [
+                  {
+                    activityId: "act-stale",
+                    activityOptions: { taskQueue: { name: "payments" } },
+                    activityType: { name: "Charge" },
+                    attempt: 1,
+                    scheduledTime: {
+                      nanos: 0,
+                      seconds: Math.floor(
+                        Date.parse("2026-11-30T23:58:00.000Z") / 1000,
+                      ),
+                    },
+                    state: 1,
+                  },
+                ],
+              });
+            }, 1_000);
+          });
+        }
+        // Slow second Describe delays the overall attention snapshot takenAt until t=18s.
+        return new Promise((resolve) => {
+          resolveSlowDescribe = () => resolve({ pendingActivities: [] });
         });
       }
       if (method === "ListSchedules") {
@@ -4876,25 +5021,35 @@ describe("TemporalGrpcBffClient security, correctness, and stability fixes", () 
       return Promise.resolve({});
     }) as never);
 
-    // t=0: prime an empty cached Running-only list (takenAt = t0).
-    await client.matchingRuns("default", 'ExecutionStatus = "Running"');
-    // t=5s: wf-new is visible in the unfiltered list and recorded in attention-snapshot (takenAt = t0+5s).
-    vi.advanceTimersByTime(5_000);
-    await client.getAttention("default");
-    // t=16s: unfiltered scan grows past 10k (returns null); Task Queues falls back to
-    // the stale-while-revalidate Running list (takenAt = t0 < t0+5s snapshot).
-    vi.advanceTimersByTime(11_000);
-    await client.matchingRuns("default", "");
-    await Promise.resolve();
-    await Promise.resolve();
-    await Promise.resolve();
+    try {
+      const attentionPromise = client.getAttention("default");
+      // t=1s: wf-closing Describe finishes; wf-slow Describe stays pending.
+      await vi.advanceTimersByTimeAsync(1_000);
+      // t=12s: visibility refresh confirms wf-closing closed (visStartedAt=12s > wf-closing describeFinishedAt=1s).
+      await vi.advanceTimersByTimeAsync(11_000);
+      await client.matchingRuns("default", "");
+      for (let i = 0; i < 10; i++) {
+        await Promise.resolve();
+        const latest = await client.matchingRuns("default", "");
+        if (latest.value?.some((run) => run.status === "Completed")) {
+          break;
+        }
+      }
+      // t=18s: wf-slow Describe completes so runningSnapshot.takenAt=18s > visibility takenAt=12s.
+      await vi.advanceTimersByTimeAsync(6_000);
+      resolveSlowDescribe?.();
+      await attentionPromise;
 
-    const tq = await client.listTaskQueues("default");
-    const paymentsQueue = tq.queues.find((q) => q.name === "payments");
-    expect(paymentsQueue?.pendingActivityCount).toBe(1);
-    expect(tq.activityObservation?.checkedRunning).toBe(1);
-    expect(tq.activityObservation?.totalRunning).toBe(1);
-    client.close();
+      const tq = await client.listTaskQueues("default");
+      const paymentsQueue = tq.queues.find((q) => q.name === "payments");
+      expect(paymentsQueue?.pendingActivityCount ?? 0).toBe(0);
+      expect(tq.activityObservation?.status).toBe("partial");
+      expect(tq.activityObservation?.checkedRunning).toBe(1);
+      expect(tq.activityObservation?.totalRunning).toBe(1);
+    } finally {
+      resolveSlowDescribe?.();
+      client.close();
+    }
   });
 
   it("leaves reused Activity IDs unresolved when occurrence evidence does not match", async () => {
@@ -4997,23 +5152,36 @@ describe("TemporalGrpcBffClient security, correctness, and stability fixes", () 
         const body = JSON.parse(String(init?.body ?? "{}")) as {
           payloads: Array<{ data: string; metadata: Record<string, string> }>;
         };
-        // First 2 codec calls succeed quickly; the next 4 stay in flight until the 20s deadline.
-        if (callCount <= 2) {
-          return Promise.resolve(
-            Response.json({
-              payloads: [
-                {
-                  data: body.payloads[0]!.data,
-                  metadata: {
-                    encoding:
-                      Buffer.from("binary/encrypted").toString("base64"),
-                  },
-                },
-              ],
-            }),
-          );
-        }
         const signal = init?.signal as AbortSignal | undefined;
+        // Waves 1 (calls 1-4) and 2 (calls 5-8) take 6s each so wave 3 (calls 9-12)
+        // starts at t=12s with individual 10s timeouts at t=22s (> 20s aggregate budget).
+        if (callCount <= 8) {
+          return new Promise<Response>((resolve, reject) => {
+            const timer = setTimeout(() => {
+              resolve(
+                Response.json({
+                  payloads: [
+                    {
+                      data: body.payloads[0]!.data,
+                      metadata: {
+                        encoding:
+                          Buffer.from("binary/encrypted").toString("base64"),
+                      },
+                    },
+                  ],
+                }),
+              );
+            }, 6_000);
+            signal?.addEventListener("abort", () => {
+              clearTimeout(timer);
+              reject(
+                signal.reason instanceof Error
+                  ? signal.reason
+                  : new Error("aborted"),
+              );
+            });
+          });
+        }
         if (signal) {
           activeSignals.push(signal);
         }
@@ -5038,11 +5206,14 @@ describe("TemporalGrpcBffClient security, correctness, and stability fixes", () 
 
     try {
       let caughtError: unknown;
+      const memo = Object.fromEntries(
+        Array.from({ length: 13 }, (_, i) => [`k${i}`, i]),
+      );
       const settled = client
         .startWorkflow("default", {
           args: [],
-          // 7 keys: 2 succeed, 4 hang in flight (bounded concurrency 4), 1 stays queued.
-          memo: { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7 },
+          // 13 keys: 8 succeed across two 6s waves, 4 stay active across the 20s deadline, 1 stays queued.
+          memo,
           taskQueue: "orders",
           workflowId: "wf-memo-timeout",
           workflowType: "Order",
@@ -5051,13 +5222,20 @@ describe("TemporalGrpcBffClient security, correctness, and stability fixes", () 
           caughtError = error;
         });
 
-      await vi.advanceTimersByTimeAsync(21_000);
+      // Just before 20s: waves 1 & 2 have completed, wave 3 (4 requests) is still active, 13th is queued.
+      await vi.advanceTimersByTimeAsync(19_900);
+      expect(caughtError).toBeUndefined();
+      expect(fetchSpy).toHaveBeenCalledTimes(12);
+      expect(activeSignals).toHaveLength(4);
+      expect(activeSignals.every((signal) => !signal.aborted)).toBe(true);
+
+      // Crossing the 20s aggregate deadline aborts all 4 active requests with 504 and skips the 13th key.
+      await vi.advanceTimersByTimeAsync(200);
       await settled;
       expect(caughtError).toBeInstanceOf(Error);
-      expect((caughtError as Error).message).toMatch(/deadline|timed out/i);
-      // 2 succeeded + 4 hung in flight = 6 dispatched; the 7th queued key never started.
-      expect(fetchSpy).toHaveBeenCalledTimes(6);
-      expect(activeSignals).toHaveLength(4);
+      expect((caughtError as { httpStatus?: number }).httpStatus).toBe(504);
+      expect((caughtError as Error).message).toMatch(/20s aggregate deadline/i);
+      expect(fetchSpy).toHaveBeenCalledTimes(12);
       expect(activeSignals.every((signal) => signal.aborted)).toBe(true);
       expect(unarySpy).not.toHaveBeenCalled();
     } finally {

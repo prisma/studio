@@ -807,6 +807,7 @@ interface Remembered<T> {
   fetchMs: number;
   incompleteReason?: "budget" | "repeated-token" | "too-many";
   snapshotId?: string;
+  startedAt?: number;
   takenAt: number;
   value: T;
 }
@@ -1672,6 +1673,7 @@ export class TemporalGrpcBffClient {
           const result: Remembered<T> = {
             fetchMs: Date.now() - startedAt,
             snapshotId: crypto.randomUUID().slice(0, 8),
+            startedAt,
             takenAt: Date.now(),
             value,
           };
@@ -1840,6 +1842,7 @@ export class TemporalGrpcBffClient {
         ? { incompleteReason: remembered.value.incompleteReason }
         : {}),
       snapshotId: remembered.snapshotId,
+      startedAt: remembered.startedAt,
       takenAt: remembered.takenAt,
       value: remembered.value.runs,
     };
@@ -2544,6 +2547,7 @@ export class TemporalGrpcBffClient {
   async #describeRunningSnapshot(namespace: string): Promise<
     Remembered<{
       checkedRunKeys: Set<string>;
+      checkedRunWindows: Map<string, { finishedAt: number; startedAt: number }>;
       checkedRunning: number;
       failedChecks: number;
       items: TemporalAttentionItem[];
@@ -2640,6 +2644,10 @@ export class TemporalGrpcBffClient {
         const now = Date.now();
         const deadline = now + ATTENTION_DESCRIBE_BUDGET_MS;
         const checkedRunKeys = new Set<string>();
+        const checkedRunWindows = new Map<
+          string,
+          { finishedAt: number; startedAt: number }
+        >();
         let succeededDescribes = 0;
         let failedDescribes = 0;
         let skippedByBudget = 0;
@@ -2691,6 +2699,7 @@ export class TemporalGrpcBffClient {
             }
 
             let described: proto.temporal.api.workflowservice.v1.DescribeWorkflowExecutionResponse | null;
+            const describeStartedAt = Date.now();
             try {
               described = await this.unary(
                 "DescribeWorkflowExecution",
@@ -2707,9 +2716,15 @@ export class TemporalGrpcBffClient {
               failedDescribes++;
               return;
             }
+            const describeFinishedAt = Date.now();
 
             succeededDescribes++;
-            checkedRunKeys.add(`${run.workflowId}\0${run.runId}`);
+            const runKey = `${run.workflowId}\0${run.runId}`;
+            checkedRunKeys.add(runKey);
+            checkedRunWindows.set(runKey, {
+              finishedAt: describeFinishedAt,
+              startedAt: describeStartedAt,
+            });
 
             const task = described.pendingWorkflowTask;
             const taskScheduledAt = decodeTimestampIso(task?.scheduledTime);
@@ -2759,7 +2774,6 @@ export class TemporalGrpcBffClient {
                     string,
                     {
                       activityType?: string;
-                      eventTimeMs?: number;
                       queueName: string;
                       scheduledCount: number;
                     }
@@ -2947,6 +2961,7 @@ export class TemporalGrpcBffClient {
         const failedChecks = failedDescribes + skippedByBudget;
         return {
           checkedRunKeys,
+          checkedRunWindows,
           checkedRunning: succeededDescribes,
           failedChecks,
           items,
@@ -5166,15 +5181,52 @@ export class TemporalGrpcBffClient {
         .map((run) => `${run.workflowId}\0${run.runId}`),
     );
     const observedRunningCount = visibleRunningKeys.size;
-    // Only treat runs omitted by visibleRunningKeys as closed when the complete
-    // list was taken no earlier than the snapshot being filtered; an older cached
-    // Running list can legitimately omit newly started runs in a newer snapshot.
-    const hasFreshCompleteRunningList =
-      counted !== null &&
-      (!runningSnapshot || counted.takenAt >= runningSnapshot.takenAt);
-    const isRunStillRunning = (workflowId: string, runId: string) =>
-      !hasFreshCompleteRunningList ||
-      visibleRunningKeys.has(`${workflowId}\0${runId}`);
+    const visStartedAt = counted
+      ? (counted.startedAt ?? counted.takenAt - counted.fetchMs)
+      : 0;
+    const visFinishedAt = counted ? counted.takenAt : 0;
+    const snapshotFallbackWindow = runningSnapshot
+      ? {
+          finishedAt: runningSnapshot.takenAt,
+          startedAt:
+            runningSnapshot.startedAt ??
+            runningSnapshot.takenAt - runningSnapshot.fetchMs,
+        }
+      : null;
+    // Compare the complete visibility scan interval [visStartedAt, visFinishedAt]
+    // against each affected run's Describe observation interval:
+    // - visStartedAt > describe.finishedAt => visibility ran strictly after Describe,
+    //   so omission confirms the run closed after Describe (drop stale demand).
+    // - visFinishedAt < describe.startedAt => visibility predates Describe (e.g. older
+    //   cached Running list), so keep the newer Describe's demand.
+    // - overlapping intervals => read order cannot establish which is newer; keep
+    //   demand and mark coverage partial.
+    const classifyMissingSnapshotRun = (
+      key: string,
+    ): "ambiguous" | "closed" | "predates" | "retained-incomplete" => {
+      if (counted === null) {
+        return "retained-incomplete";
+      }
+      const win =
+        snapshot?.checkedRunWindows.get(key) ?? snapshotFallbackWindow;
+      if (!win) {
+        return "ambiguous";
+      }
+      if (visStartedAt > win.finishedAt) {
+        return "closed";
+      }
+      if (visFinishedAt < win.startedAt) {
+        return "predates";
+      }
+      return "ambiguous";
+    };
+    const isRunStillRunning = (workflowId: string, runId: string) => {
+      const key = `${workflowId}\0${runId}`;
+      if (visibleRunningKeys.has(key)) {
+        return true;
+      }
+      return classifyMissingSnapshotRun(key) !== "closed";
+    };
     const activeSnapshotWorkflowTasks = (
       snapshot?.pendingWorkflowTasks ?? []
     ).filter((wfTask) => isRunStillRunning(wfTask.workflowId, wfTask.runId));
@@ -5203,27 +5255,48 @@ export class TemporalGrpcBffClient {
       }
       const hasUncheckedObservedRunning =
         checkedVisibleCount < observedRunningCount;
-      const hasStaleClosedSnapshotRun =
-        hasFreshCompleteRunningList &&
-        ([...snapshot.checkedRunKeys].some(
-          (key) => !visibleRunningKeys.has(key),
-        ) ||
-          activeSnapshotWorkflowTasks.length <
-            snapshot.pendingWorkflowTasks.length ||
-          activeSnapshotActivities.length < snapshot.pendingActivities.length);
-      const checkedRunning = hasFreshCompleteRunningList
-        ? checkedVisibleCount
-        : snapshot.checkedRunning;
-      const totalRunning = hasFreshCompleteRunningList
-        ? observedRunningCount
-        : snapshot.totalRunning;
+      let retainedSnapshotOnlyCount = 0;
+      let hasStaleClosedSnapshotRun = false;
+      let hasAmbiguousClosureOrder = false;
+      if (counted !== null) {
+        for (const key of snapshot.checkedRunKeys) {
+          if (visibleRunningKeys.has(key)) {
+            continue;
+          }
+          const disposition = classifyMissingSnapshotRun(key);
+          if (disposition === "closed") {
+            hasStaleClosedSnapshotRun = true;
+          } else {
+            retainedSnapshotOnlyCount += 1;
+            if (disposition === "ambiguous") {
+              hasAmbiguousClosureOrder = true;
+            }
+          }
+        }
+      }
+      if (
+        activeSnapshotWorkflowTasks.length <
+          snapshot.pendingWorkflowTasks.length ||
+        activeSnapshotActivities.length < snapshot.pendingActivities.length
+      ) {
+        hasStaleClosedSnapshotRun = true;
+      }
+      const checkedRunning =
+        counted !== null
+          ? checkedVisibleCount + retainedSnapshotOnlyCount
+          : snapshot.checkedRunning;
+      const totalRunning =
+        counted !== null
+          ? observedRunningCount + retainedSnapshotOnlyCount
+          : snapshot.totalRunning;
       const describeIncomplete =
         snapshot.failedChecks > 0 ||
         snapshot.totalRunningPartial ||
         checkedRunning < totalRunning ||
         observedRunningCount > snapshot.totalRunning ||
         hasUncheckedObservedRunning ||
-        hasStaleClosedSnapshotRun;
+        hasStaleClosedSnapshotRun ||
+        hasAmbiguousClosureOrder;
       const status: "complete" | "partial" | "unavailable" =
         totalRunning > 0 && checkedRunning === 0 && snapshot.failedChecks > 0
           ? "unavailable"
@@ -5339,16 +5412,22 @@ export class TemporalGrpcBffClient {
     const scheduledActivitiesByQueue = new Map<string, number>();
 
     for (const wfTask of activeSnapshotWorkflowTasks) {
+      const taskQueue = wfTask.taskQueue || "default";
+      if (wfTask.scheduledWaiting || wfTask.waitingForWorker) {
+        // Ensure a Task Queue row exists before poller probing when retained
+        // waiting Workflow Task demand names a queue absent from visibility rows.
+        ensureQueue(taskQueue);
+      }
       if (wfTask.scheduledWaiting) {
         scheduledWorkflowTasksByQueue.set(
-          wfTask.taskQueue,
-          (scheduledWorkflowTasksByQueue.get(wfTask.taskQueue) ?? 0) + 1,
+          taskQueue,
+          (scheduledWorkflowTasksByQueue.get(taskQueue) ?? 0) + 1,
         );
       }
       if (wfTask.waitingForWorker) {
         waitingWorkflowTasksByQueue.set(
-          wfTask.taskQueue,
-          (waitingWorkflowTasksByQueue.get(wfTask.taskQueue) ?? 0) + 1,
+          taskQueue,
+          (waitingWorkflowTasksByQueue.get(taskQueue) ?? 0) + 1,
         );
       }
     }
