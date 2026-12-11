@@ -387,3 +387,23 @@ describe("readTypedTemporal: Postgres range boundaries", () => {
     expect(readTypedTemporal("300000-01-01", "date").status).toBe("valid");
   });
 });
+
+describe("readTypedTemporal: CodeRabbit's range examples", () => {
+  it("keeps 4714 BC dates after 24 November editable", () => {
+    expect(readTypedTemporal("4714-12-01 BC", "date").status).toBe("valid");
+    expect(messageFor("4714-01-01 BC", "date")).toBe(
+      "Dates go back to 4714-11-24 BC.",
+    );
+  });
+
+  it("checks a timestamptz's year after its offset is applied", () => {
+    // 294277-01-01 00:00 at +15:00 is 294276-12-31 09:00 UTC.
+    expect(
+      readTypedTemporal("294277-01-01 00:00+15:00", "timestamptz").status,
+    ).toBe("valid");
+    // 294276-12-31 23:00 at -01:00 is 294277-01-01 00:00 UTC.
+    expect(messageFor("294276-12-31 23:00-01:00", "timestamptz")).toBe(
+      "Years go up to 294276.",
+    );
+  });
+});
