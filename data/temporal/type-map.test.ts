@@ -1058,6 +1058,23 @@ describe("type-map edge cases", () => {
     expect(fiveSlots.map((item) => item.workflowId)).toContain(
       "run-progressed",
     );
+
+    // When more statuses exist than `limit` can hold, keep a reserved slot for a progressed open run.
+    const fiveStatuses = [
+      { ...execution("done-1", "Completed", sec(100)), historyLength: 10 },
+      { ...execution("fail-1", "Failed", sec(99)), historyLength: 10 },
+      { ...execution("timeout-1", "TimedOut", sec(98)), historyLength: 10 },
+      { ...execution("cancel-1", "Canceled", sec(97)), historyLength: 10 },
+      {
+        ...execution("run-progressed", "Running", sec(10)),
+        historyLength: 200,
+      },
+    ];
+    const fourOfFive = pickTypeMapSample(fiveStatuses, 4);
+    expect(fourOfFive).toHaveLength(4);
+    expect(fourOfFive.map((item) => item.workflowId)).toContain(
+      "run-progressed",
+    );
   });
 
   it("compares candidateCount against sampleSize in nextTypeMapSampleSize", () => {

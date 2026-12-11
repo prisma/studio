@@ -84,7 +84,8 @@ export function formatScheduleSpecSummary(
   const componentKinds =
     Number(hasCron) +
     Number(hasInterval) +
-    Number(hasStructuredCal || hasLegacyCal);
+    Number(hasStructuredCal) +
+    Number(hasLegacyCal);
 
   if (componentKinds > 1 || hasExclusions) {
     return "Custom schedule";

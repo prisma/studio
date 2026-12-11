@@ -314,15 +314,22 @@ export function TemporalTaskQueuesView(props: TemporalTaskQueuesViewProps) {
   );
 }
 
+const DEFAULT_UNAVAILABLE_COUNT_TITLE =
+  "Not counted: the namespace holds more runs than Studio copies";
+const ACTIVITY_OBSERVATION_UNAVAILABLE_TITLE =
+  "Not counted: Activity observation is unavailable for running workflows";
+
 function CountCell(props: {
   className?: string;
   emphasize?: boolean;
   /** Opens the counted runs in the Workflows screen. */
   href?: string;
+  /** Explanation shown when `value` is null. */
+  unavailableTitle?: string;
   /** Null when the count is not known. */
   value: number | null;
 }) {
-  const { href, value } = props;
+  const { href, unavailableTitle, value } = props;
   const text = value === null ? "—" : value.toLocaleString("en-US");
 
   return (
@@ -336,7 +343,7 @@ function CountCell(props: {
       )}
       title={
         value === null
-          ? "Not counted: the namespace holds more runs than Studio copies"
+          ? (unavailableTitle ?? DEFAULT_UNAVAILABLE_COUNT_TITLE)
           : undefined
       }
     >
@@ -493,6 +500,7 @@ function TaskQueueRow(props: {
         />
         <CountCell
           emphasize
+          unavailableTitle={ACTIVITY_OBSERVATION_UNAVAILABLE_TITLE}
           value={activityCountsUnavailable ? null : queue.retryingWorkflowCount}
         />
         <CountCell
@@ -502,6 +510,7 @@ function TaskQueueRow(props: {
         />
         <CountCell
           emphasize
+          unavailableTitle={ACTIVITY_OBSERVATION_UNAVAILABLE_TITLE}
           value={activityCountsUnavailable ? null : queue.pendingActivityCount}
         />
         <TableCell className="px-2 py-2">

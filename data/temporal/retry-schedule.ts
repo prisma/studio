@@ -352,9 +352,13 @@ export function projectActivityRetrySchedule(args: {
     };
   }
 
+  const isConstantBackoff =
+    Math.max(1, policy?.backoffCoefficient ?? DEFAULT_BACKOFF_COEFFICIENT) ===
+    1;
+
   if (effectiveMaxAttempts === 0 && deadlineMs !== undefined) {
     const nextStep = backoffIntervalMs(cursorAttempt + 1, policy);
-    const maxStep = maxBackoffIntervalMs(policy);
+    const maxStep = isConstantBackoff ? nextStep : maxBackoffIntervalMs(policy);
     const remaining =
       nextStep > 0 && nextStep === maxStep && cursorMs <= deadlineMs
         ? walked + Math.floor((deadlineMs - cursorMs) / nextStep) + 1
@@ -376,7 +380,7 @@ export function projectActivityRetrySchedule(args: {
       effectiveMaxAttempts - cursorAttempt,
     );
     const nextStep = backoffIntervalMs(cursorAttempt + 1, policy);
-    const maxStep = maxBackoffIntervalMs(policy);
+    const maxStep = isConstantBackoff ? nextStep : maxBackoffIntervalMs(policy);
     const minFinalAtMs = cursorMs + remainingAfterCursor * nextStep;
     const maxFinalAtMs = cursorMs + remainingAfterCursor * maxStep;
 

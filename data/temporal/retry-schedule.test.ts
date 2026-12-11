@@ -305,6 +305,51 @@ describe("projectActivityRetrySchedule", () => {
     });
     expect(unlimitedUnsaturated.givesUpReason).toBe("schedule-to-close");
     expect(unlimitedUnsaturated.remainingAttempts).toBeNull();
+
+    // Constant backoff with a fractional initialIntervalMs uses the walked interval past maxWalk.
+    const fractionalUnlimited = projectActivityRetrySchedule({
+      attempt: 1,
+      expirationTimeIso: new Date(BASE + 600_000).toISOString(),
+      maximumAttempts: 0,
+      nowMs: BASE,
+      policy: {
+        backoffCoefficient: 1,
+        initialIntervalMs: 1_000.25,
+      },
+      state: "Started",
+    });
+    expect(fractionalUnlimited.givesUpReason).toBe("schedule-to-close");
+    expect(fractionalUnlimited.givesUpAtMs).toBe(BASE + 600_000);
+    expect(fractionalUnlimited.remainingAttempts).toBe(600);
+
+    const fractionalExactCap = projectActivityRetrySchedule({
+      attempt: 1,
+      expirationTimeIso: new Date(BASE + 600_000).toISOString(),
+      maximumAttempts: 601,
+      nowMs: BASE,
+      policy: {
+        backoffCoefficient: 1,
+        initialIntervalMs: 1_000.25,
+      },
+      state: "Started",
+    });
+    expect(fractionalExactCap.givesUpReason).toBe("max-attempts");
+    expect(fractionalExactCap.remainingAttempts).toBe(600);
+
+    const fractionalDeadlineCap = projectActivityRetrySchedule({
+      attempt: 1,
+      expirationTimeIso: new Date(BASE + 600_000).toISOString(),
+      maximumAttempts: 700,
+      nowMs: BASE,
+      policy: {
+        backoffCoefficient: 1,
+        initialIntervalMs: 1_000.25,
+      },
+      state: "Started",
+    });
+    expect(fractionalDeadlineCap.givesUpReason).toBe("schedule-to-close");
+    expect(fractionalDeadlineCap.givesUpAtMs).toBe(BASE + 600_000);
+    expect(fractionalDeadlineCap.remainingAttempts).toBe(600);
   });
 
   it("keeps remainingAttempts consistent and avoids attaching deadline to max-attempts when paused", () => {

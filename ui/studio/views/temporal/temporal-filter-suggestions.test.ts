@@ -171,6 +171,17 @@ describe("suggestListFilter", () => {
         suggest('TaskQueue = "bi| AND WorkflowType = "order\\"1"')?.items[0],
       ),
     ).toBe('TaskQueue = "billing"| AND WorkflowType = "order\\"1"');
+    expect(
+      marked(suggest('TaskQueue = "bi| AND WorkflowType = "')?.items[0]),
+    ).toBe('TaskQueue = "billing"| AND WorkflowType = "');
+  });
+
+  it("replaces a closed current value even when a later clause has an unclosed quote", () => {
+    expect(
+      marked(
+        suggest('TaskQueue = "bi| old" AND WorkflowType = "ord')?.items[0],
+      ),
+    ).toBe('TaskQueue = "billing"| AND WorkflowType = "ord');
   });
 
   it("replaces the rest of a joiner when completing mid-token", () => {

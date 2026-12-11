@@ -170,11 +170,14 @@ describe("TemporalTaskQueuesView", () => {
     expect(filterOf(row.querySelector("a"))).toBe(
       'TaskQueue = "billing" AND ExecutionStatus = "Running"',
     );
-    expect(
-      [...row.querySelectorAll("td")].filter(
-        (cell) => cell.textContent === "—",
-      ),
-    ).toHaveLength(2);
+    const unknownCells = [...row.querySelectorAll("td")].filter(
+      (cell) => cell.textContent === "—",
+    );
+    expect(unknownCells).toHaveLength(2);
+    expect(unknownCells.map((cell) => cell.getAttribute("title"))).toEqual([
+      "Not counted: the namespace holds more runs than Studio copies",
+      "Not counted: the namespace holds more runs than Studio copies",
+    ]);
     expect(note.textContent).toContain("The newest 8 of 412 running runs.");
     expect(filterOf(note.querySelector("a"))).toBe(
       'TaskQueue = "billing" AND ExecutionStatus = "Running"',
@@ -258,5 +261,30 @@ describe("TemporalTaskQueuesView", () => {
     expect(
       container.querySelectorAll("time[datetime='2026-11-23T10:00:00.000Z']"),
     ).toHaveLength(8);
+  });
+
+  it("explains unavailable Activity counts with an Activity-observation tooltip", () => {
+    const container = renderView({
+      activityObservation: {
+        checkedRunning: 0,
+        failedChecks: 412,
+        status: "unavailable",
+        totalRunning: 412,
+      },
+      complete: true,
+      queues: [billing({})],
+    });
+    const row = container.querySelector(
+      '[data-testid="temporal-queue-row-billing"]',
+    )!;
+    const unknownCells = [...row.querySelectorAll("td")].filter(
+      (cell) => cell.textContent === "—",
+    );
+
+    expect(unknownCells).toHaveLength(2);
+    expect(unknownCells.map((cell) => cell.getAttribute("title"))).toEqual([
+      "Not counted: Activity observation is unavailable for running workflows",
+      "Not counted: Activity observation is unavailable for running workflows",
+    ]);
   });
 });

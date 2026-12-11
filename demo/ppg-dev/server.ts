@@ -41,8 +41,10 @@ import {
 import {
   buildTemporalSessionSetCookieHeader,
   handleTemporalBffRequest,
+  hasValidTemporalSessionCookie,
+  isTemporalBffAccessAllowed,
   isTemporalBffRequestAuthenticated,
-  TEMPORAL_BFF_SESSION_COOKIE,
+  isTemporalBffSecureRequest,
 } from "./temporal-bff-router";
 import {
   type DemoTemporalRuntime,
@@ -467,13 +469,13 @@ async function handleRequest(
     if (
       temporalAuthRequired &&
       temporalAuthed &&
-      !request.headers
-        .get("cookie")
-        ?.includes(`${TEMPORAL_BFF_SESSION_COOKIE}=`)
+      !hasValidTemporalSessionCookie(
+        request,
+        temporalBffToken,
+        TEMPORAL_SESSION_SECRET,
+      )
     ) {
-      const secure =
-        url.protocol === "https:" ||
-        request.headers.get("x-forwarded-proto")?.toLowerCase() === "https";
+      const secure = isTemporalBffSecureRequest(request, url);
       headers.set(
         "Set-Cookie",
         buildTemporalSessionSetCookieHeader(temporalBffToken, {
@@ -486,7 +488,12 @@ async function handleRequest(
   }
 
   if (url.pathname === "/api/config") {
-    const exposeTemporal = Boolean(temporalRuntime) && temporalAuthed;
+    const exposeTemporal =
+      Boolean(temporalRuntime) &&
+      (await isTemporalBffAccessAllowed(request, url, {
+        peerAddress,
+        sessionSecret: TEMPORAL_SESSION_SECRET,
+      }));
     return Response.json(
       buildDemoConfig({
         aiEnabled: AI_ENABLED,

@@ -152,6 +152,27 @@ describe("suggestInputCompletions", () => {
     const preservedColonValue = suggest('[{"pl\\|": ":old"}]');
     expect(preservedColonValue.taken).toBe('[{"plan": ":old"}]');
     expect(JSON.parse(preservedColonValue.taken)).toEqual([{ plan: ":old" }]);
+
+    const preservedColonNumberValue = suggest('[{"pl\\|": ":123"}]');
+    expect(preservedColonNumberValue.taken).toBe('[{"plan": ":123"}]');
+    expect(JSON.parse(preservedColonNumberValue.taken)).toEqual([
+      { plan: ":123" },
+    ]);
+
+    // Escaped quotes inside a valid JSON key replace the entire key up to its real colon.
+    const escapedKeyWithNumber = suggest('[{"pl\\|":old": 3}]');
+    expect(escapedKeyWithNumber.taken).toBe('[{"plan": 3}]');
+    expect(JSON.parse(escapedKeyWithNumber.taken)).toEqual([{ plan: 3 }]);
+
+    const escapedKeyWithString = suggest('[{"pl\\|":old": "val"}]');
+    expect(escapedKeyWithString.taken).toBe('[{"plan": "val"}]');
+    expect(JSON.parse(escapedKeyWithString.taken)).toEqual([{ plan: "val" }]);
+
+    const escapedKeyWithNumericSuffix = suggest('[{"pl\\|":123": 4}]');
+    expect(escapedKeyWithNumericSuffix.taken).toBe('[{"plan": 4}]');
+    expect(JSON.parse(escapedKeyWithNumericSuffix.taken)).toEqual([
+      { plan: 4 },
+    ]);
   });
 
   it("ignores samples containing $binaryPayload or $encodedPayload markers", () => {

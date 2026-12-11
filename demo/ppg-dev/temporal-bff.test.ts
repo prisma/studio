@@ -1,3 +1,4 @@
+import * as grpc from "@grpc/grpc-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -5,7 +6,13 @@ import {
   isWorkflowSortField,
   TemporalGrpcBffClient,
 } from "./temporal-bff";
-import { handleTemporalBffRequest } from "./temporal-bff-router";
+import {
+  createTemporalSessionCookieToken,
+  handleTemporalBffRequest,
+  hasValidTemporalSessionCookie,
+  isTemporalBffAccessAllowed,
+  TEMPORAL_BFF_SESSION_COOKIE,
+} from "./temporal-bff-router";
 import {
   decodeDurationSeconds,
   formatScheduleSpecSummary,
@@ -1873,6 +1880,30 @@ describe("temporal-bff-schedules projection fixes", () => {
         interval: [{ interval: { seconds: 60 } }],
       } as never),
     ).toBe("Custom schedule");
+
+    // Mixed structured + legacy calendar representations combine schedules and must be Custom schedule.
+    expect(
+      formatScheduleSpecSummary({
+        calendar: [{ hour: "0" }],
+        structuredCalendar: [
+          {
+            dayOfMonth: [{ end: 31, start: 1 }],
+            dayOfWeek: [{ end: 6 }],
+            hour: [{ end: 12, start: 12 }],
+            minute: [{ end: 0, start: 0 }],
+            month: [{ end: 12, start: 1 }],
+            second: [{ end: 0, start: 0 }],
+          },
+        ],
+      } as never),
+    ).toBe("Custom schedule");
+
+    // Multiple calendars of one representation still preserve the count label.
+    expect(
+      formatScheduleSpecSummary({
+        calendar: [{ hour: "0" }, { hour: "12" }],
+      } as never),
+    ).toBe("2 calendars");
   });
 });
 
@@ -2102,6 +2133,179 @@ describe("handleTemporalBffRequest validation and security", () => {
       },
     );
     expect(cookieCsrfRes.status).toBe(403);
+  });
+
+  it("validates session cookies against current secret, enforces discovery access policy, and supports sign-in behind a TLS proxy", async () => {
+    const client = createClient();
+    vi.spyOn(client, "getCapabilities").mockResolvedValue({
+      address: "127.0.0.1:1",
+    } as never);
+
+    // Stale cookie from an earlier process secret fails validation even with matching cookie name.
+    const staleCookie = `${TEMPORAL_BFF_SESSION_COOKIE}=${createTemporalSessionCookieToken("bff-secret", "old-secret")}`;
+    const freshCookie = `${TEMPORAL_BFF_SESSION_COOKIE}=${createTemporalSessionCookieToken("bff-secret", "new-secret")}`;
+    const staleBearerReq = new Request("http://localhost:4310/", {
+      headers: {
+        authorization: "Bearer bff-secret",
+        cookie: staleCookie,
+      },
+    });
+    expect(
+      hasValidTemporalSessionCookie(staleBearerReq, "bff-secret", "new-secret"),
+    ).toBe(false);
+    expect(
+      hasValidTemporalSessionCookie(
+        new Request("http://localhost:4310/", {
+          headers: { cookie: freshCookie },
+        }),
+        "bff-secret",
+        "new-secret",
+      ),
+    ).toBe(true);
+    expect(
+      hasValidTemporalSessionCookie(
+        new Request("http://localhost:4310/"),
+        "bff-secret",
+        "new-secret",
+      ),
+    ).toBe(false);
+
+    // /api/config discovery policy matches router access decisions.
+    const configUrl = new URL("http://192.168.1.50:4310/api/config");
+    expect(
+      await isTemporalBffAccessAllowed(new Request(configUrl), configUrl, {
+        peerAddress: "192.168.1.10",
+      }),
+    ).toBe(false);
+    expect(
+      await isTemporalBffAccessAllowed(new Request(configUrl), configUrl, {
+        peerAddress: "127.0.0.1",
+      }),
+    ).toBe(true);
+    expect(
+      await isTemporalBffAccessAllowed(
+        new Request(configUrl, {
+          headers: { authorization: "Bearer bff-secret" },
+        }),
+        configUrl,
+        { authToken: "bff-secret", peerAddress: "192.168.1.10" },
+      ),
+    ).toBe(true);
+
+    // Browser form sign-in behind a TLS-terminating reverse proxy (internal http URL, public https Origin).
+    const internalSessionUrl = new URL(
+      "http://127.0.0.1:4310/api/temporal/v1/session",
+    );
+    const proxiedLoginRes = await handleTemporalBffRequest(
+      client,
+      new Request(internalSessionUrl, {
+        body: "token=bff-secret",
+        headers: {
+          "content-type": "application/x-www-form-urlencoded",
+          origin: "https://studio.example.com",
+          "x-forwarded-host": "studio.example.com",
+          "x-forwarded-proto": "https",
+        },
+        method: "POST",
+      }),
+      "/v1/session",
+      internalSessionUrl,
+      {
+        authToken: "bff-secret",
+        peerAddress: "127.0.0.1",
+        sessionSecret: "proxy-secret",
+      },
+    );
+    expect(proxiedLoginRes.status).toBe(303);
+    expect(proxiedLoginRes.headers.get("location")).toBe("/");
+    expect(proxiedLoginRes.headers.get("set-cookie")).toContain("Secure");
+
+    // Forwarded RFC 7239 header also works for same-origin sign-in.
+    const rfcForwardedLoginRes = await handleTemporalBffRequest(
+      client,
+      new Request(internalSessionUrl, {
+        body: JSON.stringify({ token: "bff-secret" }),
+        headers: {
+          "content-type": "application/json",
+          forwarded: 'for=203.0.113.5;proto=https;host="studio.example.com"',
+          origin: "https://studio.example.com",
+        },
+        method: "POST",
+      }),
+      "/v1/session",
+      internalSessionUrl,
+      {
+        authToken: "bff-secret",
+        peerAddress: "127.0.0.1",
+        sessionSecret: "proxy-secret",
+      },
+    );
+    expect(rfcForwardedLoginRes.status).toBe(200);
+
+    // Explicit publicOrigin allows sign-in even without forwarded headers, and blocks mismatched origins.
+    const publicOriginLoginRes = await handleTemporalBffRequest(
+      client,
+      new Request(internalSessionUrl, {
+        body: JSON.stringify({ token: "bff-secret" }),
+        headers: {
+          "content-type": "application/json",
+          origin: "https://public.example.com",
+        },
+        method: "POST",
+      }),
+      "/v1/session",
+      internalSessionUrl,
+      {
+        authToken: "bff-secret",
+        peerAddress: "127.0.0.1",
+        publicOrigin: "https://public.example.com",
+        sessionSecret: "proxy-secret",
+      },
+    );
+    expect(publicOriginLoginRes.status).toBe(200);
+
+    // Cross-origin and scheme-downgraded requests behind the proxy are still rejected with 403.
+    const evilProxiedRes = await handleTemporalBffRequest(
+      client,
+      new Request(internalSessionUrl, {
+        body: "token=bff-secret",
+        headers: {
+          "content-type": "application/x-www-form-urlencoded",
+          origin: "https://evil.example",
+          "x-forwarded-host": "studio.example.com",
+          "x-forwarded-proto": "https",
+        },
+        method: "POST",
+      }),
+      "/v1/session",
+      internalSessionUrl,
+      {
+        authToken: "bff-secret",
+        peerAddress: "127.0.0.1",
+      },
+    );
+    expect(evilProxiedRes.status).toBe(403);
+
+    const downgradeProxiedRes = await handleTemporalBffRequest(
+      client,
+      new Request(internalSessionUrl, {
+        body: "token=bff-secret",
+        headers: {
+          "content-type": "application/x-www-form-urlencoded",
+          origin: "http://studio.example.com",
+          "x-forwarded-host": "studio.example.com",
+          "x-forwarded-proto": "https",
+        },
+        method: "POST",
+      }),
+      "/v1/session",
+      internalSessionUrl,
+      {
+        authToken: "bff-secret",
+        peerAddress: "127.0.0.1",
+      },
+    );
+    expect(downgradeProxiedRes.status).toBe(403);
   });
 
   it("returns 400 for malformed path params, malformed JSON, and invalid workflow mutations", async () => {
@@ -3851,12 +4055,21 @@ describe("TemporalGrpcBffClient security, correctness, and stability fixes", () 
       if (method === "ListSchedules") {
         listScheduleCalls++;
         listTimeouts.push(timeoutMs ?? 0);
-        // Simulate each page taking 12s: page 1 succeeds, page 2 exhausts the single 20s deadline, page 3 must not run.
-        vi.advanceTimersByTime(12_000);
-        return Promise.resolve({
-          nextPageToken: Buffer.from(`sched-page-${listScheduleCalls + 1}`),
-          schedules: [{ scheduleId: `s-${listScheduleCalls}` }],
-        });
+        // Simulate page 1 taking 12s (within 15s per-RPC and 20s aggregate budget);
+        // page 2 receives the remaining 8s budget and rejects at that deadline.
+        if (listScheduleCalls === 1) {
+          vi.advanceTimersByTime(12_000);
+          return Promise.resolve({
+            nextPageToken: Buffer.from(`sched-page-${listScheduleCalls + 1}`),
+            schedules: [{ scheduleId: `s-${listScheduleCalls}` }],
+          });
+        }
+        vi.advanceTimersByTime(timeoutMs ?? 0);
+        return Promise.reject(
+          Object.assign(new Error("DEADLINE_EXCEEDED"), {
+            code: grpc.status.DEADLINE_EXCEEDED,
+          }),
+        );
       }
       if (method === "DescribeSchedule") {
         return Promise.resolve({
@@ -3892,7 +4105,7 @@ describe("TemporalGrpcBffClient security, correctness, and stability fixes", () 
     };
 
     expect(listScheduleCalls).toBe(2);
-    expect(listTimeouts[1]!).toBeLessThan(listTimeouts[0]!);
+    expect(listTimeouts).toEqual([15_000, 8_000]);
     expect(tq.schedulesComplete).toBe(false);
     expect(tq.queues.find((q) => q.name === "billing")?.scheduleCount).toBe(1);
     expect(tq.activityObservation).toMatchObject({
@@ -4005,16 +4218,17 @@ describe("TemporalGrpcBffClient security, correctness, and stability fixes", () 
     // Fill both list visibility slots.
     const hold1 = client.matchingRuns("default", "hold-1");
     const hold2 = client.matchingRuns("default", "hold-2");
-    // Queue a third scan behind the two occupied slots.
+    // Queue a third scan (with 20s budget) and a fourth normal list behind it.
     const queued = client.matchingRuns("default", "queued-scan");
+    const behind = client.listWorkflows({
+      includeCounts: false,
+      namespace: "default",
+      query: "after-expired",
+    });
 
-    // Advance past MATCHING_RUNS_DEADLINE_MS (20s) before releasing the slots.
-    vi.advanceTimersByTime(21_000);
-    for (const release of releases) {
-      release();
-    }
-
-    await Promise.all([hold1, hold2]);
+    // Advance exactly past MATCHING_RUNS_DEADLINE_MS (20s) while hold-1 and hold-2 are STILL busy.
+    // The queued scan must expire and resolve immediately without waiting for the slots to free.
+    vi.advanceTimersByTime(20_000);
     const queuedResult = await queued;
     expect(queuedResult.value).toBeNull();
     expect(queuedResult.incompleteReason).toBe("budget");
@@ -4022,6 +4236,417 @@ describe("TemporalGrpcBffClient security, correctness, and stability fixes", () 
     expect(queriesSeen.some((entry) => entry.query === "queued-scan")).toBe(
       false,
     );
+
+    // Releasing the held slots still hands off cleanly to the non-expired waiter behind it.
+    for (const release of releases) {
+      release();
+    }
+
+    await Promise.all([hold1, hold2]);
+    await behind;
+    expect(queriesSeen.some((entry) => entry.query === "after-expired")).toBe(
+      true,
+    );
+    client.close();
+  });
+
+  it("accepts loopback gRPC target forms for allowInsecureWithApiKey and rejects non-loopback targets", () => {
+    for (const address of [
+      "dns:///127.0.0.1:7233",
+      "dns:///localhost:7233",
+      "dns:///[::1]:7233",
+      "dns://8.8.8.8/127.0.0.1:7233",
+      "ipv4:127.0.0.1:7233",
+      "ipv4:127.0.0.1:7233,127.0.0.2:7233",
+      "ipv6:[::1]:7233",
+    ]) {
+      const client = new TemporalGrpcBffClient({
+        address,
+        allowInsecureWithApiKey: true,
+        apiKey: "secret",
+        tls: false,
+      });
+      client.close();
+    }
+
+    for (const address of [
+      "dns:///temporal.example.com:7233",
+      "dns://8.8.8.8/localhost:7233",
+      "ipv4:127.0.0.1:7233,10.0.0.1:7233",
+      "ipv6:[2001:db8::1]:7233",
+    ]) {
+      expect(
+        () =>
+          new TemporalGrpcBffClient({
+            address,
+            allowInsecureWithApiKey: true,
+            apiKey: "secret",
+            tls: false,
+          }),
+      ).toThrow(/loopback/i);
+    }
+  });
+
+  it("distinguishes emitted payload markers from ordinary JSON keys and memo key names", async () => {
+    const client = new TemporalGrpcBffClient({ address: "127.0.0.1:1" });
+    const startSpy = vi
+      .spyOn(client, "unary")
+      .mockResolvedValue({ runId: "run-1" } as never);
+
+    // Ordinary JSON objects using $encodedPayload/$binaryPayload keys with non-marker shapes are accepted.
+    await client.startWorkflow("default", {
+      args: [{ $encodedPayload: false }, { $binaryPayload: "plain-text" }],
+      memo: {
+        $binaryPayload: "memo-value",
+        ordinary: { $encodedPayload: { extra: true } },
+      },
+      taskQueue: "default",
+      workflowId: "wf-ordinary",
+      workflowType: "Order",
+    });
+    expect(startSpy).toHaveBeenCalledTimes(1);
+
+    // Emitted marker shapes in args are rejected with 400.
+    await expect(
+      client.startWorkflow("default", {
+        args: [
+          { $encodedPayload: { encoding: "binary/encrypted", sizeBytes: 8 } },
+        ],
+        taskQueue: "default",
+        workflowId: "wf-bad-arg",
+        workflowType: "Order",
+      }),
+    ).rejects.toMatchObject({ httpStatus: 400 });
+
+    // Emitted marker shapes in memo values are rejected with 400.
+    await expect(
+      client.startWorkflow("default", {
+        args: [],
+        memo: {
+          payload: {
+            $binaryPayload: {
+              base64: "AQID",
+              encoding: "binary/protobuf",
+              sizeBytes: 3,
+            },
+          },
+        },
+        taskQueue: "default",
+        workflowId: "wf-bad-memo",
+        workflowType: "Order",
+      }),
+    ).rejects.toMatchObject({ httpStatus: 400 });
+
+    client.close();
+  });
+
+  it("bounds concurrent memo codec encode requests to 4 while preserving keys", async () => {
+    const client = new TemporalGrpcBffClient({
+      address: "127.0.0.1:1",
+      codec: { endpoint: "http://127.0.0.1:9999" },
+    });
+    let capturedMemoFields: Record<string, unknown> | undefined;
+    vi.spyOn(client, "unary").mockImplementation(((
+      method: string,
+      _req: unknown,
+      _res: unknown,
+      request: { memo?: { fields?: Record<string, unknown> } },
+    ) => {
+      if (method === "StartWorkflowExecution") {
+        capturedMemoFields = request.memo?.fields;
+        return Promise.resolve({ runId: "run-memo" });
+      }
+      return Promise.resolve({});
+    }) as never);
+
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const deferreds: Array<{
+      body: {
+        payloads: Array<{ data: string; metadata: Record<string, string> }>;
+      };
+      resolve: (res: Response) => void;
+    }> = [];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          payloads: Array<{ data: string; metadata: Record<string, string> }>;
+        };
+        expect(body.payloads).toHaveLength(1);
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        return await new Promise<Response>((resolve) => {
+          deferreds.push({
+            body,
+            resolve: (res) => {
+              inFlight -= 1;
+              resolve(res);
+            },
+          });
+        });
+      }),
+    );
+
+    const memo = Object.fromEntries(
+      Array.from({ length: 10 }, (_, i) => [`k${i}`, `val-${i}`]),
+    );
+    const startPromise = client.startWorkflow("default", {
+      args: [],
+      memo,
+      taskQueue: "default",
+      workflowId: "wf-memo-bound",
+      workflowType: "Order",
+    });
+
+    await vi.waitFor(() => {
+      expect(deferreds).toHaveLength(4);
+    });
+    expect(maxInFlight).toBe(4);
+
+    // Drain all 10 requests as they arrive.
+    let resolvedCount = 0;
+    while (resolvedCount < 10) {
+      await vi.waitFor(() => {
+        expect(deferreds.length).toBeGreaterThan(resolvedCount);
+      });
+      const current = deferreds[resolvedCount]!;
+      resolvedCount += 1;
+      current.resolve(
+        Response.json({
+          payloads: [
+            {
+              data: current.body.payloads[0]!.data,
+              metadata: {
+                encoding: Buffer.from("binary/encrypted").toString("base64"),
+              },
+            },
+          ],
+        }),
+      );
+    }
+
+    await startPromise;
+    expect(maxInFlight).toBe(4);
+    expect(Object.keys(capturedMemoFields ?? {})).toEqual(Object.keys(memo));
+    client.close();
+  });
+
+  it("converts aggregate-budget DEADLINE_EXCEEDED in #scanMatchingRuns to budget fallback while preserving early RPC errors", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-01T00:00:00.000Z"));
+
+    const client = new TemporalGrpcBffClient({ address: "127.0.0.1:1" });
+    let scanCalls = 0;
+    const timeouts: number[] = [];
+
+    vi.spyOn(client, "unary").mockImplementation(((
+      method: string,
+      _req: unknown,
+      _res: unknown,
+      request: { nextPageToken?: Uint8Array; query?: string },
+      timeoutMs?: number,
+    ) => {
+      if (method === "GetSystemInfo" || method === "GetClusterInfo") {
+        return Promise.resolve({});
+      }
+      if (method === "ListWorkflowExecutions") {
+        if (request.query === 'WorkflowType = "BudgetCase"') {
+          scanCalls += 1;
+          timeouts.push(timeoutMs ?? 0);
+          if (scanCalls === 1) {
+            vi.advanceTimersByTime(19_800);
+            return Promise.resolve({
+              executions: [execution("wf-1")],
+              nextPageToken: Buffer.from("p2"),
+            });
+          }
+          if (scanCalls === 2) {
+            vi.advanceTimersByTime(timeoutMs ?? 0);
+            return Promise.reject(
+              Object.assign(new Error("DEADLINE_EXCEEDED"), {
+                code: grpc.status.DEADLINE_EXCEEDED,
+              }),
+            );
+          }
+          // Native fallback page after budget fallback.
+          return Promise.resolve({ executions: [execution("wf-fallback")] });
+        }
+        if (request.query === 'WorkflowType = "EarlyErrorCase"') {
+          // Fails after only 1s (well before the 20s aggregate budget).
+          vi.advanceTimersByTime(1_000);
+          return Promise.reject(
+            Object.assign(new Error("DEADLINE_EXCEEDED"), {
+              code: grpc.status.DEADLINE_EXCEEDED,
+            }),
+          );
+        }
+      }
+      return Promise.resolve({ executions: [] });
+    }) as never);
+
+    const res = await client.listWorkflows({
+      includeCounts: false,
+      namespace: "default",
+      query: 'WorkflowType = "BudgetCase"',
+      sort: { direction: "asc", field: "WorkflowId" },
+    });
+    expect(timeouts.slice(0, 2)).toEqual([15_000, 200]);
+    expect(res.executions).toHaveLength(1);
+    expect(res.sortSkippedReason).toMatch(/budget/i);
+
+    await expect(
+      client.listWorkflows({
+        includeCounts: false,
+        namespace: "default",
+        query: 'WorkflowType = "EarlyErrorCase"',
+        sort: { direction: "asc", field: "WorkflowId" },
+      }),
+    ).rejects.toMatchObject({ code: grpc.status.DEADLINE_EXCEEDED });
+
+    client.close();
+  });
+
+  it("does not attribute a reused Activity ID from a truncated history prefix", async () => {
+    const client = new TemporalGrpcBffClient({ address: "127.0.0.1:1" });
+    const secsAgo = (ms: number) => ({
+      seconds: Math.floor((Date.now() - ms) / 1000),
+    });
+
+    vi.spyOn(client, "unary").mockImplementation(((method: string) => {
+      if (method === "ListWorkflowExecutions") {
+        return Promise.resolve({
+          executions: [
+            {
+              ...execution("wf-reused"),
+              startTime: secsAgo(60_000),
+              taskQueue: "wf-queue",
+            },
+          ],
+        });
+      }
+      if (method === "DescribeWorkflowExecution") {
+        return Promise.resolve({
+          pendingActivities: [
+            {
+              // Reused activityId without activityOptions.taskQueue: page 1 has an old open event on billing,
+              // but page 2 (not fetched) closed it and rescheduled on bank.
+              activityId: "charge",
+              activityType: { name: "chargeCard" },
+              attempt: 1,
+              scheduledTime: secsAgo(60_000),
+              state: 1,
+            },
+            {
+              // Describe-provided queue is still preferred even when history is truncated.
+              activityId: "notify",
+              activityOptions: { taskQueue: { name: "notifications" } },
+              activityType: { name: "sendEmail" },
+              attempt: 1,
+              scheduledTime: secsAgo(60_000),
+              state: 1,
+            },
+          ],
+        });
+      }
+      if (method === "GetWorkflowExecutionHistory") {
+        return Promise.resolve({
+          history: {
+            events: [
+              {
+                activityTaskScheduledEventAttributes: {
+                  activityId: "charge",
+                  activityType: { name: "chargeCard" },
+                  taskQueue: { name: "billing" },
+                },
+                eventId: 5,
+              },
+            ],
+          },
+          nextPageToken: Buffer.from("page-2"),
+        });
+      }
+      if (method === "ListSchedules") {
+        return Promise.resolve({ schedules: [] });
+      }
+      if (method === "DescribeTaskQueue") {
+        return Promise.resolve({ pollers: [{ identity: "w-1" }] });
+      }
+      return Promise.resolve({});
+    }) as never);
+
+    const tq = (await client.listTaskQueues("default")) as Awaited<
+      ReturnType<TemporalGrpcBffClient["listTaskQueues"]>
+    > & { unresolvedPendingActivityCount?: number };
+    expect(
+      tq.queues.find((q) => q.name === "billing")?.pendingActivityCount ?? 0,
+    ).toBe(0);
+    expect(
+      tq.queues.find((q) => q.name === "notifications")?.pendingActivityCount,
+    ).toBe(1);
+    expect(tq.unresolvedPendingActivityCount).toBe(1);
+    client.close();
+  });
+
+  it("marks Task Queues activityObservation as partial when a visible Running workflow was not checked by the snapshot", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-01T00:00:00.000Z"));
+
+    const client = new TemporalGrpcBffClient({ address: "127.0.0.1:1" });
+    let listAllCalls = 0;
+
+    vi.spyOn(client, "unary").mockImplementation(((
+      method: string,
+      _req: unknown,
+      _res: unknown,
+      request: { query?: string },
+    ) => {
+      if (method === "ListWorkflowExecutions") {
+        if ((request.query ?? "") === "") {
+          listAllCalls += 1;
+          // First read (during attention snapshot) sees 0 running workflows;
+          // second read (after matchingRuns cache expires) sees 1 running workflow.
+          return Promise.resolve({
+            executions:
+              listAllCalls === 1
+                ? []
+                : [{ ...execution("wf-new-running"), taskQueue: "orders" }],
+          });
+        }
+        return Promise.resolve({ executions: [] });
+      }
+      if (method === "ListSchedules") {
+        return Promise.resolve({ schedules: [] });
+      }
+      if (method === "DescribeTaskQueue") {
+        return Promise.resolve({ pollers: [{ identity: "w-1" }] });
+      }
+      return Promise.resolve({});
+    }) as never);
+
+    // Prime the attention snapshot with 0 running workflows (30s TTL).
+    await client.getAttention("default");
+    // Advance past matchingRuns TTL (10s) and let its background refresh load the newly started workflow,
+    // while the attention snapshot (30s TTL) still holds 0 checked running workflows.
+    vi.advanceTimersByTime(11_000);
+    await client.matchingRuns("default", "");
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const tq = (await client.listTaskQueues("default")) as Awaited<
+      ReturnType<TemporalGrpcBffClient["listTaskQueues"]>
+    > & {
+      activityObservation?: {
+        checkedRunning: number;
+        status: string;
+        totalRunning: number;
+      };
+    };
+    expect(
+      tq.queues.find((q) => q.name === "orders")?.activeWorkflowCount,
+    ).toBe(1);
+    expect(tq.activityObservation?.status).toBe("partial");
     client.close();
   });
 });

@@ -135,10 +135,11 @@ function openQuoteStart(text: string): number {
   return quote ? start : -1;
 }
 
+const AFTER_CLOSED_VALUE = /^(?:\s*$|\s*[),]|\s+(?:AND|OR|ORDER\s+BY)\b)/i;
+
 /** Length through the closing quote of the open value, or 0 if the value has none. */
 function quotedSuffixLength(after: string, quote: string): number {
-  let closing = 0;
-  let count = 0;
+  let closingIndex = -1;
 
   for (let index = 0; index < after.length; index++) {
     const char = after[index]!;
@@ -146,15 +147,31 @@ function quotedSuffixLength(after: string, quote: string): number {
     if (char === "\\") {
       index++;
     } else if (char === quote) {
-      if (count === 0) {
-        closing = index + 1;
-      }
-      count++;
+      closingIndex = index;
+      break;
     }
   }
 
-  // Later clauses hold balanced quotes, so an odd count means the first quote closes this value.
-  return count % 2 === 1 ? closing : 0;
+  if (closingIndex < 0) {
+    return 0;
+  }
+
+  const beforeClose = after.slice(0, closingIndex);
+
+  if (BEFORE_VALUE.test(beforeClose)) {
+    return 0;
+  }
+
+  const afterClose = after.slice(closingIndex + 1);
+
+  if (
+    AFTER_CLOSED_VALUE.test(afterClose) ||
+    (/^\s+/.test(afterClose) && !afterClose.includes(quote))
+  ) {
+    return closingIndex + 1;
+  }
+
+  return 0;
 }
 
 function valueCandidates(

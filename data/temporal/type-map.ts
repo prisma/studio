@@ -1341,15 +1341,18 @@ export function pickTypeMapSample(
   }
 
   const sample = new Set<TemporalWorkflowExecution>();
+  const allStatusesFit = statuses.length <= limit;
+  const representativeLimit = allStatusesFit ? limit : statusLimit;
   const preferProgressedRepresentative =
+    allStatusesFit &&
     progressedOpenQuota > Math.max(0, limit - statuses.length);
 
-  // First take one representative per status (up to `limit`) so a status is
-  // never dropped when all statuses fit. When no extra slots remain for the
-  // progressed-open reservation, prefer the furthest-progressed run as the
-  // representative for open statuses.
+  // First take one representative per status: up to `limit` when all statuses
+  // fit (preferring the furthest-progressed open run when no extra slots remain
+  // for the progressed-open reservation), or up to `statusLimit` when not all
+  // statuses fit so progressed open runs still retain their reserved slot.
   for (const status of statuses) {
-    if (sample.size >= limit) {
+    if (sample.size >= representativeLimit) {
       break;
     }
 

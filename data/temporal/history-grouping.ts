@@ -216,21 +216,78 @@ export function isCodecEncoding(encoding: string): boolean {
   return !STANDARD_ENCODINGS.has(encoding);
 }
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isNonNegativeInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0;
+}
+
 export function isEncodedPayloadMarker(value: unknown): boolean {
+  if (!isPlainRecord(value)) {
+    return false;
+  }
+
+  const keys = Object.keys(value);
+  if (keys.length !== 1 || keys[0] !== "$encodedPayload") {
+    return false;
+  }
+
+  const inner = value.$encodedPayload;
+  if (!isPlainRecord(inner)) {
+    return false;
+  }
+
+  const innerKeys = Object.keys(inner);
+  if (
+    innerKeys.length !== 2 ||
+    !Object.hasOwn(inner, "encoding") ||
+    !Object.hasOwn(inner, "sizeBytes")
+  ) {
+    return false;
+  }
+
   return (
-    value !== null &&
-    typeof value === "object" &&
-    !Array.isArray(value) &&
-    Object.hasOwn(value, "$encodedPayload")
+    typeof inner.encoding === "string" &&
+    inner.encoding.length > 0 &&
+    isNonNegativeInteger(inner.sizeBytes)
   );
 }
 
 export function isBinaryPayloadMarker(value: unknown): boolean {
+  if (!isPlainRecord(value)) {
+    return false;
+  }
+
+  const keys = Object.keys(value);
+  if (keys.length !== 1 || keys[0] !== "$binaryPayload") {
+    return false;
+  }
+
+  const inner = value.$binaryPayload;
+  if (!isPlainRecord(inner)) {
+    return false;
+  }
+
+  for (const key of Object.keys(inner)) {
+    if (
+      key !== "base64" &&
+      key !== "encoding" &&
+      key !== "messageType" &&
+      key !== "sizeBytes"
+    ) {
+      return false;
+    }
+  }
+
   return (
-    value !== null &&
-    typeof value === "object" &&
-    !Array.isArray(value) &&
-    Object.hasOwn(value, "$binaryPayload")
+    typeof inner.encoding === "string" &&
+    inner.encoding.length > 0 &&
+    isNonNegativeInteger(inner.sizeBytes) &&
+    (!Object.hasOwn(inner, "base64") || typeof inner.base64 === "string") &&
+    (!Object.hasOwn(inner, "messageType") ||
+      typeof inner.messageType === "string")
   );
 }
 
@@ -247,10 +304,7 @@ export function containsPayloadMarker(value: unknown): boolean {
     return value.some((item) => containsPayloadMarker(item));
   }
 
-  if (
-    Object.hasOwn(value, "$encodedPayload") ||
-    Object.hasOwn(value, "$binaryPayload")
-  ) {
+  if (isEncodedPayloadMarker(value) || isBinaryPayloadMarker(value)) {
     return true;
   }
 
@@ -501,12 +555,10 @@ function decodeFailureInternal(
 
   const encodedCommon = decodeSinglePayload(failure.encodedAttributes);
   const commonRecord =
-    encodedCommon &&
-    typeof encodedCommon === "object" &&
-    !Array.isArray(encodedCommon) &&
-    !("$encodedPayload" in encodedCommon) &&
-    !("$binaryPayload" in encodedCommon)
-      ? (encodedCommon as Record<string, unknown>)
+    isPlainRecord(encodedCommon) &&
+    !isEncodedPayloadMarker(encodedCommon) &&
+    !isBinaryPayloadMarker(encodedCommon)
+      ? encodedCommon
       : undefined;
 
   const message =
@@ -1790,6 +1842,14 @@ const PROTO_MAP_FIELDS = new Set([
   "nexusHeader",
 ]);
 
+/** Callback container field names whose `nexus.header` child is a `map<string, string>`. */
+const NEXUS_CALLBACK_CONTAINERS = new Set([
+  "attachedCompletionCallbacks",
+  "callback",
+  "callbacks",
+  "completionCallbacks",
+]);
+
 function isProtoMapField(
   key: string,
   parentKey: string,
@@ -1799,12 +1859,14 @@ function isProtoMapField(
     return true;
   }
 
-  // `Callback.Nexus.header` (`completionCallbacks[].nexus.header` / `callback.nexus.header`)
-  // is a `map<string, string>`, unlike Temporal's separate `Header` message.
+  // `Callback.Nexus.header` (`completionCallbacks[].nexus.header`,
+  // `attachedCompletionCallbacks[].nexus.header`, `callbacks[].nexus.header`,
+  // `callback.nexus.header`) is a `map<string, string>`, unlike Temporal's
+  // separate `Header` message.
   return (
     key === "header" &&
     parentKey === "nexus" &&
-    (grandparentKey === "completionCallbacks" || grandparentKey === "callback")
+    NEXUS_CALLBACK_CONTAINERS.has(grandparentKey)
   );
 }
 

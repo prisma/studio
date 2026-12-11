@@ -3,7 +3,6 @@ import * as proto from "@temporalio/proto";
 
 import {
   buildExecutionDetail,
-  containsPayloadMarker,
   decodeFailure,
   decodePayloadMap,
   decodePayloads,
@@ -218,21 +217,154 @@ export function validateBulkItems(
   return validated;
 }
 
-function isLoopbackHost(addressOrUrl: string): boolean {
-  try {
-    const parsed = addressOrUrl.includes("://")
-      ? new URL(addressOrUrl)
-      : new URL(`http://${addressOrUrl}`);
-    const host = parsed.hostname.toLowerCase();
-    return (
-      host === "localhost" ||
-      host === "::1" ||
-      host === "[::1]" ||
-      /^127(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}$/.test(host)
-    );
-  } catch {
+const IPV4_LOOPBACK_REGEX = /^127(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
+
+function isLoopbackIpv4(host: string): boolean {
+  return IPV4_LOOPBACK_REGEX.test(host);
+}
+
+function isLoopbackIpv6(rawHost: string): boolean {
+  let normalized = rawHost.trim().toLowerCase();
+  if (normalized.startsWith("[") && normalized.endsWith("]")) {
+    normalized = normalized.slice(1, -1);
+  }
+  if (normalized.startsWith("::ffff:")) {
+    const mapped = normalized.slice("::ffff:".length);
+    if (mapped.includes(".")) {
+      return isLoopbackIpv4(mapped);
+    }
+    const parts = mapped.split(":");
+    if (
+      parts.length === 2 &&
+      /^[0-9a-f]{1,4}$/.test(parts[0]!) &&
+      /^[0-9a-f]{1,4}$/.test(parts[1]!)
+    ) {
+      const hi = Number.parseInt(parts[0]!, 16);
+      const lo = Number.parseInt(parts[1]!, 16);
+      return hi >= 0x7f00 && hi <= 0x7fff && lo >= 0 && lo <= 0xffff;
+    }
     return false;
   }
+  return (
+    normalized === "::1" || /^0{1,4}(?::0{1,4}){6}:0{0,3}1$/.test(normalized)
+  );
+}
+
+function isLoopbackHostName(
+  rawHost: string,
+  options: { ipOnly?: boolean } = {},
+): boolean {
+  let host = rawHost.trim().toLowerCase();
+  if (host.startsWith("[") && host.endsWith("]")) {
+    host = host.slice(1, -1);
+  }
+  if (!options.ipOnly && (host === "localhost" || host === "localhost.")) {
+    return true;
+  }
+  return isLoopbackIpv4(host) || isLoopbackIpv6(host);
+}
+
+function extractHostFromHostPort(endpoint: string): string | null {
+  const trimmed = endpoint.trim();
+  if (!trimmed || /[\s/@?\\#]/.test(trimmed)) {
+    return null;
+  }
+  if (trimmed.startsWith("[")) {
+    const hostEnd = trimmed.indexOf("]");
+    if (hostEnd === -1) {
+      return null;
+    }
+    const host = trimmed.slice(1, hostEnd);
+    if (!host.includes(":")) {
+      return null;
+    }
+    if (trimmed.length > hostEnd + 1) {
+      if (trimmed[hostEnd + 1] !== ":") {
+        return null;
+      }
+      const port = trimmed.slice(hostEnd + 2);
+      if (!/^\d+$/.test(port)) {
+        return null;
+      }
+    }
+    return host;
+  }
+
+  const parts = trimmed.split(":");
+  if (parts.length === 1) {
+    return trimmed;
+  }
+  if (parts.length === 2) {
+    if (!/^\d+$/.test(parts[1]!)) {
+      return null;
+    }
+    return parts[0]!;
+  }
+  return trimmed;
+}
+
+function isLoopbackHost(addressOrUrl: string): boolean {
+  const trimmed = addressOrUrl.trim();
+  if (!trimmed) {
+    return false;
+  }
+
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      return isLoopbackHostName(parsed.hostname);
+    } catch {
+      return false;
+    }
+  }
+
+  // gRPC target URIs: `dns:///127.0.0.1:7233`, `dns://authority/127.0.0.1:7233`,
+  // `dns:127.0.0.1:7233`, `ipv4:127.0.0.1:7233`, `ipv6:[::1]:7233`.
+  const grpcTarget = trimmed.match(/^(dns|ipv4|ipv6):(?:\/\/([^/]*)\/)?(.+)$/i);
+  if (grpcTarget) {
+    const scheme = grpcTarget[1]!.toLowerCase();
+    const authority = grpcTarget[2];
+    const path = grpcTarget[3]!;
+    if (scheme === "dns") {
+      const host = extractHostFromHostPort(path);
+      if (!host) {
+        return false;
+      }
+      // With a custom DNS authority, only literal loopback IPs bypass remote lookup.
+      return isLoopbackHostName(host, {
+        ipOnly: Boolean(authority && authority.length > 0),
+      });
+    }
+    if (scheme === "ipv4") {
+      const endpoints = path.split(",");
+      return (
+        endpoints.length > 0 &&
+        endpoints.every((endpoint) => {
+          const host = extractHostFromHostPort(endpoint);
+          return host !== null && isLoopbackIpv4(host);
+        })
+      );
+    }
+    if (scheme === "ipv6") {
+      const endpoints = path.split(",");
+      return (
+        endpoints.length > 0 &&
+        endpoints.every((endpoint) => {
+          const host = extractHostFromHostPort(endpoint);
+          return host !== null && isLoopbackIpv6(host);
+        })
+      );
+    }
+  }
+
+  // Reject unsupported URI schemes (e.g. `xds:`, `ftp://`).
+  if (trimmed.includes("://") || /^[a-z][a-z0-9+.-]*:/i.test(trimmed)) {
+    const host = extractHostFromHostPort(trimmed);
+    return host !== null && isLoopbackHostName(host);
+  }
+
+  const host = extractHostFromHostPort(trimmed);
+  return host !== null && isLoopbackHostName(host);
 }
 
 function secondsToProtoDuration(totalSeconds: number) {
@@ -270,6 +402,61 @@ function msToProtoTimestamp(ms: number) {
   return proto.google.protobuf.Timestamp.fromObject({ nanos, seconds });
 }
 
+const BINARY_PAYLOAD_MARKER_KEYS = new Set([
+  "base64",
+  "encoding",
+  "messageType",
+  "sizeBytes",
+]);
+
+function isEmittedEncodedPayloadMarker(value: unknown): boolean {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return false;
+  }
+  const keys = Object.keys(value);
+  if (keys.length !== 1 || keys[0] !== "$encodedPayload") {
+    return false;
+  }
+  const inner = (value as Record<string, unknown>).$encodedPayload;
+  if (inner === null || typeof inner !== "object" || Array.isArray(inner)) {
+    return false;
+  }
+  const record = inner as Record<string, unknown>;
+  return (
+    Object.keys(record).length === 2 &&
+    typeof record.encoding === "string" &&
+    record.encoding.length > 0 &&
+    typeof record.sizeBytes === "number" &&
+    Number.isFinite(record.sizeBytes) &&
+    record.sizeBytes >= 0
+  );
+}
+
+function isEmittedBinaryPayloadMarker(value: unknown): boolean {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return false;
+  }
+  const keys = Object.keys(value);
+  if (keys.length !== 1 || keys[0] !== "$binaryPayload") {
+    return false;
+  }
+  const inner = (value as Record<string, unknown>).$binaryPayload;
+  if (inner === null || typeof inner !== "object" || Array.isArray(inner)) {
+    return false;
+  }
+  const record = inner as Record<string, unknown>;
+  return (
+    Object.keys(record).every((key) => BINARY_PAYLOAD_MARKER_KEYS.has(key)) &&
+    typeof record.base64 === "string" &&
+    (record.encoding === "binary/plain" ||
+      record.encoding === "binary/protobuf") &&
+    typeof record.sizeBytes === "number" &&
+    Number.isFinite(record.sizeBytes) &&
+    record.sizeBytes >= 0 &&
+    (record.messageType === undefined || typeof record.messageType === "string")
+  );
+}
+
 function containsEncodedPayloadMarker(value: unknown): boolean {
   if (value === null || typeof value !== "object") {
     return false;
@@ -277,7 +464,7 @@ function containsEncodedPayloadMarker(value: unknown): boolean {
   if (Array.isArray(value)) {
     return value.some((item) => containsEncodedPayloadMarker(item));
   }
-  if (Object.hasOwn(value, "$encodedPayload")) {
+  if (isEmittedEncodedPayloadMarker(value)) {
     return true;
   }
   return Object.values(value).some((entry) =>
@@ -292,11 +479,29 @@ function containsBinaryPayloadMarker(value: unknown): boolean {
   if (Array.isArray(value)) {
     return value.some((item) => containsBinaryPayloadMarker(item));
   }
-  if (Object.hasOwn(value, "$binaryPayload")) {
+  if (isEmittedBinaryPayloadMarker(value)) {
     return true;
   }
   return Object.values(value).some((entry) =>
     containsBinaryPayloadMarker(entry),
+  );
+}
+
+function containsEmittedPayloadMarker(value: unknown): boolean {
+  if (value === null || typeof value !== "object") {
+    return false;
+  }
+  if (Array.isArray(value)) {
+    return value.some((item) => containsEmittedPayloadMarker(item));
+  }
+  if (
+    isEmittedEncodedPayloadMarker(value) ||
+    isEmittedBinaryPayloadMarker(value)
+  ) {
+    return true;
+  }
+  return Object.values(value).some((entry) =>
+    containsEmittedPayloadMarker(entry),
   );
 }
 
@@ -493,9 +698,23 @@ function normalizeExecutionInfo(
  */
 const MAX_CONCURRENT_VISIBILITY_CALLS = { count: 1, list: 2 };
 
+class VisibilitySlotTimeoutError extends Error {
+  constructor() {
+    super("Visibility slot wait exceeded deadline");
+    this.name = "VisibilitySlotTimeoutError";
+  }
+}
+
+interface VisibilityWaiter {
+  deadlineMs?: number;
+  expire: () => void;
+  grant: () => void;
+  settled: boolean;
+}
+
 interface VisibilityLane {
   inFlight: number;
-  waiters: Array<() => void>;
+  waiters: VisibilityWaiter[];
 }
 
 /**
@@ -635,6 +854,7 @@ const ADMIN_INFO_MIN_AGE_MS = 60_000;
 const ADMIN_STATIC_MIN_AGE_MS = 10_000;
 const ADMIN_LOAD_MIN_AGE_MS = 3_000;
 const DESCRIBE_CONCURRENCY = 6;
+const MEMO_CODEC_CONCURRENCY = 4;
 export const MAX_BULK_ITEMS = 200;
 export const MAX_WORKFLOW_PAGE_SIZE = 250;
 const MAX_ACTIVITY_ROUTING_TYPES = 50;
@@ -881,13 +1101,59 @@ export class TemporalGrpcBffClient {
   async #withVisibilitySlot<T>(
     kind: "count" | "list",
     call: () => Promise<T>,
+    options: { deadlineMs?: number } = {},
   ): Promise<T> {
     const lane = this.#visibilityLanes[kind];
+    const deadlineMs = options.deadlineMs;
+
+    if (deadlineMs !== undefined && deadlineMs - Date.now() <= 0) {
+      throw new VisibilitySlotTimeoutError();
+    }
 
     if (lane.inFlight >= MAX_CONCURRENT_VISIBILITY_CALLS[kind]) {
-      // The call that finishes hands its slot to the first waiter.
-      await new Promise<void>((resolve) => {
-        lane.waiters.push(resolve);
+      // The call that finishes hands its slot to the first non-expired waiter.
+      await new Promise<void>((resolve, reject) => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const cleanupTimer = () => {
+          if (timer !== undefined) {
+            clearTimeout(timer);
+            timer = undefined;
+          }
+        };
+        const waiter: VisibilityWaiter = {
+          deadlineMs,
+          expire: () => {
+            if (waiter.settled) {
+              return;
+            }
+            waiter.settled = true;
+            cleanupTimer();
+            const idx = lane.waiters.indexOf(waiter);
+            if (idx !== -1) {
+              lane.waiters.splice(idx, 1);
+            }
+            reject(new VisibilitySlotTimeoutError());
+          },
+          grant: () => {
+            if (waiter.settled) {
+              return;
+            }
+            waiter.settled = true;
+            cleanupTimer();
+            resolve();
+          },
+          settled: false,
+        };
+        lane.waiters.push(waiter);
+
+        if (deadlineMs !== undefined) {
+          const waitMs = Math.max(0, deadlineMs - Date.now());
+          timer = setTimeout(() => {
+            timer = undefined;
+            waiter.expire();
+          }, waitMs);
+          timer.unref?.();
+        }
       });
     } else {
       lane.inFlight++;
@@ -896,11 +1162,23 @@ export class TemporalGrpcBffClient {
     try {
       return await call();
     } finally {
-      const next = lane.waiters.shift();
+      const now = Date.now();
+      let handedOff = false;
+      while (lane.waiters.length > 0) {
+        const next = lane.waiters.shift()!;
+        if (next.settled) {
+          continue;
+        }
+        if (next.deadlineMs !== undefined && next.deadlineMs <= now) {
+          next.expire();
+          continue;
+        }
+        next.grant();
+        handedOff = true;
+        break;
+      }
 
-      if (next) {
-        next();
-      } else {
+      if (!handedOff) {
         lane.inFlight--;
       }
     }
@@ -914,7 +1192,7 @@ export class TemporalGrpcBffClient {
     namespace: string,
     values: unknown[] | undefined,
   ): Promise<proto.temporal.api.common.v1.IPayloads | undefined> {
-    if (values !== undefined && containsPayloadMarker(values)) {
+    if (values !== undefined && containsEmittedPayloadMarker(values)) {
       throw Object.assign(
         new Error(
           "Arguments contain binary or encoded payload display markers that cannot be submitted as JSON; replace them with plain JSON arguments.",
@@ -945,7 +1223,10 @@ export class TemporalGrpcBffClient {
   ): Promise<
     Record<string, proto.temporal.api.common.v1.IPayload> | undefined
   > {
-    if (record !== undefined && containsPayloadMarker(record)) {
+    if (
+      record !== undefined &&
+      Object.values(record).some((value) => containsEmittedPayloadMarker(value))
+    ) {
       throw Object.assign(
         new Error(
           "Memo contains binary or encoded payload display markers that cannot be submitted as JSON.",
@@ -961,21 +1242,36 @@ export class TemporalGrpcBffClient {
     }
 
     const entries = Object.entries(plain);
-    const encodedEntries = await Promise.all(
-      entries.map(async ([key, payload]) => {
-        const encoded = await callCodec(codec, "encode", namespace, [
-          payload as RawTemporalPayload,
-        ]);
-        if (encoded.length !== 1 || !encoded[0]) {
-          throw Object.assign(
-            new Error(
-              `Codec server returned ${encoded.length} payloads while encoding memo key "${key}" (expected 1)`,
-            ),
-            { httpStatus: 502 },
-          );
+    const encodedEntries: Array<
+      readonly [string, proto.temporal.api.common.v1.IPayload]
+    > = Array.from({ length: entries.length });
+    let failed = false;
+
+    await forEachConcurrently(
+      entries.map((entry, index) => ({ entry, index })),
+      MEMO_CODEC_CONCURRENCY,
+      async ({ entry: [key, payload], index }) => {
+        if (failed) {
+          return;
         }
-        return [key, encoded[0]] as const;
-      }),
+        try {
+          const encoded = await callCodec(codec, "encode", namespace, [
+            payload as RawTemporalPayload,
+          ]);
+          if (encoded.length !== 1 || !encoded[0]) {
+            throw Object.assign(
+              new Error(
+                `Codec server returned ${encoded.length} payloads while encoding memo key "${key}" (expected 1)`,
+              ),
+              { httpStatus: 502 },
+            );
+          }
+          encodedEntries[index] = [key, encoded[0]] as const;
+        } catch (err) {
+          failed = true;
+          throw err;
+        }
+      },
     );
     return Object.fromEntries(encodedEntries);
   }
@@ -1394,26 +1690,39 @@ export class TemporalGrpcBffClient {
         return { incompleteReason: "budget", runs: null };
       }
 
-      const page = await this.#withVisibilitySlot("list", async () => {
-        const remainingMs = deadline - Date.now();
-        if (remainingMs <= 0) {
-          return null;
-        }
-        return await this.unary(
-          "ListWorkflowExecutions",
-          ws.ListWorkflowExecutionsRequest,
-          ws.ListWorkflowExecutionsResponse,
-          {
-            namespace,
-            nextPageToken: pageToken,
-            pageSize: SORTED_RUNS_PAGE_SIZE,
-            query,
+      let page: proto.temporal.api.workflowservice.v1.ListWorkflowExecutionsResponse;
+      try {
+        page = await this.#withVisibilitySlot(
+          "list",
+          async () => {
+            const remainingMs = deadline - Date.now();
+            if (remainingMs <= 0) {
+              throw new VisibilitySlotTimeoutError();
+            }
+            return await this.unary(
+              "ListWorkflowExecutions",
+              ws.ListWorkflowExecutionsRequest,
+              ws.ListWorkflowExecutionsResponse,
+              {
+                namespace,
+                nextPageToken: pageToken,
+                pageSize: SORTED_RUNS_PAGE_SIZE,
+                query,
+              },
+              Math.min(15_000, remainingMs),
+            );
           },
-          Math.min(15_000, remainingMs),
+          { deadlineMs: deadline },
         );
-      });
-      if (!page) {
-        return { incompleteReason: "budget", runs: null };
+      } catch (err) {
+        if (err instanceof VisibilitySlotTimeoutError) {
+          return { incompleteReason: "budget", runs: null };
+        }
+        const code = (err as { code?: number } | null)?.code;
+        if (code === grpc.status.DEADLINE_EXCEEDED && Date.now() >= deadline) {
+          return { incompleteReason: "budget", runs: null };
+        }
+        throw err;
       }
       pages++;
 
@@ -1807,7 +2116,7 @@ export class TemporalGrpcBffClient {
               {
                 args,
                 // A binary or undecoded codec payload is a display marker, not editable JSON.
-                isEncoded: containsPayloadMarker(args),
+                isEncoded: containsEmittedPayloadMarker(args),
                 runId: run.runId,
                 startTime: run.startTime,
                 status: run.status,
@@ -2100,15 +2409,25 @@ export class TemporalGrpcBffClient {
       Math.min(5_000, Math.max(500, remainingMs)),
     ).catch(() => null);
 
+    // Do not attribute queues from a truncated history prefix: an Activity that
+    // appears still open on page 1 may have completed on a later page before its
+    // Activity ID was reused on another Task Queue.
+    if (
+      !history ||
+      (history.nextPageToken && history.nextPageToken.length > 0)
+    ) {
+      return { byActivityId };
+    }
+
     // Track only still-open scheduled activities by scheduledEventId so an
     // earlier completed activity that reused the same activityId cannot supply
-    // a stale queue for a pending activity scheduled beyond the first page.
+    // a stale queue for a pending activity scheduled later in history.
     const openByEventId = new Map<
       number,
       { activityId: string; queueName: string }
     >();
 
-    for (const event of history?.history?.events ?? []) {
+    for (const event of history.history?.events ?? []) {
       const scheduled = event.activityTaskScheduledEventAttributes;
       if (scheduled) {
         const queueName = scheduled.taskQueue?.name;
@@ -2143,6 +2462,7 @@ export class TemporalGrpcBffClient {
 
   async #describeRunningSnapshot(namespace: string): Promise<
     Remembered<{
+      checkedRunKeys: Set<string>;
       checkedRunning: number;
       failedChecks: number;
       items: TemporalAttentionItem[];
@@ -2238,6 +2558,7 @@ export class TemporalGrpcBffClient {
         }> = [];
         const now = Date.now();
         const deadline = now + ATTENTION_DESCRIBE_BUDGET_MS;
+        const checkedRunKeys = new Set<string>();
         let succeededDescribes = 0;
         let failedDescribes = 0;
         let skippedByBudget = 0;
@@ -2307,6 +2628,7 @@ export class TemporalGrpcBffClient {
             }
 
             succeededDescribes++;
+            checkedRunKeys.add(`${run.workflowId}\0${run.runId}`);
 
             const task = described.pendingWorkflowTask;
             const taskScheduledAt = decodeTimestampIso(task?.scheduledTime);
@@ -2526,6 +2848,7 @@ export class TemporalGrpcBffClient {
 
         const failedChecks = failedDescribes + skippedByBudget;
         return {
+          checkedRunKeys,
           checkedRunning: succeededDescribes,
           failedChecks,
           items,
@@ -4756,10 +5079,17 @@ export class TemporalGrpcBffClient {
           totalRunning: observedRunningCount,
         };
       }
+      const hasUncheckedObservedRunning = runs.some(
+        (run) =>
+          run.status === "Running" &&
+          !snapshot.checkedRunKeys.has(`${run.workflowId}\0${run.runId}`),
+      );
       const describeIncomplete =
         snapshot.failedChecks > 0 ||
         snapshot.totalRunningPartial ||
-        snapshot.checkedRunning < snapshot.totalRunning;
+        snapshot.checkedRunning < snapshot.totalRunning ||
+        observedRunningCount > snapshot.totalRunning ||
+        hasUncheckedObservedRunning;
       const status: "complete" | "partial" | "unavailable" =
         snapshot.totalRunning > 0 && snapshot.checkedRunning === 0
           ? "unavailable"

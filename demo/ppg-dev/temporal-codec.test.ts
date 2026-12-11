@@ -565,4 +565,88 @@ describe("Temporal codec client", () => {
     expect(Buffer.from(second.data!).toString()).toBe("unit-2");
     expect(Buffer.from(third.data!).toString()).toBe("unit-3");
   });
+
+  it("enforces the default concurrency limit of 4 in-flight codec requests", async () => {
+    const units = Array.from({ length: 5 }, (_, index) => ({
+      payloads: [payload("binary/encrypted", `unit-${index}`)],
+    }));
+    const root = { history: units };
+
+    const deferreds: Array<{ resolve: (res: Response) => void }> = [];
+    let inFlight = 0;
+    let maxInFlight = 0;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        return new Promise<Response>((resolve) => {
+          deferreds.push({
+            resolve: (res) => {
+              inFlight -= 1;
+              resolve(res);
+            },
+          });
+        });
+      }),
+    );
+
+    const decodePromise = decodePayloadsInPlace(config, "default", root);
+
+    // Flush microtasks so the initial workers dispatch their requests.
+    for (let i = 0; i < 6; i += 1) {
+      await Promise.resolve();
+    }
+
+    expect(deferreds).toHaveLength(4);
+    expect(maxInFlight).toBe(4);
+
+    // Releasing one in-flight request lets the fifth request start.
+    deferreds[0]!.resolve(
+      Response.json({ payloads: [wirePayload("json/plain", '"ok-0"')] }),
+    );
+    await vi.waitFor(() => {
+      expect(deferreds).toHaveLength(5);
+    });
+    expect(maxInFlight).toBe(4);
+
+    for (let i = 1; i < 5; i += 1) {
+      deferreds[i]!.resolve(
+        Response.json({ payloads: [wirePayload("json/plain", `"ok-${i}"`)] }),
+      );
+    }
+
+    const result = await decodePromise;
+    expect(result).toEqual({ decoded: 5, encoded: 0 });
+  });
+
+  it("applies large expanded codec replies without argument-spread limits and preserves array identity", async () => {
+    const originalPayloads = [payload("binary/packed", "many")];
+    const root = { input: { payloads: originalPayloads } };
+    const expandedCount = 150_000;
+    const wireEntry = wirePayload("json/plain", "1");
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() =>
+        Promise.resolve(
+          Response.json({
+            payloads: Array.from({ length: expandedCount }, () => wireEntry),
+          }),
+        ),
+      ),
+    );
+
+    const result = await decodePayloadsInPlace(config, "default", root);
+    expect(result.error).toBeUndefined();
+    expect(result.decoded).toBe(1);
+    expect(result.encoded).toBe(0);
+    expect(root.input.payloads).toBe(originalPayloads);
+    expect(root.input.payloads).toHaveLength(expandedCount);
+    expect(Buffer.from(root.input.payloads[0]!.data!).toString()).toBe("1");
+    expect(
+      Buffer.from(root.input.payloads[expandedCount - 1]!.data!).toString(),
+    ).toBe("1");
+  });
 });

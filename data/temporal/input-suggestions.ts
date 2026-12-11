@@ -148,6 +148,81 @@ function decodePartialJsonString(raw: string): string {
   return out;
 }
 
+/**
+ * Checks whether the text after `:` begins with a plausible JSON value (or an
+ * empty slot before `,`/`}`/EOF) that ends at a valid object-member delimiter.
+ */
+function hasPlausibleJsonValueAfterColon(afterColon: string): boolean {
+  const rest = afterColon.trimStart();
+
+  if (rest.length === 0 || rest[0] === "," || rest[0] === "}") {
+    return true;
+  }
+
+  let end = -1;
+
+  if (rest[0] === '"') {
+    let i = 1;
+
+    while (i < rest.length && rest[i] !== '"') {
+      i += rest[i] === "\\" ? 2 : 1;
+    }
+
+    if (i >= rest.length) {
+      return true;
+    }
+
+    end = i + 1;
+  } else if (rest[0] === "{" || rest[0] === "[") {
+    let depth = 0;
+    let inString = false;
+
+    for (let i = 0; i < rest.length; i++) {
+      const ch = rest[i]!;
+
+      if (inString) {
+        if (ch === "\\") {
+          i++;
+        } else if (ch === '"') {
+          inString = false;
+        }
+        continue;
+      }
+
+      if (ch === '"') {
+        inString = true;
+      } else if (ch === "{" || ch === "[") {
+        depth++;
+      } else if (ch === "}" || ch === "]") {
+        depth--;
+        if (depth === 0) {
+          end = i + 1;
+          break;
+        }
+      }
+    }
+
+    if (end === -1) {
+      return true;
+    }
+  } else {
+    const match =
+      /^(?:true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?)/.exec(
+        rest,
+      );
+
+    if (!match) {
+      return false;
+    }
+
+    end = match[0].length;
+  }
+
+  const next = rest.slice(end).trimStart()[0];
+
+  return next === undefined || next === "," || next === "}";
+}
+
 /** Finds the replacement end offset for an open JSON string or primitive token. */
 function findTokenEnd(
   text: string,
@@ -169,16 +244,19 @@ function findTokenEnd(
     return end;
   }
 
-  // When completing an object key with an incomplete trailing escape right
-  // before its closing quote and colon (e.g. `[{"pl\|": ",old"}]`), keep the
-  // colon and existing value outside the replacement range.
-  if (isKey && open.resumeAt > cursor && text[cursor] === '"') {
-    const afterQuote = text.slice(cursor + 1).trimStart()[0];
-
-    if (afterQuote === ":") {
-      return cursor + 1;
-    }
-  }
+  // When completing an object key with the cursor between `\` and `"` (e.g.
+  // `[{"pl\|":old": 3}]` vs `[{"pl\|": ",old"}]`), prefer the full valid key
+  // token when one exists, and fall back to incomplete-escape recovery when
+  // the quote at `cursor` was the key's closing quote before an existing value.
+  const isAmbiguousKeyEscape =
+    isKey && open.resumeAt > cursor && text[cursor] === '"';
+  const cursorAfterQuote = isAmbiguousKeyEscape
+    ? text.slice(cursor + 1).trimStart()
+    : "";
+  const cursorEndsKeyWithValue =
+    isAmbiguousKeyEscape &&
+    cursorAfterQuote[0] === ":" &&
+    hasPlausibleJsonValueAfterColon(cursorAfterQuote.slice(1));
 
   // Scan from `resumeAt` (which may be `cursor + 1` if `cursor` sits after `\`)
   // to the closing quote on the same line, respecting JSON escapes.
@@ -193,12 +271,22 @@ function findTokenEnd(
     }
 
     if (ch === '"') {
-      const afterQuote = text.slice(scan + 1).trimStart()[0];
+      const afterScan = text.slice(scan + 1).trimStart();
+      const afterQuote = afterScan[0];
 
       // Only treat this quote as the closing quote of the current string if it
       // ends at a JSON delimiter or end of input (not the opening quote of a
       // following sibling property when the current string is unclosed).
-      if (
+      if (isAmbiguousKeyEscape) {
+        if (
+          (afterQuote === ":" &&
+            hasPlausibleJsonValueAfterColon(afterScan.slice(1))) ||
+          ((afterQuote === undefined || afterQuote === "}") &&
+            !cursorEndsKeyWithValue)
+        ) {
+          return scan + 1;
+        }
+      } else if (
         afterQuote === undefined ||
         afterQuote === ":" ||
         afterQuote === "," ||

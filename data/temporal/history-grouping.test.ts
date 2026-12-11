@@ -1430,14 +1430,73 @@ describe("Temporal history grouping & payload decoding", () => {
     });
 
     expect(isBinaryPayloadMarker(emptyPlain)).toBe(true);
+    expect(isBinaryPayloadMarker(emptyProto)).toBe(true);
+    expect(
+      isBinaryPayloadMarker({
+        $binaryPayload: { encoding: "binary/plain", sizeBytes: 4 },
+      }),
+    ).toBe(true);
     expect(isEncodedPayloadMarker(emptyPlain)).toBe(false);
     expect(containsPayloadMarker([emptyPlain])).toBe(true);
     expect(
       containsPayloadMarker({
-        nested: { $encodedPayload: { encoding: "binary/encrypted" } },
+        nested: {
+          $encodedPayload: { encoding: "binary/encrypted", sizeBytes: 12 },
+        },
       }),
     ).toBe(true);
     expect(containsPayloadMarker([{ orderId: "ord-1" }])).toBe(false);
+
+    // Ordinary JSON objects that happen to use marker-like property names are not payload markers.
+    expect(isBinaryPayloadMarker({ $binaryPayload: false })).toBe(false);
+    expect(isEncodedPayloadMarker({ $encodedPayload: false })).toBe(false);
+    expect(containsPayloadMarker([{ $binaryPayload: false }])).toBe(false);
+    expect(containsPayloadMarker([{ $encodedPayload: false }])).toBe(false);
+    expect(
+      containsPayloadMarker({
+        $encodedPayload: { encoding: "binary/encrypted" },
+      }),
+    ).toBe(false);
+    expect(
+      containsPayloadMarker({
+        $encodedPayload: { encoding: "binary/encrypted", sizeBytes: -1 },
+      }),
+    ).toBe(false);
+    expect(
+      containsPayloadMarker({
+        $encodedPayload: {
+          encoding: "binary/encrypted",
+          extra: true,
+          sizeBytes: 12,
+        },
+      }),
+    ).toBe(false);
+    expect(
+      containsPayloadMarker({
+        $encodedPayload: { encoding: "binary/encrypted", sizeBytes: 12 },
+        other: true,
+      }),
+    ).toBe(false);
+    expect(
+      containsPayloadMarker({
+        $binaryPayload: {
+          base64: "AA==",
+          encoding: "binary/plain",
+          extra: true,
+          sizeBytes: 1,
+        },
+      }),
+    ).toBe(false);
+    expect(
+      containsPayloadMarker({
+        $binaryPayload: {
+          base64: "AA==",
+          encoding: "binary/plain",
+          sizeBytes: 1,
+        },
+        other: true,
+      }),
+    ).toBe(false);
   });
 
   it("decodes payload maps with a user key named metadata before testing single-payload shape", () => {
@@ -1505,6 +1564,24 @@ describe("Temporal history grouping & payload decoding", () => {
               workflow_type: { name: "OrderWorkflow" },
             },
           },
+          {
+            event_id: "2",
+            event_time: "2026-11-22T10:00:01Z",
+            event_type: "EVENT_TYPE_WORKFLOW_EXECUTION_OPTIONS_UPDATED",
+            workflow_execution_options_updated_event_attributes: {
+              attached_completion_callbacks: [
+                {
+                  nexus: {
+                    header: {
+                      content_type: "application/json",
+                      x_trace_id: "trace-updated",
+                    },
+                    url: "https://example.com/attached-callback",
+                  },
+                },
+              ],
+            },
+          },
         ],
       },
       workflowId: "wf-nexus-cb",
@@ -1513,9 +1590,16 @@ describe("Temporal history grouping & payload decoding", () => {
     const firstEvent = detail.rawHistoryJson.events[0] as
       | Record<string, unknown>
       | undefined;
+    const secondEvent = detail.rawHistoryJson.events[1] as
+      | Record<string, unknown>
+      | undefined;
     const startedAttrs = firstEvent?.workflowExecutionStartedEventAttributes as
       | Record<string, unknown>
       | undefined;
+    const updatedAttrs =
+      secondEvent?.workflowExecutionOptionsUpdatedEventAttributes as
+        | Record<string, unknown>
+        | undefined;
 
     expect(startedAttrs?.completionCallbacks).toEqual([
       {
@@ -1525,6 +1609,17 @@ describe("Temporal history grouping & payload decoding", () => {
             x_trace_id: "trace-abc",
           },
           url: "https://example.com/callback",
+        },
+      },
+    ]);
+    expect(updatedAttrs?.attachedCompletionCallbacks).toEqual([
+      {
+        nexus: {
+          header: {
+            content_type: "application/json",
+            x_trace_id: "trace-updated",
+          },
+          url: "https://example.com/attached-callback",
         },
       },
     ]);
@@ -1542,6 +1637,22 @@ describe("Temporal history grouping & payload decoding", () => {
               header: {
                 content_type: "application/json",
                 x_trace_id: "trace-abc",
+              },
+            },
+          },
+        ],
+      },
+    });
+    expect(
+      toProto3Json(detail.rawHistoryJson.events[1]) as Record<string, unknown>,
+    ).toMatchObject({
+      workflowExecutionOptionsUpdatedEventAttributes: {
+        attachedCompletionCallbacks: [
+          {
+            nexus: {
+              header: {
+                content_type: "application/json",
+                x_trace_id: "trace-updated",
               },
             },
           },

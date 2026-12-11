@@ -44,6 +44,8 @@ export interface TemporalBffRouterOptions {
   getPeerIp?: (request: Request) => string | null | undefined;
   /** Peer socket IP address from the HTTP listener (e.g. `server.requestIP(request)?.address`). */
   peerAddress?: string | null;
+  /** Explicit public origin (e.g. `https://studio.example.com`) when behind a reverse proxy. */
+  publicOrigin?: string;
   /** Optional per-process secret mixed into the HMAC session cookie value. */
   sessionSecret?: string;
 }
@@ -228,14 +230,11 @@ export function buildTemporalSessionSetCookieHeader(
   return parts.join("; ");
 }
 
-export function isTemporalBffRequestAuthenticated(
+export function hasValidTemporalSessionCookie(
   request: Request,
   expectedToken: string,
   sessionSecret?: string,
 ): boolean {
-  if (bearerMatches(request.headers.get("authorization"), expectedToken)) {
-    return true;
-  }
   const cookieValue = readCookieValue(
     request.headers.get("cookie"),
     TEMPORAL_BFF_SESSION_COOKIE,
@@ -250,16 +249,132 @@ export function isTemporalBffRequestAuthenticated(
   return timingSafeStringEqual(cookieValue, expectedCookie);
 }
 
-function isSecureRequest(request: Request, url: URL): boolean {
-  return (
-    url.protocol === "https:" ||
-    request.headers.get("x-forwarded-proto")?.toLowerCase() === "https"
-  );
+export function isTemporalBffRequestAuthenticated(
+  request: Request,
+  expectedToken: string,
+  sessionSecret?: string,
+): boolean {
+  if (bearerMatches(request.headers.get("authorization"), expectedToken)) {
+    return true;
+  }
+  return hasValidTemporalSessionCookie(request, expectedToken, sessionSecret);
 }
 
-function checkSameOriginGuards(request: Request, url: URL): Response | null {
+function parseForwardedHeader(header: string | null): {
+  host?: string;
+  proto?: string;
+} {
+  if (!header) {
+    return {};
+  }
+  const firstEntry = header.split(",")[0];
+  if (!firstEntry) {
+    return {};
+  }
+  const result: { host?: string; proto?: string } = {};
+  for (const rawParam of firstEntry.split(";")) {
+    const eqIndex = rawParam.indexOf("=");
+    if (eqIndex <= 0) {
+      continue;
+    }
+    const key = rawParam.slice(0, eqIndex).trim().toLowerCase();
+    let value = rawParam.slice(eqIndex + 1).trim();
+    if (value.startsWith('"') && value.endsWith('"') && value.length >= 2) {
+      value = value.slice(1, -1);
+    }
+    if (!value) {
+      continue;
+    }
+    if (key === "proto" && !result.proto) {
+      result.proto = value.toLowerCase();
+    } else if (key === "host" && !result.host) {
+      result.host = value;
+    }
+  }
+  return result;
+}
+
+function normalizeOriginCandidate(raw: string): string | null {
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return null;
+    }
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+function isValidHostHeader(host: string): boolean {
+  if (!host || /[\s/@?\\#]/.test(host)) {
+    return false;
+  }
+  try {
+    const parsed = new URL(`http://${host}`);
+    return (
+      parsed.username === "" &&
+      parsed.password === "" &&
+      parsed.pathname === "/" &&
+      parsed.search === "" &&
+      parsed.hash === "" &&
+      parsed.hostname.length > 0
+    );
+  } catch {
+    return false;
+  }
+}
+
+function resolveExpectedOrigin(
+  request: Request,
+  url: URL,
+  options: TemporalBffRouterOptions = {},
+): string {
+  const configuredPublicOrigin =
+    options.publicOrigin?.trim() ||
+    process.env.STUDIO_TEMPORAL_PUBLIC_ORIGIN?.trim() ||
+    "";
+  if (configuredPublicOrigin.length > 0) {
+    const normalized = normalizeOriginCandidate(configuredPublicOrigin);
+    if (normalized) {
+      return normalized;
+    }
+  }
+
+  const forwarded = parseForwardedHeader(request.headers.get("forwarded"));
+  const rawProto =
+    request.headers
+      .get("x-forwarded-proto")
+      ?.split(",")[0]
+      ?.trim()
+      .toLowerCase() || forwarded.proto;
+  const proto =
+    rawProto === "http" || rawProto === "https" ? `${rawProto}:` : url.protocol;
+
+  const rawHost =
+    request.headers.get("x-forwarded-host")?.split(",")[0]?.trim() ||
+    forwarded.host;
+  const host = rawHost && isValidHostHeader(rawHost) ? rawHost : url.host;
+
+  return normalizeOriginCandidate(`${proto}//${host}`) ?? url.origin;
+}
+
+export function isTemporalBffSecureRequest(
+  request: Request,
+  url: URL,
+  options: TemporalBffRouterOptions = {},
+): boolean {
+  return resolveExpectedOrigin(request, url, options).startsWith("https:");
+}
+
+function checkSameOriginGuards(
+  request: Request,
+  url: URL,
+  options: TemporalBffRouterOptions = {},
+): Response | null {
   const origin = request.headers.get("origin");
-  if (origin && origin !== url.origin) {
+  const expectedOrigin = resolveExpectedOrigin(request, url, options);
+  if (origin && origin !== expectedOrigin) {
     return Response.json(
       { error: "Cross-origin Temporal BFF requests are forbidden" },
       { status: 403 },
@@ -285,13 +400,12 @@ function resolveConfiguredBffToken(options: TemporalBffRouterOptions): string {
   );
 }
 
-async function authorizeTemporalBffRequest(
-  _client: TemporalGrpcBffClient,
+async function checkTemporalBffAccess(
   request: Request,
   url: URL,
   options: TemporalBffRouterOptions = {},
 ): Promise<Response | null> {
-  const sameOriginFailure = checkSameOriginGuards(request, url);
+  const sameOriginFailure = checkSameOriginGuards(request, url, options);
   if (sameOriginFailure) {
     return sameOriginFailure;
   }
@@ -347,18 +461,35 @@ async function authorizeTemporalBffRequest(
   return null;
 }
 
+export async function isTemporalBffAccessAllowed(
+  request: Request,
+  url: URL,
+  options: TemporalBffRouterOptions = {},
+): Promise<boolean> {
+  return (await checkTemporalBffAccess(request, url, options)) === null;
+}
+
+async function authorizeTemporalBffRequest(
+  _client: TemporalGrpcBffClient,
+  request: Request,
+  url: URL,
+  options: TemporalBffRouterOptions = {},
+): Promise<Response | null> {
+  return await checkTemporalBffAccess(request, url, options);
+}
+
 async function handleSessionRoute(
   request: Request,
   url: URL,
   options: TemporalBffRouterOptions = {},
 ): Promise<Response> {
-  const sameOriginFailure = checkSameOriginGuards(request, url);
+  const sameOriginFailure = checkSameOriginGuards(request, url, options);
   if (sameOriginFailure) {
     return sameOriginFailure;
   }
 
   const configuredToken = resolveConfiguredBffToken(options);
-  const secure = isSecureRequest(request, url);
+  const secure = isTemporalBffSecureRequest(request, url, options);
 
   if (request.method === "DELETE") {
     return Response.json(

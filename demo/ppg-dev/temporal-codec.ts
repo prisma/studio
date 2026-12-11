@@ -497,7 +497,10 @@ export async function decodePayloadsInPlace(
     } else {
       const encodedBefore = targets.filter(isEncodedPayload).length;
       const encodedAfter = decoded.filter(isEncodedPayload).length;
-      targets.splice(0, targets.length, ...decoded);
+      targets.length = decoded.length;
+      for (let index = 0; index < decoded.length; index += 1) {
+        targets[index] = decoded[index]!;
+      }
       decodedCount += Math.max(0, encodedBefore - encodedAfter);
     }
   }
