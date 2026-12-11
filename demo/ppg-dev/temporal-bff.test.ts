@@ -2236,6 +2236,32 @@ describe("handleTemporalBffRequest validation and security", () => {
     );
     expect(untrustedForwardedRes.status).toBe(403);
 
+    // Explicit trustProxy: false overrides STUDIO_TEMPORAL_TRUST_PROXY=1.
+    process.env.STUDIO_TEMPORAL_TRUST_PROXY = "1";
+    const explicitDisableProxyRes = await handleTemporalBffRequest(
+      client,
+      new Request(internalSessionUrl, {
+        body: "token=bff-secret",
+        headers: {
+          "content-type": "application/x-www-form-urlencoded",
+          origin: "https://studio.example.com",
+          "x-forwarded-host": "studio.example.com",
+          "x-forwarded-proto": "https",
+        },
+        method: "POST",
+      }),
+      "/v1/session",
+      internalSessionUrl,
+      {
+        authToken: "bff-secret",
+        peerAddress: "127.0.0.1",
+        sessionSecret: "proxy-secret",
+        trustProxy: false,
+      },
+    );
+    delete process.env.STUDIO_TEMPORAL_TRUST_PROXY;
+    expect(explicitDisableProxyRes.status).toBe(403);
+
     // Browser form sign-in behind a trusted TLS-terminating reverse proxy succeeds.
     const proxiedLoginRes = await handleTemporalBffRequest(
       client,
@@ -4741,7 +4767,7 @@ describe("TemporalGrpcBffClient security, correctness, and stability fixes", () 
                   Date.parse("2026-11-30T23:58:00.000Z") / 1000,
                 ),
               },
-              state: "PENDING_ACTIVITY_STATE_SCHEDULED",
+              state: 1,
             },
           ],
           pendingWorkflowTask: {
@@ -4752,7 +4778,7 @@ describe("TemporalGrpcBffClient security, correctness, and stability fixes", () 
                 Date.parse("2026-11-30T23:58:00.000Z") / 1000,
               ),
             },
-            state: "PENDING_WORKFLOW_TASK_STATE_SCHEDULED",
+            state: 1,
           },
         });
       }
@@ -4765,8 +4791,13 @@ describe("TemporalGrpcBffClient security, correctness, and stability fixes", () 
       return Promise.resolve({});
     }) as never);
 
-    // Prime snapshot while wf-closing is Running with waiting demand.
-    await client.getAttention("default");
+    // Prime snapshot while wf-closing is Running with waiting Workflow Task + Activity demand.
+    const primedAttention = await client.getAttention("default");
+    expect(
+      primedAttention.items.some(
+        (item) => item.kind === "no-worker" && item.taskQueue === "orders",
+      ),
+    ).toBe(true);
     // Advance past matchingRuns TTL (10s) so the run list sees wf-closing as Completed
     // while the 30s attention snapshot still holds wf-closing's stale pending tasks.
     vi.advanceTimersByTime(11_000);
@@ -4782,6 +4813,87 @@ describe("TemporalGrpcBffClient security, correctness, and stability fixes", () 
     expect(tq.activityObservation?.status).toBe("partial");
     expect(tq.activityObservation?.checkedRunning).toBe(0);
     expect(tq.activityObservation?.totalRunning).toBe(0);
+    client.close();
+  });
+
+  it("retains pending Activities from a newer snapshot when the cached Running list is older", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-01T00:00:00.000Z"));
+
+    const client = new TemporalGrpcBffClient({ address: "127.0.0.1:1" });
+    let allCalls = 0;
+
+    vi.spyOn(client, "unary").mockImplementation(((
+      method: string,
+      _req: unknown,
+      _res: unknown,
+      request: { query?: string },
+    ) => {
+      if (method === "ListWorkflowExecutions") {
+        if ((request.query ?? "") === "") {
+          allCalls += 1;
+          if (allCalls === 1) {
+            return Promise.resolve({
+              executions: [{ ...execution("wf-new"), taskQueue: "orders" }],
+            });
+          }
+          // Later unfiltered scan exceeds the 10k copy budget.
+          return Promise.resolve({
+            executions: Array.from({ length: 1_000 }, (_, i) =>
+              execution(`wf-old-${i}`),
+            ),
+            nextPageToken: Buffer.from("more"),
+          });
+        }
+        // Running-only list cached at t=0 is empty (taken before wf-new started).
+        return Promise.resolve({ executions: [] });
+      }
+      if (method === "DescribeWorkflowExecution") {
+        return Promise.resolve({
+          pendingActivities: [
+            {
+              activityId: "act-new",
+              activityOptions: { taskQueue: { name: "payments" } },
+              activityType: { name: "Charge" },
+              attempt: 1,
+              scheduledTime: {
+                nanos: 0,
+                seconds: Math.floor(
+                  Date.parse("2026-11-30T23:59:00.000Z") / 1000,
+                ),
+              },
+              state: 1,
+            },
+          ],
+        });
+      }
+      if (method === "ListSchedules") {
+        return Promise.resolve({ schedules: [] });
+      }
+      if (method === "DescribeTaskQueue") {
+        return Promise.resolve({ pollers: [] });
+      }
+      return Promise.resolve({});
+    }) as never);
+
+    // t=0: prime an empty cached Running-only list (takenAt = t0).
+    await client.matchingRuns("default", 'ExecutionStatus = "Running"');
+    // t=5s: wf-new is visible in the unfiltered list and recorded in attention-snapshot (takenAt = t0+5s).
+    vi.advanceTimersByTime(5_000);
+    await client.getAttention("default");
+    // t=16s: unfiltered scan grows past 10k (returns null); Task Queues falls back to
+    // the stale-while-revalidate Running list (takenAt = t0 < t0+5s snapshot).
+    vi.advanceTimersByTime(11_000);
+    await client.matchingRuns("default", "");
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const tq = await client.listTaskQueues("default");
+    const paymentsQueue = tq.queues.find((q) => q.name === "payments");
+    expect(paymentsQueue?.pendingActivityCount).toBe(1);
+    expect(tq.activityObservation?.checkedRunning).toBe(1);
+    expect(tq.activityObservation?.totalRunning).toBe(1);
     client.close();
   });
 
@@ -4814,7 +4926,7 @@ describe("TemporalGrpcBffClient security, correctness, and stability fixes", () 
         });
       }
       if (method === "GetWorkflowExecutionHistory") {
-        // Complete history: occurrence #1 on billing closed, occurrence #2 on bank opened at 10:01:00Z.
+        // Complete history: occurrence #1 on billing closed, occurrence #2 on bank opened 500ms later.
         return Promise.resolve({
           history: {
             events: [
@@ -4844,9 +4956,9 @@ describe("TemporalGrpcBffClient security, correctness, and stability fixes", () 
                 },
                 eventId: 7,
                 eventTime: {
-                  nanos: 0,
+                  nanos: 500_000_000,
                   seconds: Math.floor(
-                    Date.parse("2026-12-01T10:01:00.000Z") / 1000,
+                    Date.parse("2026-12-01T10:00:00.000Z") / 1000,
                   ),
                 },
               },
@@ -4876,10 +4988,35 @@ describe("TemporalGrpcBffClient security, correctness, and stability fixes", () 
 
   it("aborts memo codec encoding when the aggregate encode budget expires", async () => {
     vi.useFakeTimers();
+    let callCount = 0;
+    const activeSignals: AbortSignal[] = [];
     const fetchSpy = vi
       .spyOn(globalThis, "fetch")
       .mockImplementation((_url, init) => {
+        callCount += 1;
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          payloads: Array<{ data: string; metadata: Record<string, string> }>;
+        };
+        // First 2 codec calls succeed quickly; the next 4 stay in flight until the 20s deadline.
+        if (callCount <= 2) {
+          return Promise.resolve(
+            Response.json({
+              payloads: [
+                {
+                  data: body.payloads[0]!.data,
+                  metadata: {
+                    encoding:
+                      Buffer.from("binary/encrypted").toString("base64"),
+                  },
+                },
+              ],
+            }),
+          );
+        }
         const signal = init?.signal as AbortSignal | undefined;
+        if (signal) {
+          activeSignals.push(signal);
+        }
         return new Promise((_resolve, reject) => {
           signal?.addEventListener("abort", () => {
             reject(
@@ -4904,7 +5041,8 @@ describe("TemporalGrpcBffClient security, correctness, and stability fixes", () 
       const settled = client
         .startWorkflow("default", {
           args: [],
-          memo: { a: 1, b: 2, c: 3, d: 4, e: 5 },
+          // 7 keys: 2 succeed, 4 hang in flight (bounded concurrency 4), 1 stays queued.
+          memo: { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7 },
           taskQueue: "orders",
           workflowId: "wf-memo-timeout",
           workflowType: "Order",
@@ -4917,8 +5055,10 @@ describe("TemporalGrpcBffClient security, correctness, and stability fixes", () 
       await settled;
       expect(caughtError).toBeInstanceOf(Error);
       expect((caughtError as Error).message).toMatch(/deadline|timed out/i);
-      // Bounded to 4 concurrent calls; the 5th was never dispatched and StartWorkflowExecution never ran.
-      expect(fetchSpy).toHaveBeenCalledTimes(4);
+      // 2 succeeded + 4 hung in flight = 6 dispatched; the 7th queued key never started.
+      expect(fetchSpy).toHaveBeenCalledTimes(6);
+      expect(activeSignals).toHaveLength(4);
+      expect(activeSignals.every((signal) => signal.aborted)).toBe(true);
       expect(unarySpy).not.toHaveBeenCalled();
     } finally {
       fetchSpy.mockRestore();

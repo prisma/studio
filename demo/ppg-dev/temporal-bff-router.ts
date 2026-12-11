@@ -343,10 +343,10 @@ function resolveExpectedOrigin(
     }
   }
 
-  const trustProxy =
-    options.trustProxy === true ||
+  const envTrustProxy =
     process.env.STUDIO_TEMPORAL_TRUST_PROXY === "1" ||
     process.env.STUDIO_TEMPORAL_TRUST_PROXY === "true";
+  const trustProxy = options.trustProxy ?? envTrustProxy;
   if (!trustProxy) {
     return url.origin;
   }

@@ -2428,7 +2428,6 @@ export class TemporalGrpcBffClient {
       string,
       {
         activityType?: string;
-        eventTimeMs?: number;
         queueName: string;
         scheduledCount: number;
       }
@@ -2438,7 +2437,6 @@ export class TemporalGrpcBffClient {
       string,
       {
         activityType?: string;
-        eventTimeMs?: number;
         queueName: string;
         scheduledCount: number;
       }
@@ -2478,13 +2476,12 @@ export class TemporalGrpcBffClient {
       {
         activityId: string;
         activityType?: string;
-        eventTimeMs?: number;
         queueName: string;
       }
     >();
     const openWithoutEventId = new Map<
       string,
-      { activityType?: string; eventTimeMs?: number; queueName: string }
+      { activityType?: string; queueName: string }
     >();
 
     for (const event of history.history?.events ?? []) {
@@ -2494,8 +2491,6 @@ export class TemporalGrpcBffClient {
         const activityId = scheduled.activityId;
         const activityType = scheduled.activityType?.name || undefined;
         const eventId = toNumber(event.eventId);
-        const eventIso = decodeTimestampIso(event.eventTime);
-        const eventTimeMs = eventIso ? Date.parse(eventIso) : undefined;
         if (activityId) {
           scheduledCountById.set(
             activityId,
@@ -2507,13 +2502,11 @@ export class TemporalGrpcBffClient {
             openByEventId.set(eventId, {
               activityId,
               activityType,
-              eventTimeMs,
               queueName,
             });
           } else {
             openWithoutEventId.set(activityId, {
               activityType,
-              eventTimeMs,
               queueName,
             });
           }
@@ -2540,7 +2533,6 @@ export class TemporalGrpcBffClient {
     for (const entry of openByEventId.values()) {
       byActivityId.set(entry.activityId, {
         activityType: entry.activityType,
-        eventTimeMs: entry.eventTimeMs,
         queueName: entry.queueName,
         scheduledCount: scheduledCountById.get(entry.activityId) ?? 1,
       });
@@ -2803,15 +2795,9 @@ export class TemporalGrpcBffClient {
                 : undefined;
               const historyMatchesOccurrence = Boolean(
                 historyMatch &&
+                historyMatch.scheduledCount === 1 &&
                 (!historyMatch.activityType ||
-                  historyMatch.activityType === activityType) &&
-                (historyMatch.scheduledCount === 1 ||
-                  (attempt <= 1 &&
-                    historyMatch.eventTimeMs !== undefined &&
-                    scheduledAt !== undefined &&
-                    Math.abs(
-                      Date.parse(scheduledAt) - historyMatch.eventTimeMs,
-                    ) <= 1_000)),
+                  historyMatch.activityType === activityType),
               );
               const activityQueue =
                 activity.activityOptions?.taskQueue?.name ||
@@ -5180,9 +5166,14 @@ export class TemporalGrpcBffClient {
         .map((run) => `${run.workflowId}\0${run.runId}`),
     );
     const observedRunningCount = visibleRunningKeys.size;
-    const hasCompleteRunningList = counted !== null;
+    // Only treat runs omitted by visibleRunningKeys as closed when the complete
+    // list was taken no earlier than the snapshot being filtered; an older cached
+    // Running list can legitimately omit newly started runs in a newer snapshot.
+    const hasFreshCompleteRunningList =
+      counted !== null &&
+      (!runningSnapshot || counted.takenAt >= runningSnapshot.takenAt);
     const isRunStillRunning = (workflowId: string, runId: string) =>
-      !hasCompleteRunningList ||
+      !hasFreshCompleteRunningList ||
       visibleRunningKeys.has(`${workflowId}\0${runId}`);
     const activeSnapshotWorkflowTasks = (
       snapshot?.pendingWorkflowTasks ?? []
@@ -5213,17 +5204,17 @@ export class TemporalGrpcBffClient {
       const hasUncheckedObservedRunning =
         checkedVisibleCount < observedRunningCount;
       const hasStaleClosedSnapshotRun =
-        hasCompleteRunningList &&
+        hasFreshCompleteRunningList &&
         ([...snapshot.checkedRunKeys].some(
           (key) => !visibleRunningKeys.has(key),
         ) ||
           activeSnapshotWorkflowTasks.length <
             snapshot.pendingWorkflowTasks.length ||
           activeSnapshotActivities.length < snapshot.pendingActivities.length);
-      const checkedRunning = hasCompleteRunningList
+      const checkedRunning = hasFreshCompleteRunningList
         ? checkedVisibleCount
         : snapshot.checkedRunning;
-      const totalRunning = hasCompleteRunningList
+      const totalRunning = hasFreshCompleteRunningList
         ? observedRunningCount
         : snapshot.totalRunning;
       const describeIncomplete =
