@@ -16,6 +16,7 @@ import short from "../lib/short-uuid";
 import {
   getTypedTemporalKind,
   readTypedTemporal,
+  type TypedTemporalKind,
 } from "../studio/input/typed-temporal";
 
 export type EditingFilterOperator = FilterOperator | "";
@@ -533,18 +534,30 @@ function isBooleanLiteral(value: string): boolean {
 
 /**
  * Filter values reach the database as typed (PRS-1212), so only forms Studio
- * can read without guessing are accepted: ISO dates and timestamps, with or
- * without an offset, and `infinity` / `-infinity`. `Date.parse` also accepts
- * forms that Postgres reads differently or rejects, such as
- * `2026-03-04 10:00 GMT+0100`, `Mar 4 2026` and `04/03/2026`.
+ * can read without guessing are accepted: ISO dates and timestamps, and
+ * `infinity` / `-infinity`. `Date.parse` also accepts forms that Postgres
+ * reads differently or rejects, such as `2026-03-04 10:00 GMT+0100`,
+ * `Mar 4 2026` and `04/03/2026`.
+ *
+ * With the column's format known, its own kind's rules apply, as in the cell
+ * editor: a `date` takes no time and a `timestamp` no offset (Postgres would
+ * drop either silently). A `timestamptz` filter may still omit the offset;
+ * Postgres reads it in the session's zone (how filters treat that is
+ * PRS-1460). Without a format, any of the three kinds is accepted.
  */
 function isValidDateTimeLiteral(value: string, format?: string): boolean {
-  // The value is checked against the column's own storable range (a
-  // timestamp can't hold year 300000, a date can), whatever shape it has.
-  const rangeKind = format ? getTypedTemporalKind(format) : undefined;
+  const columnKind = format ? getTypedTemporalKind(format) : undefined;
+  const kinds: readonly TypedTemporalKind[] =
+    columnKind === undefined
+      ? ["date", "timestamp", "timestamptz"]
+      : columnKind === "timestamptz"
+        ? ["timestamptz", "timestamp"]
+        : [columnKind];
 
-  return (["date", "timestamp", "timestamptz"] as const).some(
-    (kind) => readTypedTemporal(value, kind, { rangeKind }).status === "valid",
+  return kinds.some(
+    (kind) =>
+      readTypedTemporal(value, kind, { rangeKind: columnKind }).status ===
+      "valid",
   );
 }
 

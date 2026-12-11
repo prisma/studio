@@ -588,6 +588,51 @@ describe("filter syntax validation", () => {
     ).toBeNull();
   });
 
+  it("checks a date/time filter value against the column's own kind, like the cell editor (PRS-1212)", () => {
+    const columns = {
+      day: createColumn({
+        format: "YYYY-MM-DD",
+        group: "datetime",
+        name: "day",
+        typeName: "date",
+      }),
+      starts_at: createColumn({
+        format: "YYYY-MM-DD HH:mm:ss.SSS",
+        group: "datetime",
+        name: "starts_at",
+        typeName: "timestamp",
+      }),
+      starts_at_tz: createColumn({
+        format: "YYYY-MM-DD HH:mm:ss.SSSZZ",
+        group: "datetime",
+        name: "starts_at_tz",
+        typeName: "timestamptz",
+      }),
+    };
+    const issueFor = (column: string, value: string) =>
+      getEditingFilterSyntaxIssue(makeFilter(column, "=", value), columns);
+    const invalid: unknown = expect.objectContaining({
+      code: "invalid-datetime",
+    });
+
+    // A timestamp column has no timezone: Postgres would silently drop it.
+    expect(issueFor("starts_at", "2026-03-04 10:00+02:00")).toEqual(invalid);
+    // The offset doesn't bring this back into a timestamp's range.
+    expect(issueFor("starts_at", "294277-01-01 00:00+15:00")).toEqual(invalid);
+    expect(issueFor("starts_at", "2026-03-04")).toBeNull();
+    expect(issueFor("starts_at", "2026-03-04 10:00")).toBeNull();
+
+    // A date column holds no time.
+    expect(issueFor("day", "2026-03-04 10:00")).toEqual(invalid);
+    expect(issueFor("day", "2026-03-04")).toBeNull();
+
+    // timestamptz filters may omit the offset; Postgres reads them in the
+    // session's zone (how filters treat that is PRS-1460).
+    expect(issueFor("starts_at_tz", "2026-03-04 10:00+02:00")).toBeNull();
+    expect(issueFor("starts_at_tz", "2026-03-04 10:00")).toBeNull();
+    expect(issueFor("starts_at_tz", "2026-03-04")).toBeNull();
+  });
+
   it("drops syntactically invalid filters when serializing applied filters with column metadata", () => {
     const validFilter = makeFilter("score", ">", "12.5");
     const invalidFilter = makeFilter("nickname", ">", "acme");
