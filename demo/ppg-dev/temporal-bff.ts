@@ -2580,20 +2580,24 @@ export class TemporalGrpcBffClient {
       `attention-snapshot\n${namespace}`,
       ATTENTION_MIN_AGE_MS,
       async () => {
-        const all = (await this.matchingRuns(namespace, "")).value;
+        const allMatch = await this.matchingRuns(namespace, "");
+        const all = allMatch.value;
         const runningMatch = all
           ? null
           : await this.matchingRuns(namespace, RUNNING_QUERY);
         let running: TemporalWorkflowExecution[];
         let totalRunning: number;
         let totalRunningPartial = false;
+        let populationFinishedAt: number;
 
         if (all) {
           running = all.filter((run) => run.status === "Running");
           totalRunning = running.length;
+          populationFinishedAt = allMatch.takenAt;
         } else if (runningMatch?.value) {
           running = runningMatch.value;
           totalRunning = running.length;
+          populationFinishedAt = runningMatch.takenAt;
         } else {
           const [fallbackPage, runningCount] = await Promise.all([
             this.listWorkflows({
@@ -2613,13 +2617,21 @@ export class TemporalGrpcBffClient {
           ]);
           running = fallbackPage.executions;
           if (runningCount) {
-            totalRunning = toNumber(runningCount.count);
+            const reportedCount = toNumber(runningCount.count);
+            totalRunning = Math.max(reportedCount, running.length);
+            if (
+              reportedCount < running.length ||
+              (Boolean(fallbackPage.nextPageToken) &&
+                reportedCount <= running.length)
+            ) {
+              totalRunningPartial = true;
+            }
           } else {
             totalRunning = running.length;
             totalRunningPartial = true;
           }
+          populationFinishedAt = Date.now();
         }
-        const populationFinishedAt = Date.now();
 
         const checked = [...running]
           .sort((a, b) => a.startTime.localeCompare(b.startTime))
@@ -5284,7 +5296,7 @@ export class TemporalGrpcBffClient {
       ) {
         hasStaleClosedSnapshotRun = true;
       }
-      const checkedRunning =
+      const rawCheckedRunning =
         counted !== null
           ? checkedVisibleCount + retainedSnapshotOnlyCount
           : snapshot.checkedRunning;
@@ -5299,9 +5311,12 @@ export class TemporalGrpcBffClient {
                 observedRunningCount + retainedSnapshotOnlyCount,
                 snapshot.totalRunning,
               );
+      const checkedExceedsTotal = rawCheckedRunning > totalRunning;
+      const checkedRunning = Math.min(rawCheckedRunning, totalRunning);
       const describeIncomplete =
         snapshot.failedChecks > 0 ||
         snapshot.totalRunningPartial ||
+        checkedExceedsTotal ||
         checkedRunning < totalRunning ||
         observedRunningCount > snapshot.totalRunning ||
         hasUncheckedObservedRunning ||

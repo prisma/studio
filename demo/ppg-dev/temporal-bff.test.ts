@@ -5168,6 +5168,63 @@ describe("TemporalGrpcBffClient security, correctness, and stability fixes", () 
     }
   });
 
+  it("reconciles fallback page and smaller CountWorkflowExecutions into partial coverage without checkedRunning > totalRunning", async () => {
+    const client = new TemporalGrpcBffClient({ address: "127.0.0.1:1" });
+    let scanPage = 0;
+
+    vi.spyOn(client, "unary").mockImplementation(((
+      method: string,
+      _req: unknown,
+      _res: unknown,
+      request: { pageSize?: number; query?: string },
+    ) => {
+      if (method === "ListWorkflowExecutions") {
+        // Complete scans (>10k rows) fail to copy so both Attention and Task Queues use the fallback page + count.
+        if (request.pageSize === 1_000 && (request.query ?? "") === "") {
+          scanPage += 1;
+          return Promise.resolve({
+            executions: Array.from({ length: 1_000 }, (_, i) =>
+              execution(`wf-all-${scanPage}-${i}`),
+            ),
+            nextPageToken: Buffer.from(`all-p-${scanPage}`),
+          });
+        }
+        // Running scan exceeds page budget when matchingRuns loops pages; listWorkflows fallback reads 5 pages = 25 runs.
+        scanPage += 1;
+        return Promise.resolve({
+          executions: Array.from({ length: 5 }, (_, i) => ({
+            ...execution(`wf-run-${scanPage}-${i}`),
+            taskQueue: "orders",
+          })),
+          nextPageToken: Buffer.from(`run-p-${scanPage}`),
+        });
+      }
+      if (method === "CountWorkflowExecutions") {
+        // Count lags behind the fallback page (reports 3 while fallback returned 25 running workflows).
+        return Promise.resolve({ count: 3 });
+      }
+      if (method === "DescribeWorkflowExecution") {
+        return Promise.resolve({ pendingActivities: [] });
+      }
+      if (method === "ListSchedules") {
+        return Promise.resolve({ schedules: [] });
+      }
+      if (method === "DescribeTaskQueue") {
+        return Promise.resolve({ pollers: [{ identity: "w-1" }] });
+      }
+      return Promise.resolve({});
+    }) as never);
+
+    const tq = await client.listTaskQueues("default");
+    expect(tq.activityObservation?.checkedRunning).toBeLessThanOrEqual(
+      tq.activityObservation?.totalRunning ?? 0,
+    );
+    expect(tq.activityObservation?.totalRunning).toBe(25);
+    expect(tq.activityObservation?.checkedRunning).toBe(25);
+    expect(tq.activityObservation?.status).toBe("partial");
+    client.close();
+  });
+
   it("leaves reused Activity IDs unresolved when occurrence evidence does not match", async () => {
     const client = new TemporalGrpcBffClient({ address: "127.0.0.1:1" });
 
