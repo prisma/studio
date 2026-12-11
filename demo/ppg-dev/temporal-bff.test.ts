@@ -5022,21 +5022,30 @@ describe("TemporalGrpcBffClient security, correctness, and stability fixes", () 
     }) as never);
 
     try {
-      const attentionPromise = client.getAttention("default");
-      // t=1s: wf-closing Describe finishes; wf-slow Describe stays pending.
-      await vi.advanceTimersByTimeAsync(1_000);
-      // t=12s: visibility refresh confirms wf-closing closed (visStartedAt=12s > wf-closing describeFinishedAt=1s).
-      await vi.advanceTimersByTimeAsync(11_000);
+      // t=0: prime visibility with both wf-closing and wf-slow Running.
       await client.matchingRuns("default", "");
+      // t=5s: start Attention (reuses cached visibility; both Describes start at t=5s).
+      await vi.advanceTimersByTimeAsync(5_000);
+      const attentionPromise = client.getAttention("default");
+      // t=6s: wf-closing Describe finishes (1s elapsed); wf-slow Describe stays pending.
+      await vi.advanceTimersByTimeAsync(1_000);
+      // t=12s: visibility refresh (past t=0 TTL) confirms wf-closing closed
+      // (visStartedAt=12s > wf-closing describeFinishedAt=6s).
+      await vi.advanceTimersByTimeAsync(6_000);
+      await client.matchingRuns("default", "");
+      let visibilityConfirmedClosed = false;
       for (let i = 0; i < 10; i++) {
         await Promise.resolve();
         const latest = await client.matchingRuns("default", "");
         if (latest.value?.some((run) => run.status === "Completed")) {
+          visibilityConfirmedClosed = true;
           break;
         }
       }
-      // t=18s: wf-slow Describe completes so runningSnapshot.takenAt=18s > visibility takenAt=12s.
-      await vi.advanceTimersByTimeAsync(6_000);
+      expect(visibilityConfirmedClosed).toBe(true);
+      // t=14s (9s after t=5s, inside the 10s Describe RPC deadline): wf-slow Describe finishes
+      // so runningSnapshot.takenAt=14s > visibility takenAt=12s.
+      await vi.advanceTimersByTimeAsync(2_000);
       resolveSlowDescribe?.();
       await attentionPromise;
 
@@ -5048,6 +5057,113 @@ describe("TemporalGrpcBffClient security, correctness, and stability fixes", () 
       expect(tq.activityObservation?.totalRunning).toBe(1);
     } finally {
       resolveSlowDescribe?.();
+      client.close();
+    }
+  });
+
+  it("preserves snapshot totalRunning denominator and avoids idle health on retained Workflow Task demand when Running list is older", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-01T00:00:00.000Z"));
+
+    const client = new TemporalGrpcBffClient({ address: "127.0.0.1:1" });
+    let allCalls = 0;
+    let runningCalls = 0;
+    let resolveRunningRefresh: (() => void) | undefined;
+
+    vi.spyOn(client, "unary").mockImplementation(((
+      method: string,
+      _req: unknown,
+      _res: unknown,
+      request: {
+        execution?: { workflowId?: string };
+        query?: string;
+      },
+    ) => {
+      if (method === "ListWorkflowExecutions") {
+        if ((request.query ?? "") === "") {
+          allCalls += 1;
+          if (allCalls === 1) {
+            // 151 running workflows: Attention checks at most 150 (1 unchecked).
+            return Promise.resolve({
+              executions: Array.from({ length: 151 }, (_, i) => ({
+                ...execution(`wf-cap-${i}`),
+                taskQueue: i === 0 ? "fresh-queue" : "orders",
+              })),
+            });
+          }
+          const pageNum = allCalls - 1;
+          return Promise.resolve({
+            executions: Array.from({ length: 1_000 }, (_, i) =>
+              execution(`wf-many-${pageNum}-${i}`),
+            ),
+            nextPageToken: Buffer.from(`cap-page-${pageNum + 1}`),
+          });
+        }
+        runningCalls += 1;
+        if (runningCalls === 1) {
+          return Promise.resolve({ executions: [] });
+        }
+        return new Promise((resolve) => {
+          resolveRunningRefresh = () => resolve({ executions: [] });
+        });
+      }
+      if (method === "DescribeWorkflowExecution") {
+        if (request.execution?.workflowId === "wf-cap-0") {
+          // Recently scheduled (< 30s) Workflow Task on fresh-queue (not stalled yet).
+          return Promise.resolve({
+            pendingWorkflowTask: {
+              attempt: 1,
+              scheduledTime: {
+                nanos: 0,
+                seconds: Math.floor(
+                  Date.parse("2026-12-01T00:00:04.000Z") / 1000,
+                ),
+              },
+              state: 1,
+            },
+          });
+        }
+        return Promise.resolve({ pendingActivities: [] });
+      }
+      if (method === "ListSchedules") {
+        return Promise.resolve({ schedules: [] });
+      }
+      if (method === "DescribeTaskQueue") {
+        // Poller probe fails so poller coverage is unknown.
+        return Promise.reject(new Error("probe unavailable"));
+      }
+      return Promise.resolve({});
+    }) as never);
+
+    try {
+      // t=0: prime an older empty Running list.
+      await client.matchingRuns("default", 'ExecutionStatus = "Running"');
+      // t=5s: Attention observes 151 running runs and checks 150.
+      await vi.advanceTimersByTimeAsync(5_000);
+      await client.getAttention("default");
+      // t=16s: unfiltered scan grows past 10k so Task Queues falls back to the older Running list.
+      await vi.advanceTimersByTimeAsync(11_000);
+      await client.matchingRuns("default", "");
+      for (let i = 0; i < 40; i++) {
+        await Promise.resolve();
+        const latestAll = await client.matchingRuns("default", "");
+        if (latestAll.value === null) {
+          break;
+        }
+      }
+      expect((await client.matchingRuns("default", "")).value).toBeNull();
+
+      const tq = await client.listTaskQueues("default");
+      // Older empty Running list cannot shrink totalRunning from 151 down to 150.
+      expect(tq.activityObservation?.checkedRunning).toBe(150);
+      expect(tq.activityObservation?.totalRunning).toBe(151);
+      expect(tq.activityObservation?.status).toBe("partial");
+      // Queue created solely from a fresh (<30s) scheduled Workflow Task with failed probe is healthy, not idle.
+      const freshQueue = tq.queues.find((q) => q.name === "fresh-queue");
+      expect(freshQueue).toBeDefined();
+      expect(freshQueue?.health).toBe("healthy");
+    } finally {
+      resolveRunningRefresh?.();
       client.close();
     }
   });

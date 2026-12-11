@@ -2570,6 +2570,7 @@ export class TemporalGrpcBffClient {
         waitingForWorker: boolean;
         workflowId: string;
       }>;
+      populationFinishedAt: number;
       recentFailuresUnavailable: boolean;
       totalRunning: number;
       totalRunningPartial: boolean;
@@ -2618,6 +2619,7 @@ export class TemporalGrpcBffClient {
             totalRunningPartial = true;
           }
         }
+        const populationFinishedAt = Date.now();
 
         const checked = [...running]
           .sort((a, b) => a.startTime.localeCompare(b.startTime))
@@ -2972,6 +2974,7 @@ export class TemporalGrpcBffClient {
             checked.length < totalRunning,
           pendingActivities,
           pendingWorkflowTasks,
+          populationFinishedAt,
           recentFailuresUnavailable,
           totalRunning,
           totalRunningPartial,
@@ -5285,10 +5288,17 @@ export class TemporalGrpcBffClient {
         counted !== null
           ? checkedVisibleCount + retainedSnapshotOnlyCount
           : snapshot.checkedRunning;
+      const visibilitySupersedesPopulation =
+        counted !== null && visStartedAt > snapshot.populationFinishedAt;
       const totalRunning =
-        counted !== null
-          ? observedRunningCount + retainedSnapshotOnlyCount
-          : snapshot.totalRunning;
+        counted === null
+          ? snapshot.totalRunning
+          : visibilitySupersedesPopulation
+            ? observedRunningCount + retainedSnapshotOnlyCount
+            : Math.max(
+                observedRunningCount + retainedSnapshotOnlyCount,
+                snapshot.totalRunning,
+              );
       const describeIncomplete =
         snapshot.failedChecks > 0 ||
         snapshot.totalRunningPartial ||
@@ -5710,7 +5720,13 @@ export class TemporalGrpcBffClient {
         q.health = "backlogged";
       } else if (q.retryingWorkflowCount > 0 || q.retryingActivityCount > 0) {
         q.health = "retrying";
-      } else if (hasWork || q.pollers.length > 0 || q.scheduleCount > 0) {
+      } else if (
+        hasWork ||
+        hasWorkflowDemand ||
+        hasActivityDemand ||
+        q.pollers.length > 0 ||
+        q.scheduleCount > 0
+      ) {
         q.health = "healthy";
       } else {
         q.health = "idle";
