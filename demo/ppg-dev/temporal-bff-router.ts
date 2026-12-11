@@ -48,6 +48,8 @@ export interface TemporalBffRouterOptions {
   publicOrigin?: string;
   /** Optional per-process secret mixed into the HMAC session cookie value. */
   sessionSecret?: string;
+  /** Trust `X-Forwarded-Proto`/`X-Forwarded-Host`/`Forwarded` headers from a reverse proxy. */
+  trustProxy?: boolean;
 }
 
 function badRequest(message: string): Error {
@@ -339,6 +341,14 @@ function resolveExpectedOrigin(
     if (normalized) {
       return normalized;
     }
+  }
+
+  const trustProxy =
+    options.trustProxy === true ||
+    process.env.STUDIO_TEMPORAL_TRUST_PROXY === "1" ||
+    process.env.STUDIO_TEMPORAL_TRUST_PROXY === "true";
+  if (!trustProxy) {
+    return url.origin;
   }
 
   const forwarded = parseForwardedHeader(request.headers.get("forwarded"));

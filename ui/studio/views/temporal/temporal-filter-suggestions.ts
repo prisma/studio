@@ -136,6 +136,8 @@ function openQuoteStart(text: string): number {
 }
 
 const AFTER_CLOSED_VALUE = /^(?:\s*$|\s*[),]|\s+(?:AND|OR|ORDER\s+BY)\b)/i;
+const LATER_CLAUSE_BEFORE_QUOTE =
+  /(?:^|\s)(?:AND|OR)\s+[A-Za-z_][A-Za-z0-9_]*\s*(?:=|!=|<=|>=|<|>|STARTS_WITH|IN)\s*$/i;
 
 /** Length through the closing quote of the open value, or 0 if the value has none. */
 function quotedSuffixLength(after: string, quote: string): number {
@@ -158,7 +160,7 @@ function quotedSuffixLength(after: string, quote: string): number {
 
   const beforeClose = after.slice(0, closingIndex);
 
-  if (BEFORE_VALUE.test(beforeClose)) {
+  if (LATER_CLAUSE_BEFORE_QUOTE.test(beforeClose)) {
     return 0;
   }
 

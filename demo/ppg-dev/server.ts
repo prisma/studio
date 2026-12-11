@@ -45,6 +45,7 @@ import {
   isTemporalBffAccessAllowed,
   isTemporalBffRequestAuthenticated,
   isTemporalBffSecureRequest,
+  TEMPORAL_BFF_SESSION_COOKIE,
 } from "./temporal-bff-router";
 import {
   type DemoTemporalRuntime,
@@ -507,6 +508,7 @@ async function handleRequest(
         temporalAddress: exposeTemporal ? temporalRuntime?.address : undefined,
         temporalUrl: exposeTemporal ? TEMPORAL_PROXY_BASE_PATH : undefined,
       }),
+      { headers: { "Cache-Control": "no-store" } },
     );
   }
 
@@ -918,6 +920,23 @@ async function handleStreamsProxyRequest(
     request.method === "POST" ? await request.arrayBuffer() : undefined;
 
   headers.delete("host");
+  const cookieHeader = headers.get("cookie");
+  if (cookieHeader) {
+    const filteredCookies = cookieHeader
+      .split(";")
+      .map((part) => part.trim())
+      .filter((part) => {
+        if (!part) return false;
+        const eq = part.indexOf("=");
+        const name = (eq >= 0 ? part.slice(0, eq) : part).trim();
+        return name !== TEMPORAL_BFF_SESSION_COOKIE;
+      });
+    if (filteredCookies.length > 0) {
+      headers.set("cookie", filteredCookies.join("; "));
+    } else {
+      headers.delete("cookie");
+    }
+  }
 
   const response = await fetch(upstreamUrl, {
     body,

@@ -855,6 +855,7 @@ const ADMIN_STATIC_MIN_AGE_MS = 10_000;
 const ADMIN_LOAD_MIN_AGE_MS = 3_000;
 const DESCRIBE_CONCURRENCY = 6;
 const MEMO_CODEC_CONCURRENCY = 4;
+const MEMO_CODEC_BUDGET_MS = 20_000;
 export const MAX_BULK_ITEMS = 200;
 export const MAX_WORKFLOW_PAGE_SIZE = 250;
 const MAX_ACTIVITY_ROUTING_TYPES = 50;
@@ -1000,10 +1001,14 @@ export class TemporalGrpcBffClient {
       }
     }
     this.#config = config;
+    const isPlaintextKeyed = Boolean(
+      config.apiKey && config.apiKey.trim().length > 0 && !config.tls,
+    );
     const creds = config.tls
       ? grpc.credentials.createSsl()
       : grpc.credentials.createInsecure();
     this.#client = new grpc.Client(config.address, creds, {
+      ...(isPlaintextKeyed ? { "grpc.enable_http_proxy": 0 } : {}),
       "grpc.max_receive_message_length": 64 * 1024 * 1024,
       "grpc.max_send_message_length": 16 * 1024 * 1024,
     });
@@ -1245,34 +1250,63 @@ export class TemporalGrpcBffClient {
     const encodedEntries: Array<
       readonly [string, proto.temporal.api.common.v1.IPayload]
     > = Array.from({ length: entries.length });
+    const budgetController = new AbortController();
+    const budgetTimer = setTimeout(() => {
+      budgetController.abort(
+        Object.assign(
+          new Error(
+            `Memo codec encoding exceeded the ${Math.round(MEMO_CODEC_BUDGET_MS / 1000)}s aggregate deadline`,
+          ),
+          { httpStatus: 504 },
+        ),
+      );
+    }, MEMO_CODEC_BUDGET_MS);
     let failed = false;
 
-    await forEachConcurrently(
-      entries.map((entry, index) => ({ entry, index })),
-      MEMO_CODEC_CONCURRENCY,
-      async ({ entry: [key, payload], index }) => {
-        if (failed) {
-          return;
-        }
-        try {
-          const encoded = await callCodec(codec, "encode", namespace, [
-            payload as RawTemporalPayload,
-          ]);
-          if (encoded.length !== 1 || !encoded[0]) {
-            throw Object.assign(
-              new Error(
-                `Codec server returned ${encoded.length} payloads while encoding memo key "${key}" (expected 1)`,
-              ),
-              { httpStatus: 502 },
-            );
+    try {
+      await forEachConcurrently(
+        entries.map((entry, index) => ({ entry, index })),
+        MEMO_CODEC_CONCURRENCY,
+        async ({ entry: [key, payload], index }) => {
+          if (failed || budgetController.signal.aborted) {
+            if (budgetController.signal.aborted) {
+              throw budgetController.signal.reason instanceof Error
+                ? budgetController.signal.reason
+                : Object.assign(new Error("Memo codec encoding timed out"), {
+                    httpStatus: 504,
+                  });
+            }
+            return;
           }
-          encodedEntries[index] = [key, encoded[0]] as const;
-        } catch (err) {
-          failed = true;
-          throw err;
-        }
-      },
-    );
+          try {
+            const encoded = await callCodec(
+              codec,
+              "encode",
+              namespace,
+              [payload as RawTemporalPayload],
+              { exactCount: true, signal: budgetController.signal },
+            );
+            if (encoded.length !== 1 || !encoded[0]) {
+              throw Object.assign(
+                new Error(
+                  `Codec server returned ${encoded.length} payloads while encoding memo key "${key}" (expected 1)`,
+                ),
+                { httpStatus: 502 },
+              );
+            }
+            encodedEntries[index] = [key, encoded[0]] as const;
+          } catch (err) {
+            failed = true;
+            if (!budgetController.signal.aborted) {
+              budgetController.abort(err);
+            }
+            throw err;
+          }
+        },
+      );
+    } finally {
+      clearTimeout(budgetTimer);
+    }
     return Object.fromEntries(encodedEntries);
   }
 
@@ -2390,9 +2424,25 @@ export class TemporalGrpcBffClient {
     run: Pick<TemporalWorkflowExecution, "runId" | "workflowId">,
     deadline: number,
   ): Promise<{
-    byActivityId: Map<string, string>;
+    byActivityId: Map<
+      string,
+      {
+        activityType?: string;
+        eventTimeMs?: number;
+        queueName: string;
+        scheduledCount: number;
+      }
+    >;
   }> {
-    const byActivityId = new Map<string, string>();
+    const byActivityId = new Map<
+      string,
+      {
+        activityType?: string;
+        eventTimeMs?: number;
+        queueName: string;
+        scheduledCount: number;
+      }
+    >();
     const remainingMs = deadline - Date.now();
     if (remainingMs <= 0) {
       return { byActivityId };
@@ -2419,12 +2469,22 @@ export class TemporalGrpcBffClient {
       return { byActivityId };
     }
 
-    // Track only still-open scheduled activities by scheduledEventId so an
-    // earlier completed activity that reused the same activityId cannot supply
-    // a stale queue for a pending activity scheduled later in history.
+    // Track scheduled occurrence counts per activityId and still-open scheduled
+    // events by scheduledEventId so an occurrence closed between Describe and
+    // History cannot be misattributed to a later reused Activity ID on another queue.
+    const scheduledCountById = new Map<string, number>();
     const openByEventId = new Map<
       number,
-      { activityId: string; queueName: string }
+      {
+        activityId: string;
+        activityType?: string;
+        eventTimeMs?: number;
+        queueName: string;
+      }
+    >();
+    const openWithoutEventId = new Map<
+      string,
+      { activityType?: string; eventTimeMs?: number; queueName: string }
     >();
 
     for (const event of history.history?.events ?? []) {
@@ -2432,12 +2492,30 @@ export class TemporalGrpcBffClient {
       if (scheduled) {
         const queueName = scheduled.taskQueue?.name;
         const activityId = scheduled.activityId;
+        const activityType = scheduled.activityType?.name || undefined;
         const eventId = toNumber(event.eventId);
+        const eventIso = decodeTimestampIso(event.eventTime);
+        const eventTimeMs = eventIso ? Date.parse(eventIso) : undefined;
+        if (activityId) {
+          scheduledCountById.set(
+            activityId,
+            (scheduledCountById.get(activityId) ?? 0) + 1,
+          );
+        }
         if (queueName && activityId) {
           if (eventId > 0) {
-            openByEventId.set(eventId, { activityId, queueName });
+            openByEventId.set(eventId, {
+              activityId,
+              activityType,
+              eventTimeMs,
+              queueName,
+            });
           } else {
-            byActivityId.set(activityId, queueName);
+            openWithoutEventId.set(activityId, {
+              activityType,
+              eventTimeMs,
+              queueName,
+            });
           }
         }
         continue;
@@ -2453,8 +2531,19 @@ export class TemporalGrpcBffClient {
       }
     }
 
+    for (const [activityId, entry] of openWithoutEventId) {
+      byActivityId.set(activityId, {
+        ...entry,
+        scheduledCount: scheduledCountById.get(activityId) ?? 1,
+      });
+    }
     for (const entry of openByEventId.values()) {
-      byActivityId.set(entry.activityId, entry.queueName);
+      byActivityId.set(entry.activityId, {
+        activityType: entry.activityType,
+        eventTimeMs: entry.eventTimeMs,
+        queueName: entry.queueName,
+        scheduledCount: scheduledCountById.get(entry.activityId) ?? 1,
+      });
     }
 
     return { byActivityId };
@@ -2674,7 +2763,15 @@ export class TemporalGrpcBffClient {
             const runPendingActivities = described.pendingActivities ?? [];
             let historyQueues:
               | {
-                  byActivityId: Map<string, string>;
+                  byActivityId: Map<
+                    string,
+                    {
+                      activityType?: string;
+                      eventTimeMs?: number;
+                      queueName: string;
+                      scheduledCount: number;
+                    }
+                  >;
                 }
               | undefined;
 
@@ -2701,10 +2798,25 @@ export class TemporalGrpcBffClient {
               const activityState = normalizePendingActivityState(
                 activity.state,
               );
+              const historyMatch = activity.activityId
+                ? historyQueues?.byActivityId.get(activity.activityId)
+                : undefined;
+              const historyMatchesOccurrence = Boolean(
+                historyMatch &&
+                (!historyMatch.activityType ||
+                  historyMatch.activityType === activityType) &&
+                (historyMatch.scheduledCount === 1 ||
+                  (attempt <= 1 &&
+                    historyMatch.eventTimeMs !== undefined &&
+                    scheduledAt !== undefined &&
+                    Math.abs(
+                      Date.parse(scheduledAt) - historyMatch.eventTimeMs,
+                    ) <= 1_000)),
+              );
               const activityQueue =
                 activity.activityOptions?.taskQueue?.name ||
-                (activity.activityId
-                  ? historyQueues?.byActivityId.get(activity.activityId)
+                (historyMatchesOccurrence
+                  ? historyMatch?.queueName
                   : undefined) ||
                 undefined;
               const isRetrying = attempt > 1 || Boolean(activity.lastFailure);
@@ -5062,9 +5174,22 @@ export class TemporalGrpcBffClient {
       ).executions;
     const counted = all.value ? all : running?.value ? running : null;
     const snapshot = runningSnapshot?.value ?? null;
-    const observedRunningCount = runs.filter(
-      (run) => run.status === "Running",
-    ).length;
+    const visibleRunningKeys = new Set(
+      runs
+        .filter((run) => run.status === "Running")
+        .map((run) => `${run.workflowId}\0${run.runId}`),
+    );
+    const observedRunningCount = visibleRunningKeys.size;
+    const hasCompleteRunningList = counted !== null;
+    const isRunStillRunning = (workflowId: string, runId: string) =>
+      !hasCompleteRunningList ||
+      visibleRunningKeys.has(`${workflowId}\0${runId}`);
+    const activeSnapshotWorkflowTasks = (
+      snapshot?.pendingWorkflowTasks ?? []
+    ).filter((wfTask) => isRunStillRunning(wfTask.workflowId, wfTask.runId));
+    const activeSnapshotActivities = (snapshot?.pendingActivities ?? []).filter(
+      (activity) => isRunStillRunning(activity.workflowId, activity.runId),
+    );
     const activityObservation: {
       checkedRunning: number;
       failedChecks: number;
@@ -5079,28 +5204,46 @@ export class TemporalGrpcBffClient {
           totalRunning: observedRunningCount,
         };
       }
-      const hasUncheckedObservedRunning = runs.some(
-        (run) =>
-          run.status === "Running" &&
-          !snapshot.checkedRunKeys.has(`${run.workflowId}\0${run.runId}`),
-      );
+      let checkedVisibleCount = 0;
+      for (const key of visibleRunningKeys) {
+        if (snapshot.checkedRunKeys.has(key)) {
+          checkedVisibleCount += 1;
+        }
+      }
+      const hasUncheckedObservedRunning =
+        checkedVisibleCount < observedRunningCount;
+      const hasStaleClosedSnapshotRun =
+        hasCompleteRunningList &&
+        ([...snapshot.checkedRunKeys].some(
+          (key) => !visibleRunningKeys.has(key),
+        ) ||
+          activeSnapshotWorkflowTasks.length <
+            snapshot.pendingWorkflowTasks.length ||
+          activeSnapshotActivities.length < snapshot.pendingActivities.length);
+      const checkedRunning = hasCompleteRunningList
+        ? checkedVisibleCount
+        : snapshot.checkedRunning;
+      const totalRunning = hasCompleteRunningList
+        ? observedRunningCount
+        : snapshot.totalRunning;
       const describeIncomplete =
         snapshot.failedChecks > 0 ||
         snapshot.totalRunningPartial ||
-        snapshot.checkedRunning < snapshot.totalRunning ||
+        checkedRunning < totalRunning ||
         observedRunningCount > snapshot.totalRunning ||
-        hasUncheckedObservedRunning;
+        hasUncheckedObservedRunning ||
+        hasStaleClosedSnapshotRun;
       const status: "complete" | "partial" | "unavailable" =
-        snapshot.totalRunning > 0 && snapshot.checkedRunning === 0
+        totalRunning > 0 && checkedRunning === 0 && snapshot.failedChecks > 0
           ? "unavailable"
           : describeIncomplete
             ? "partial"
             : "complete";
       return {
-        checkedRunning: snapshot.checkedRunning,
+        checkedRunning,
         failedChecks: snapshot.failedChecks,
         status,
-        totalRunning: snapshot.totalRunning,
+        totalRunning,
       };
     })();
 
@@ -5141,7 +5284,7 @@ export class TemporalGrpcBffClient {
     }
 
     const retryingRunIds = new Set(
-      (snapshot?.pendingActivities ?? [])
+      activeSnapshotActivities
         .filter((activity) => activity.retrying)
         .map((activity) => activity.runId),
     );
@@ -5204,7 +5347,7 @@ export class TemporalGrpcBffClient {
     const waitingActivitiesByQueue = new Map<string, number>();
     const scheduledActivitiesByQueue = new Map<string, number>();
 
-    for (const wfTask of snapshot?.pendingWorkflowTasks ?? []) {
+    for (const wfTask of activeSnapshotWorkflowTasks) {
       if (wfTask.scheduledWaiting) {
         scheduledWorkflowTasksByQueue.set(
           wfTask.taskQueue,
@@ -5219,7 +5362,7 @@ export class TemporalGrpcBffClient {
       }
     }
 
-    for (const activity of snapshot?.pendingActivities ?? []) {
+    for (const activity of activeSnapshotActivities) {
       if (activity.taskQueue) {
         const queue = ensureQueue(activity.taskQueue);
         if (!queue.activityTypes.includes(activity.activityType)) {

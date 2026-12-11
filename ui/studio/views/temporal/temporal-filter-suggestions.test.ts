@@ -184,6 +184,12 @@ describe("suggestListFilter", () => {
     ).toBe('TaskQueue = "billing"| AND WorkflowType = "ord');
   });
 
+  it("replaces a closed value whose literal text ends with comparison-shaped characters", () => {
+    expect(marked(suggest('TaskQueue = "bi|lling="')?.items[0])).toBe(
+      'TaskQueue = "billing"|',
+    );
+  });
+
   it("replaces the rest of a joiner when completing mid-token", () => {
     expect(
       marked(
