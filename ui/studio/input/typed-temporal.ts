@@ -71,8 +71,9 @@ const MONTH_NAMES = [
   "December",
 ];
 
+/** Matched after a trailing " BC" is removed, so no two parts compete for the same spaces. */
 const ISO_PATTERN =
-  /^(\d{4,})-(\d{1,2})-(\d{1,2})(?:[T ](\d{1,2}):(\d{1,2})(?::(\d{1,2})(?:\.(\d+))?)?\s*(Z|[+-]\d{1,2}(?::?\d{2})?)?)?(\s+BC)?$/i;
+  /^(\d{4,})-(\d{1,2})-(\d{1,2})(?:[T ](\d{1,2}):(\d{1,2})(?::(\d{1,2})(?:\.(\d+))?)?\s*(Z|[+-]\d{1,2}(?::?\d{2})?)?)?$/i;
 
 const OTHER_NUMERIC_DATE_PATTERN =
   /^(\d{1,4})[/.-](\d{1,2})[/.-](\d{1,4})((?:[T ]|\s+).*)?$/i;
@@ -81,6 +82,11 @@ const OTHER_NUMERIC_DATE_PATTERN =
 const MAX_FRACTION_DIGITS = 6;
 /** Postgres accepts offsets up to ±15:59. */
 const MAX_OFFSET_HOURS = 15;
+/** The latest year Postgres can store in a `date`, and in a timestamp. */
+const MAX_DATE_YEAR = 5_874_897;
+const MAX_TIMESTAMP_YEAR = 294_276;
+/** The earliest year Postgres can store, in years BC. */
+const MIN_YEAR_BC = 4713;
 
 export function getTypedTemporalKind(format: string): TypedTemporalKind {
   if (format.includes("Z")) {
@@ -103,7 +109,8 @@ export function readTypedTemporal(
   const value = text.trim();
 
   if (value === "") {
-    return { status: "empty" };
+    // Only spaces is not an empty cell: refuse it like other unreadable text.
+    return text === "" ? { status: "empty" } : blockUnreadable(kind);
   }
 
   if (/^infinity$/i.test(value)) {
@@ -122,10 +129,11 @@ export function readTypedTemporal(
     };
   }
 
-  const isoMatch = ISO_PATTERN.exec(value);
+  const bcSplit = splitTrailingBc(value);
+  const isoMatch = ISO_PATTERN.exec(bcSplit.body);
 
   if (isoMatch) {
-    return readIsoMatch(isoMatch, kind, value);
+    return readIsoMatch(isoMatch, kind, value, bcSplit.bc);
   }
 
   const otherMatch = OTHER_NUMERIC_DATE_PATTERN.exec(value);
@@ -150,10 +158,27 @@ function blockUnreadable(kind: TypedTemporalKind): TypedTemporalReading {
   return blocked(`Use the format ${FORMATS[kind]}.`);
 }
 
+/**
+ * Splits off a trailing " BC" without a regex, so a long run of spaces can't
+ * make matching slow.
+ */
+function splitTrailingBc(value: string): { bc: boolean; body: string } {
+  if (value.length > 2 && value.slice(-2).toUpperCase() === "BC") {
+    const body = value.slice(0, -2);
+
+    if (/\s$/.test(body)) {
+      return { bc: true, body: body.trimEnd() };
+    }
+  }
+
+  return { bc: false, body: value };
+}
+
 function readIsoMatch(
   match: RegExpExecArray,
   kind: TypedTemporalKind,
   value: string,
+  bc: boolean,
 ): TypedTemporalReading {
   const [
     ,
@@ -165,17 +190,16 @@ function readIsoMatch(
     secondText,
     fractionText,
     offsetText,
-    bcText,
   ] = match;
 
   const date: DateParts = {
-    bc: Boolean(bcText),
+    bc,
     day: Number(dayText),
     month: Number(monthText),
     year: Number(yearText),
   };
 
-  const dateProblem = getDateProblem(date);
+  const dateProblem = getDateProblem(date) ?? getYearRangeProblem(date, kind);
 
   if (dateProblem) {
     return blocked(dateProblem);
@@ -221,11 +245,19 @@ function readIsoMatch(
       ]);
     }
 
+    // 24:00:00 is midnight on the next day, as Postgres stores it.
+    const stored = shiftWallClock(date, time, 0);
+
     return {
       calendarDate: toWallClockDate(date, time),
-      key: `${formatIsoDate(date)} ${formatIsoTime(time)}`,
+      key: `${formatIsoDate(stored.date)} ${formatIsoTime(stored.time)}`,
       status: "valid",
     };
+  }
+
+  // A date alone needs a time as well as an offset.
+  if (hourText === undefined) {
+    return blockUnreadable(kind);
   }
 
   if (!offsetText) {
@@ -360,6 +392,21 @@ function getDateProblem(date: DateParts): string | null {
   }
 
   return null;
+}
+
+function getYearRangeProblem(
+  date: DateParts,
+  kind: TypedTemporalKind,
+): string | null {
+  if (date.bc) {
+    return date.year > MIN_YEAR_BC
+      ? `Years go back to ${MIN_YEAR_BC} BC.`
+      : null;
+  }
+
+  const maxYear = kind === "date" ? MAX_DATE_YEAR : MAX_TIMESTAMP_YEAR;
+
+  return date.year > maxYear ? `Years go up to ${maxYear}.` : null;
 }
 
 function getTimeProblem(time: TimeParts): string | null {
@@ -503,34 +550,76 @@ function removeOffset(value: string, offsetText: string): string {
 
 /**
  * Moves a wall-clock date and time by whole minutes, with a proleptic
- * Gregorian calendar (the one Postgres uses), independent of any timezone.
+ * Gregorian calendar (the one Postgres uses), independent of any timezone and
+ * of the JS Date range (Postgres stores years up to 294276).
  */
 function shiftWallClock(
   date: DateParts,
   time: TimeParts,
   minutes: number,
 ): { date: DateParts; time: TimeParts } {
-  const moment = new Date(0);
-  moment.setUTCFullYear(getAstronomicalYear(date), date.month - 1, date.day);
-  moment.setUTCHours(time.hour, time.minute + minutes, time.second, 0);
-
-  const astronomicalYear = moment.getUTCFullYear();
-  const bc = astronomicalYear <= 0;
+  const days = daysFromCivil(getAstronomicalYear(date), date.month, date.day);
+  const totalMinutes = time.hour * 60 + time.minute + minutes;
+  const dayShift = Math.floor(totalMinutes / 1440);
+  const minuteOfDay = totalMinutes - dayShift * 1440;
+  const civil = civilFromDays(days + dayShift);
+  const bc = civil.year <= 0;
 
   return {
     date: {
       bc,
-      day: moment.getUTCDate(),
-      month: moment.getUTCMonth() + 1,
-      year: bc ? 1 - astronomicalYear : astronomicalYear,
+      day: civil.day,
+      month: civil.month,
+      year: bc ? 1 - civil.year : civil.year,
     },
     time: {
       ...time,
-      hour: moment.getUTCHours(),
-      minute: moment.getUTCMinutes(),
-      second: moment.getUTCSeconds(),
+      hour: Math.floor(minuteOfDay / 60),
+      minute: minuteOfDay % 60,
     },
   };
+}
+
+/** Days since 1970-01-01 for an astronomical year (H. Hinnant's algorithm). */
+function daysFromCivil(year: number, month: number, day: number): number {
+  const y = month <= 2 ? year - 1 : year;
+  const era = Math.floor(y / 400);
+  const yearOfEra = y - era * 400;
+  const monthIndex = (month + 9) % 12;
+  const dayOfYear = Math.floor((153 * monthIndex + 2) / 5) + day - 1;
+  const dayOfEra =
+    yearOfEra * 365 +
+    Math.floor(yearOfEra / 4) -
+    Math.floor(yearOfEra / 100) +
+    dayOfYear;
+
+  return era * 146_097 + dayOfEra - 719_468;
+}
+
+function civilFromDays(days: number): {
+  day: number;
+  month: number;
+  year: number;
+} {
+  const shifted = days + 719_468;
+  const era = Math.floor(shifted / 146_097);
+  const dayOfEra = shifted - era * 146_097;
+  const yearOfEra = Math.floor(
+    (dayOfEra -
+      Math.floor(dayOfEra / 1460) +
+      Math.floor(dayOfEra / 36_524) -
+      Math.floor(dayOfEra / 146_096)) /
+      365,
+  );
+  const dayOfYear =
+    dayOfEra -
+    (365 * yearOfEra + Math.floor(yearOfEra / 4) - Math.floor(yearOfEra / 100));
+  const monthIndex = Math.floor((5 * dayOfYear + 2) / 153);
+  const day = dayOfYear - Math.floor((153 * monthIndex + 2) / 5) + 1;
+  const month = monthIndex < 10 ? monthIndex + 3 : monthIndex - 9;
+  const year = yearOfEra + era * 400 + (month <= 2 ? 1 : 0);
+
+  return { day, month, year };
 }
 
 /**
@@ -549,19 +638,34 @@ function getLocalOffsets(date: DateParts, time: TimeParts): number[] | null {
   const wallClockMs = wallClockAsUtc.getTime();
   const dayMs = 24 * 60 * 60 * 1000;
 
+  // An offset with seconds (local mean time, e.g. Paris before 1911) can't be
+  // written as +HH:MM: offer only UTC.
+  const probe = new Date(wallClockMs);
+
+  if (probe.getSeconds() !== probe.getUTCSeconds()) {
+    return null;
+  }
+
   const candidateOffsets = new Set(
     [-dayMs, 0, dayMs].map(
       (delta) => -new Date(wallClockMs + delta).getTimezoneOffset(),
     ),
   );
 
+  // Every wall-clock field must come back as typed.
+  const expected = shiftWallClock(date, time, 0);
   const matching = [...candidateOffsets].filter((offset) => {
     const moment = new Date(wallClockMs - offset * 60_000);
 
     return (
+      Number.isInteger(offset) &&
       -moment.getTimezoneOffset() === offset &&
-      moment.getHours() === (time.hour === 24 ? 0 : time.hour) &&
-      moment.getMinutes() === time.minute
+      moment.getFullYear() === expected.date.year &&
+      moment.getMonth() + 1 === expected.date.month &&
+      moment.getDate() === expected.date.day &&
+      moment.getHours() === expected.time.hour &&
+      moment.getMinutes() === expected.time.minute &&
+      moment.getSeconds() === time.second
     );
   });
 

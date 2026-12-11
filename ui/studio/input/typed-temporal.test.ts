@@ -258,3 +258,98 @@ describe("readTypedTemporal: timestamps with a timezone", () => {
     }
   });
 });
+
+describe("readTypedTemporal: CodeRabbit review findings", () => {
+  const originalTimezone = process.env.TZ;
+
+  afterEach(() => {
+    process.env.TZ = originalTimezone;
+  });
+
+  it("refuses a draft of only spaces instead of treating it as empty", () => {
+    expect(messageFor("   ", "date")).toBe("Use the format YYYY-MM-DD.");
+    expect(readTypedTemporal("", "date").status).toBe("empty");
+  });
+
+  it("rejects a long invalid suffix quickly", () => {
+    const text = `2026-03-04 10:00${" ".repeat(20_000)}x`;
+    const started = performance.now();
+
+    expect(readTypedTemporal(text, "timestamptz").status).toBe("blocked");
+    expect(performance.now() - started).toBeLessThan(100);
+    // Spaces before an offset and before BC still work.
+    expect(
+      readTypedTemporal("2026-03-04 10:00 +02:00", "timestamptz").status,
+    ).toBe("valid");
+    expect(readTypedTemporal("2000-01-01 10:00 BC", "timestamp").status).toBe(
+      "valid",
+    );
+  });
+
+  it("compares 24:00:00 as midnight on the following day", () => {
+    expect(
+      expectValid(readTypedTemporal("2026-03-04 24:00:00", "timestamp")).key,
+    ).toBe(
+      expectValid(readTypedTemporal("2026-03-05T00:00:00.000Z", "timestamp"))
+        .key,
+    );
+    expect(
+      expectValid(readTypedTemporal("2026-03-04 24:00Z", "timestamptz")).key,
+    ).toBe(
+      expectValid(readTypedTemporal("2026-03-05 00:00Z", "timestamptz")).key,
+    );
+    expect(messageFor("2026-03-04 24:00:01", "timestamp")).toBe(
+      "Hours go up to 23.",
+    );
+  });
+
+  it("asks a date-only timestamptz draft for the full format, not just an offset", () => {
+    process.env.TZ = "Europe/Berlin";
+
+    expect(messageFor("2026-03-04", "timestamptz")).toBe(
+      "Use the format YYYY-MM-DD HH:MM+HH:MM.",
+    );
+  });
+
+  it("refuses years outside Postgres's range and keeps the ones it can store", () => {
+    expect(messageFor("9999999-01-01", "date")).toBe("Years go up to 5874897.");
+    expect(messageFor("300000-01-01 10:00", "timestamp")).toBe(
+      "Years go up to 294276.",
+    );
+    expect(messageFor("4714-01-01 BC", "date")).toBe(
+      "Years go back to 4713 BC.",
+    );
+    expect(readTypedTemporal("300000-01-01", "date").status).toBe("valid");
+    expect(readTypedTemporal("4713-01-01 BC", "date").status).toBe("valid");
+  });
+
+  it("keeps distinct timestamptz values beyond JavaScript's range distinct", () => {
+    const first = expectValid(
+      readTypedTemporal("280000-01-01 00:00+00", "timestamptz"),
+    );
+    const second = expectValid(
+      readTypedTemporal("280000-01-02 00:00+00", "timestamptz"),
+    );
+
+    expect(first.key).not.toBe(second.key);
+    expect(first.key).toBe("280000-01-01 00:00:00.000000Z");
+    expect(first.calendarDate).toBeNull();
+    expect(
+      expectValid(readTypedTemporal("0001-01-01 01:00+02:00", "timestamptz"))
+        .key,
+    ).toBe("0001-12-31 BC 23:00:00.000000Z");
+  });
+
+  it("offers only Z when the viewer's historic offset has seconds", () => {
+    process.env.TZ = "Europe/Paris";
+
+    // Paris used local mean time (+00:09:21) in 1900.
+    expect(
+      expectBlocked(readTypedTemporal("1900-01-01 10:00", "timestamptz")),
+    ).toEqual({
+      message: "Add a timezone, e.g. Z.",
+      status: "blocked",
+      suggestions: ["1900-01-01 10:00Z"],
+    });
+  });
+});

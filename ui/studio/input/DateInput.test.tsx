@@ -423,6 +423,20 @@ describe("DateInput reads typed values without guessing (PRS-1212)", () => {
     }
   });
 
+  it("refuses a draft of only spaces instead of submitting the spaces", () => {
+    const onSubmit = vi.fn();
+    const view = renderDateInput(createColumn(DATE), {
+      onSubmit,
+      value: "2026-03-04",
+    });
+
+    typeAndPressEnter(view.container, "   ");
+
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(getAlertText(view.container)).toBe("Use the format YYYY-MM-DD.");
+    view.cleanup();
+  });
+
   it("does not block a stored value it would not accept as typed input", () => {
     // MySQL DATE values currently reach the editor with a time part
     // (PRS-1256). Opening such a cell must not show an error or lock Save.
