@@ -197,7 +197,7 @@ Comparison aligns steps with Longest Common Subsequence (LCS) matching plus boun
 ## Temporal Fingerprinted Incident Clustering in Attention
 
 Needs Attention automatically groups duplicate failures into fingerprinted incident clusters by normalizing volatile tokens such as UUIDs, numbers, hex IDs, IP addresses, and timestamps, preventing a single broken deploy from flooding the list.
-Each cluster shows distinct affected run counts, real root-cause errors extracted from `CLOSE_EVENT` history, `Thrown in` user source frames, one-click `Open Sample`, `Select Cluster`, and `Open in Workflows` actions, and a `Grouped | Flat` toggle.
+Each cluster shows distinct affected run counts, real root-cause errors extracted from `CLOSE_EVENT` history, `Thrown in` user source frames, one-click `Open Sample` and `Open in Workflows` actions, a `Select Cluster` action when the cluster has running or paused runs, and a `Grouped | Flat` toggle.
 
 ## Temporal Bidirectional Database and Streams Correlation
 

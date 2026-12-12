@@ -1078,12 +1078,14 @@ function pendingMatchesActivitySpan(
  */
 export function buildExecutionDetail(args: {
   execution: TemporalWorkflowExecution;
+  historyTailIncluded?: boolean;
   historyTruncated?: boolean;
   nowMs?: number;
   rawEvents: Record<string, unknown>[];
 }): TemporalExecutionDetail {
   const {
     execution,
+    historyTailIncluded = false,
     historyTruncated = false,
     rawEvents,
     nowMs = Date.now(),
@@ -1153,7 +1155,6 @@ export function buildExecutionDetail(args: {
   let lastWftCompletedEventId = 0;
   let lastWftFailedEventId = 0;
   let tailStartEventId = 0;
-  let lastLoadedEventId = 0;
   let prevLoadedEventId = 0;
   const wftScheduledByEventId = new Map<
     number,
@@ -1167,9 +1168,6 @@ export function buildExecutionDetail(args: {
         tailStartEventId = id;
       }
       prevLoadedEventId = id;
-      if (id > lastLoadedEventId) {
-        lastLoadedEventId = id;
-      }
     }
     const { attributes: preAttrs, attrKey: preAttrKey } =
       extractEventAttributes(raw);
@@ -1200,13 +1198,10 @@ export function buildExecutionDetail(args: {
     if (!historyTruncated) {
       return false;
     }
-    if (tailStartEventId > 0 && evtId < tailStartEventId) {
+    if (!historyTailIncluded) {
       return true;
     }
-    if (
-      resolvedExecution.historyLength <= 0 ||
-      lastLoadedEventId < resolvedExecution.historyLength
-    ) {
+    if (tailStartEventId > 0 && evtId < tailStartEventId) {
       return true;
     }
     return false;
@@ -1220,6 +1215,8 @@ export function buildExecutionDetail(args: {
   let workflowDetails: string | undefined;
   let workflowTaskFailure: TemporalWorkflowTaskFailure | undefined;
   let lastCompletedBuildId: string | undefined;
+  let contiguousCompletedBuildId: string | undefined;
+  let prevEventId = 0;
   let runTimeoutMs = 0;
   let executionTimeoutMs = 0;
   let executionExpirationMs: number | undefined;
@@ -1237,6 +1234,12 @@ export function buildExecutionDetail(args: {
 
   for (const raw of rawEvents) {
     const eventId = toNumericId(raw.eventId);
+    if (eventId > 0) {
+      if (historyTruncated && prevEventId > 0 && eventId > prevEventId + 1) {
+        contiguousCompletedBuildId = undefined;
+      }
+      prevEventId = eventId;
+    }
     const eventTime = decodeTimestampIso(raw.eventTime) ?? execution.startTime;
     const parsedEventMs = Date.parse(eventTime);
     const eventMs = Number.isFinite(parsedEventMs) ? parsedEventMs : startMs;
@@ -1306,6 +1309,7 @@ export function buildExecutionDetail(args: {
         nonEmptyString(attributes.binaryChecksum);
       if (buildId) {
         lastCompletedBuildId = buildId;
+        contiguousCompletedBuildId = buildId;
       }
     } else if (
       eventType === "WorkflowTaskFailed" ||
@@ -1392,8 +1396,8 @@ export function buildExecutionDetail(args: {
           eventTime,
           ...(decoded ? { failure: decoded } : {}),
           ...(identity ? { identity } : {}),
-          ...(lastCompletedBuildId
-            ? { previousBuildId: lastCompletedBuildId }
+          ...(contiguousCompletedBuildId
+            ? { previousBuildId: contiguousCompletedBuildId }
             : {}),
           ...(referencedEventId !== undefined ? { referencedEventId } : {}),
           ...(workerBuildId ? { workerBuildId } : {}),
@@ -1931,6 +1935,7 @@ export function buildExecutionDetail(args: {
     ...(workflowDetails ? { details: workflowDetails } : {}),
     execution: resolvedExecution,
     ...(workflowFailure ? { failure: workflowFailure } : {}),
+    ...(historyTailIncluded ? { historyTailIncluded: true } : {}),
     ...(historyTruncated ? { historyTruncated: true } : {}),
     ...(workflowInput !== undefined ? { input: workflowInput } : {}),
     ...(workflowInputArgs !== undefined

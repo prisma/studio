@@ -913,6 +913,11 @@ export function TemporalClusterView(props: TemporalClusterViewProps) {
                               >
                                 <TableCell className="px-2 pl-4 font-mono font-medium text-foreground">
                                   {ns.namespace}
+                                  {ns.projectId ? (
+                                    <span className="ml-2 font-normal text-2xs text-muted-foreground">
+                                      {ns.projectId}
+                                    </span>
+                                  ) : null}
                                 </TableCell>
                                 <TableCell className="px-2 text-right font-mono tabular-nums text-foreground">
                                   {ns.totalActions.toLocaleString("en-US")}

@@ -5978,20 +5978,37 @@ describe("PR #1659 review fixes", () => {
         client.getNamespaceDetail("missing-ns"),
       ).rejects.toMatchObject({ code: grpc.status.NOT_FOUND });
 
-      const listed = await client.getNamespaceDetail("listed-no-describe");
-      expect(listed).toMatchObject({
-        description: "Listed only",
-        id: "id-listed",
-        name: "listed-no-describe",
-      });
+      await expect(
+        client.getNamespaceDetail("listed-no-describe"),
+      ).rejects.toMatchObject({ code: grpc.status.PERMISSION_DENIED });
     } finally {
       client.close();
+    }
+
+    // Even with defaultNamespace configured, DescribeNamespace PERMISSION_DENIED must never
+    // fall back to a synthetic Registered entry from listNamespaces().
+    const defaultNsClient = new TemporalGrpcBffClient({
+      address: "127.0.0.1:1",
+      defaultNamespace: "tenant-prod",
+    });
+    try {
+      vi.spyOn(defaultNsClient, "unary").mockRejectedValue(
+        Object.assign(new Error("permission denied"), {
+          code: grpc.status.PERMISSION_DENIED,
+        }),
+      );
+      await expect(
+        defaultNsClient.getNamespaceDetail("tenant-prod"),
+      ).rejects.toMatchObject({ code: grpc.status.PERMISSION_DENIED });
+    } finally {
+      defaultNsClient.close();
     }
   });
 
   it("deduplicates overlapping events during delta history reads", async () => {
     const client = new TemporalGrpcBffClient({ address: "127.0.0.1:1" });
     let historyLength = 1_000;
+    const historyTokens: string[] = [];
     try {
       vi.spyOn(client, "unary").mockImplementation(((
         method: string,
@@ -6013,6 +6030,7 @@ describe("PR #1659 review fixes", () => {
           const token = request.nextPageToken
             ? Buffer.from(request.nextPageToken).toString("utf8")
             : "";
+          historyTokens.push(token);
           if (!token) {
             return Promise.resolve({
               history: {
@@ -6046,14 +6064,18 @@ describe("PR #1659 review fixes", () => {
       });
       expect(first.rawEvents).toHaveLength(1_000);
       expect(first.rawHistoryJson.events).toHaveLength(1_000);
+      expect(historyTokens).toEqual(["", "after-800"]);
 
-      // Run grows to 1,002 events; delta read resumes from "after-800" returning 801..1002.
+      // Run grows to 1,002 events; delta read resumes from "after-800" returning 801..1002
+      // without fetching the prefix again.
+      historyTokens.length = 0;
       historyLength = 1_002;
       const second = await client.getWorkflowDetail({
         namespace: "default",
         runId: "run-delta",
         workflowId: "wf-delta",
       });
+      expect(historyTokens).toEqual(["after-800"]);
       expect(second.rawEvents).toHaveLength(1_002);
       expect(second.rawHistoryJson.events).toHaveLength(1_002);
       expect(second.rawEvents.map((e) => e.eventId).slice(799, 803)).toEqual([
@@ -6126,6 +6148,7 @@ describe("PR #1659 review fixes", () => {
         release();
       }
       await Promise.all([bg1, bgUnfiltered]);
+      const callsAfterSettle = interactiveCalls;
 
       // Subsequent interactive sort shares the completed cached result without another scan.
       const cachedSorted = await client.listWorkflows({
@@ -6138,7 +6161,7 @@ describe("PR #1659 review fixes", () => {
         "wf-b",
         "wf-a",
       ]);
-      expect(interactiveCalls).toBeLessThanOrEqual(2);
+      expect(interactiveCalls).toBe(callsAfterSettle);
     } finally {
       client.close();
     }
@@ -6504,6 +6527,687 @@ describe("PR #1659 review fixes", () => {
       expect(schedB.recentActionCount).toBe(2);
     } finally {
       client.close();
+    }
+  });
+
+  it("enforces concurrent and aggregate byte limits on staged history.json exports and releases budget on stream completion or abort", async () => {
+    const client = new TemporalGrpcBffClient({ address: "127.0.0.1:1" });
+    try {
+      vi.spyOn(client, "unary").mockImplementation(((method: string) => {
+        if (method === "GetWorkflowExecutionHistory") {
+          return Promise.resolve({
+            history: { events: [{ eventId: 1, eventType: 1 }] },
+          });
+        }
+        return Promise.resolve({});
+      }) as never);
+
+      const subPath =
+        "/v1/namespaces/default/workflows/wf-limit/runs/run-12345678/history.json";
+      const url = new URL(`http://127.0.0.1/api/temporal${subPath}`);
+
+      // Hold 4 concurrent exports open (default concurrency limit = 4) without consuming their bodies yet.
+      const heldResponses = await Promise.all(
+        Array.from({ length: 4 }, () =>
+          handleTemporalBffRequest(client, new Request(url), subPath, url, {
+            peerAddress: "127.0.0.1",
+          }),
+        ),
+      );
+      expect(heldResponses.every((res) => res.status === 200)).toBe(true);
+
+      // A 5th overlapping export is rejected with 429 until one finishes or cancels.
+      const fifth = await handleTemporalBffRequest(
+        client,
+        new Request(url),
+        subPath,
+        url,
+        { peerAddress: "127.0.0.1" },
+      );
+      expect(fifth.status).toBe(429);
+
+      // Cancel one held stream -> slot is released and a new export succeeds.
+      await heldResponses[0]!.body?.cancel();
+      const afterCancel = await handleTemporalBffRequest(
+        client,
+        new Request(url),
+        subPath,
+        url,
+        { peerAddress: "127.0.0.1" },
+      );
+      expect(afterCancel.status).toBe(200);
+      await afterCancel.text();
+
+      // Clean up remaining held streams.
+      await Promise.all(
+        heldResponses.slice(1).map((res) => res.body?.cancel()),
+      );
+
+      // Enforce aggregate staged bytes limit.
+      const overBytesRes = await handleTemporalBffRequest(
+        client,
+        new Request(url),
+        subPath,
+        url,
+        {
+          maxStagedHistoryExportBytes: 10,
+          peerAddress: "127.0.0.1",
+        },
+      );
+      expect(overBytesRes.status).toBe(413);
+    } finally {
+      client.close();
+    }
+  });
+
+  it("stops staging history.json immediately when the request aborts during the final history RPC", async () => {
+    const client = new TemporalGrpcBffClient({ address: "127.0.0.1:1" });
+    const abortController = new AbortController();
+    try {
+      vi.spyOn(
+        client,
+        "iterateFullWorkflowHistoryJsonPages",
+      ).mockImplementation(async function* () {
+        await Promise.resolve();
+        // Simulate client disconnect right as the final page is produced.
+        abortController.abort(new Error("client disconnected"));
+        yield [
+          { eventId: "1", eventType: "EVENT_TYPE_WORKFLOW_EXECUTION_STARTED" },
+        ];
+      });
+
+      const subPath =
+        "/v1/namespaces/default/workflows/wf-abort/runs/run-12345678/history.json";
+      const url = new URL(`http://127.0.0.1/api/temporal${subPath}`);
+      const res = await handleTemporalBffRequest(
+        client,
+        new Request(url, { signal: abortController.signal }),
+        subPath,
+        url,
+        { maxConcurrentHistoryExports: 1, peerAddress: "127.0.0.1" },
+      );
+      expect(res.status).toBe(499);
+
+      // Ensure cleanup released the concurrency slot so a non-aborted request succeeds.
+      vi.spyOn(
+        client,
+        "iterateFullWorkflowHistoryJsonPages",
+      ).mockImplementation(async function* () {
+        await Promise.resolve();
+        yield [
+          { eventId: "1", eventType: "EVENT_TYPE_WORKFLOW_EXECUTION_STARTED" },
+        ];
+      });
+      const okRes = await handleTemporalBffRequest(
+        client,
+        new Request(url),
+        subPath,
+        url,
+        { maxConcurrentHistoryExports: 1, peerAddress: "127.0.0.1" },
+      );
+      expect(okRes.status).toBe(200);
+      const body = (await okRes.json()) as {
+        events: Array<{ eventId: string }>;
+      };
+      expect(body.events.map((e) => e.eventId)).toEqual(["1"]);
+    } finally {
+      client.close();
+    }
+  });
+
+  it("blocks GET /v1/cluster/usage with 403 when supportsAdminApi is false even without an admin auth denial latch", async () => {
+    const client = new TemporalGrpcBffClient({
+      address: "127.0.0.1:1",
+      adminToken: "secret-admin-token",
+      adminUrl: "http://127.0.0.1:27243",
+    });
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation((input) => {
+        const url = String(input);
+        if (url.endsWith("/v1/info") || url.endsWith("/readyz")) {
+          // Simulate transient 500 during probes -> supportsAdminApi stays false, #adminAuthDenied stays false.
+          return Promise.resolve(new Response("server error", { status: 500 }));
+        }
+        return Promise.resolve(
+          Response.json({
+            at_ms: 1_700_000_000_000,
+            next: null,
+            records: [{ actions: { activity: 42 }, namespace: "default" }],
+          }),
+        );
+      });
+    vi.spyOn(client, "unary").mockResolvedValue({
+      persistenceStore: "slatedb",
+      serverVersion: "0.1.0",
+    } as never);
+    const usageSpy = vi.spyOn(client, "getClusterUsage");
+
+    try {
+      const subPath = "/v1/cluster/usage";
+      const url = new URL(`http://127.0.0.1/api/temporal${subPath}`);
+      const denied = await handleTemporalBffRequest(
+        client,
+        new Request(url),
+        subPath,
+        url,
+        { peerAddress: "127.0.0.1" },
+      );
+      expect(denied.status).toBe(403);
+      expect(usageSpy).not.toHaveBeenCalled();
+
+      // Once capabilities report supportsAdminApi: true, /v1/cluster/usage succeeds.
+      vi.spyOn(client, "getCapabilities").mockResolvedValue({
+        address: "127.0.0.1:1",
+        clusterName: "active",
+        codec: { configured: false },
+        nativeListOrder: "open-first",
+        persistenceStore: "slatedb",
+        serverKind: "slate-temporal-next",
+        serverVersion: "0.1.0",
+        shardCount: 1,
+        supportsActivityOperations: false,
+        supportsAdminApi: true,
+        supportsCountGroupByStatus: true,
+        supportsDescribeTaskQueue: true,
+        supportsNativeBatch: false,
+        supportsReset: false,
+        supportsSchedules: true,
+        supportsWorkflowPause: false,
+      });
+      const allowed = await handleTemporalBffRequest(
+        client,
+        new Request(url),
+        subPath,
+        url,
+        { peerAddress: "127.0.0.1" },
+      );
+      expect(allowed.status).toBe(200);
+      expect(usageSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      client.close();
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("does not let a losing background too-many scan poison interactive sorts", async () => {
+    vi.useFakeTimers();
+    const baseTime = Date.parse("2026-12-01T00:00:00.000Z");
+    vi.setSystemTime(baseTime);
+
+    const client = new TemporalGrpcBffClient({ address: "127.0.0.1:1" });
+    let releaseBgCount: (() => void) | undefined;
+    let countCall = 0;
+
+    try {
+      vi.spyOn(client, "unary").mockImplementation(((method: string) => {
+        if (method === "CountWorkflowExecutions") {
+          countCall += 1;
+          if (countCall === 1) {
+            return new Promise((resolve) => {
+              releaseBgCount = () => resolve({ count: 50_000 });
+            });
+          }
+          return Promise.resolve({ count: 2 });
+        }
+        if (method === "ListWorkflowExecutions") {
+          return Promise.resolve({
+            executions: [execution("wf-b"), execution("wf-a")],
+          });
+        }
+        return Promise.resolve({});
+      }) as never);
+
+      // Start a background scan at t0 that will eventually return too-many.
+      const bgPromise = client.matchingRuns("default", "", {
+        background: true,
+      });
+      await vi.waitFor(() => {
+        expect(releaseBgCount).toBeDefined();
+      });
+
+      // Advance 5ms so the interactive snapshot has a strictly newer startedAt and wins publication.
+      vi.advanceTimersByTime(5);
+      const interactive = await client.listWorkflows({
+        includeCounts: false,
+        namespace: "default",
+        query: "",
+        sort: { direction: "asc", field: "WorkflowId" },
+      });
+      expect(interactive.executions.map((e) => e.workflowId)).toEqual([
+        "wf-a",
+        "wf-b",
+      ]);
+
+      // Now the older background scan completes with too-many, losing publication.
+      releaseBgCount!();
+      await bgPromise;
+
+      // Subsequent sort must still use the published under-limit snapshot, not the losing too-many marker.
+      const sortedAgain = await client.listWorkflows({
+        includeCounts: false,
+        namespace: "default",
+        query: "",
+        sort: { direction: "desc", field: "WorkflowId" },
+      });
+      expect(sortedAgain.executions.map((e) => e.workflowId)).toEqual([
+        "wf-b",
+        "wf-a",
+      ]);
+      expect(sortedAgain.sortSkippedReason).toBeUndefined();
+      expect(sortedAgain.sorted).toBeDefined();
+    } finally {
+      vi.useRealTimers();
+      client.close();
+    }
+  });
+
+  it("does not permanently cache a closed run failure when codec decoding returns an error", async () => {
+    vi.useFakeTimers();
+    const baseTime = Date.parse("2026-12-01T00:00:00.000Z");
+    vi.setSystemTime(baseTime);
+
+    const client = new TemporalGrpcBffClient({
+      address: "127.0.0.1:1",
+      codec: { endpoint: "http://codec.invalid" },
+    });
+    let codecAvailable = false;
+    let closeHistoryCalls = 0;
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(() => {
+      if (!codecAvailable) {
+        return Promise.resolve(new Response("codec down", { status: 500 }));
+      }
+      return Promise.resolve(
+        Response.json({
+          payloads: [
+            {
+              data: Buffer.from(
+                JSON.stringify({ message: "Decrypted root cause" }),
+              ).toString("base64"),
+              metadata: {
+                encoding: Buffer.from("json/plain").toString("base64"),
+              },
+            },
+          ],
+        }),
+      );
+    });
+
+    try {
+      vi.spyOn(client, "unary").mockImplementation(((method: string) => {
+        if (method === "CountWorkflowExecutions") {
+          return Promise.resolve({ count: 1 });
+        }
+        if (method === "ListWorkflowExecutions") {
+          return Promise.resolve({
+            executions: [
+              {
+                closeTime: { seconds: Math.floor((baseTime - 5_000) / 1000) },
+                execution: { runId: "run-enc-fail", workflowId: "wf-enc-fail" },
+                startTime: { seconds: Math.floor((baseTime - 10_000) / 1000) },
+                status: 3, // Failed
+                taskQueue: "orders",
+                type: { name: "OrderWorkflow" },
+              },
+            ],
+          });
+        }
+        if (method === "GetWorkflowExecutionHistory") {
+          closeHistoryCalls += 1;
+          return Promise.resolve({
+            history: {
+              events: [
+                {
+                  eventId: 5,
+                  eventType: 3,
+                  workflowExecutionFailedEventAttributes: {
+                    failure: {
+                      encodedAttributes: {
+                        data: Buffer.from("ciphertext"),
+                        metadata: {
+                          encoding: Buffer.from("binary/encrypted"),
+                        },
+                      },
+                      message: "Encoded failure",
+                    },
+                  },
+                },
+              ],
+            },
+          });
+        }
+        return Promise.resolve({});
+      }) as never);
+
+      // First poll: codec fails -> fallback message returned, NOT cached permanently.
+      const first = await client.getAttention("default");
+      expect(closeHistoryCalls).toBe(1);
+      expect(first.items[0]?.detail).toContain("Encoded failure");
+
+      // Advance past attention cache TTL (30s) and recover the codec.
+      codecAvailable = true;
+      vi.advanceTimersByTime(35_000);
+      await client.getAttention("default");
+      await vi.advanceTimersByTimeAsync(0);
+      vi.advanceTimersByTime(35_000);
+      const second = await client.getAttention("default");
+      expect(closeHistoryCalls).toBe(2);
+      expect(second.items[0]?.detail).toContain("Decrypted root cause");
+
+      // Third poll after cache TTL reuses the cached decoded close failure (no 3rd history RPC).
+      vi.advanceTimersByTime(35_000);
+      await client.getAttention("default");
+      await vi.advanceTimersByTimeAsync(0);
+      const third = await client.getAttention("default");
+      expect(closeHistoryCalls).toBe(2);
+      expect(third.items[0]?.detail).toContain("Decrypted root cause");
+    } finally {
+      vi.useRealTimers();
+      client.close();
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("falls back to a full history read when the delta continuation token fails on a superseded branch", async () => {
+    const client = new TemporalGrpcBffClient({ address: "127.0.0.1:1" });
+    let historyLength = 1_000;
+    let branchChanged = false;
+    const seenTokens: string[] = [];
+
+    try {
+      vi.spyOn(client, "unary").mockImplementation(((
+        method: string,
+        _req: unknown,
+        _res: unknown,
+        request: { nextPageToken?: Uint8Array },
+      ) => {
+        if (method === "DescribeWorkflowExecution") {
+          return Promise.resolve({
+            workflowExecutionInfo: {
+              execution: { runId: "run-failover", workflowId: "wf-failover" },
+              historyLength,
+              status: 1,
+              type: { name: "FailoverWorkflow" },
+            },
+          });
+        }
+        if (method === "GetWorkflowExecutionHistory") {
+          const token = request.nextPageToken
+            ? Buffer.from(request.nextPageToken).toString("utf8")
+            : "";
+          seenTokens.push(token);
+          if (branchChanged && token === "branch-a-800") {
+            return Promise.reject(
+              Object.assign(new Error("CurrentBranchChangedFailure"), {
+                code: grpc.status.INVALID_ARGUMENT,
+              }),
+            );
+          }
+          if (!token) {
+            return Promise.resolve({
+              history: {
+                events: Array.from({ length: 800 }, (_, i) => ({
+                  eventId: i + 1,
+                  eventType: i === 0 ? 1 : 2,
+                })),
+              },
+              nextPageToken: Buffer.from(
+                branchChanged ? "branch-b-800" : "branch-a-800",
+              ),
+            });
+          }
+          return Promise.resolve({
+            history: {
+              events: Array.from({ length: historyLength - 800 }, (_, i) => ({
+                eventId: 801 + i,
+                eventType: 2,
+              })),
+            },
+          });
+        }
+        return Promise.resolve({});
+      }) as never);
+
+      const first = await client.getWorkflowDetail({
+        namespace: "default",
+        runId: "run-failover",
+        workflowId: "wf-failover",
+      });
+      expect(first.rawEvents).toHaveLength(1_000);
+      expect(seenTokens).toEqual(["", "branch-a-800"]);
+
+      // Simulate failover: cached token "branch-a-800" is rejected, so detail falls through to full read.
+      seenTokens.length = 0;
+      branchChanged = true;
+      historyLength = 1_002;
+      const second = await client.getWorkflowDetail({
+        namespace: "default",
+        runId: "run-failover",
+        workflowId: "wf-failover",
+      });
+      expect(seenTokens).toEqual(["branch-a-800", "", "branch-b-800"]);
+      expect(second.rawEvents).toHaveLength(1_002);
+
+      // Next growth uses the newly cached "branch-b-800" token cleanly.
+      seenTokens.length = 0;
+      historyLength = 1_004;
+      const third = await client.getWorkflowDetail({
+        namespace: "default",
+        runId: "run-failover",
+        workflowId: "wf-failover",
+      });
+      expect(seenTokens).toEqual(["branch-b-800"]);
+      expect(third.rawEvents).toHaveLength(1_004);
+    } finally {
+      client.close();
+    }
+  });
+
+  it("does not disable all Admin reads when optional /v1/cell or /v1/placement endpoints return 403", async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation((input) => {
+        const url = String(input);
+        if (url.endsWith("/v1/cell") || url.endsWith("/v1/placement")) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ error: "forbidden" }), {
+              status: 403,
+            }),
+          );
+        }
+        if (url.endsWith("/v1/info")) {
+          return Promise.resolve(
+            Response.json({
+              schema_version: 8,
+              server_id: "srv-1",
+              version: "0.1.0",
+            }),
+          );
+        }
+        if (url.endsWith("/readyz")) {
+          return Promise.resolve(
+            Response.json({ phase: "serving", ready: true, subsystems: {} }),
+          );
+        }
+        if (url.endsWith("/v1/storage")) {
+          return Promise.resolve(
+            Response.json({ active_bytes: 1024, shards: [] }),
+          );
+        }
+        if (url.includes("/v1/load")) {
+          return Promise.resolve(
+            Response.json({
+              health: { reasons: [], state: "ok", tags: [] },
+              server: { boot_id: "boot-1", id: "srv-1" },
+              shards: [],
+            }),
+          );
+        }
+        return Promise.resolve(Response.json({}));
+      });
+    const client = new TemporalGrpcBffClient({
+      address: "127.0.0.1:1",
+      adminToken: "scoped-token",
+      adminUrl: "http://127.0.0.1:27243",
+    });
+    vi.spyOn(client, "unary").mockResolvedValue({
+      persistenceStore: "slatedb",
+      serverVersion: "0.1.0",
+    } as never);
+
+    try {
+      const capsBefore = await client.getCapabilities();
+      expect(capsBefore.supportsAdminApi).toBe(true);
+
+      // Overview catches 403 on optional /v1/cell & /v1/placement without latching #adminAuthDenied.
+      const overview = await client.getClusterOverview("10s");
+      expect(overview.cell).toBeNull();
+      expect(overview.placement).toBeNull();
+      expect(overview.info.serverId).toBe("srv-1");
+
+      // Capabilities and subsequent adminFetch("/v1/load") must continue working.
+      const capsAfter = await client.getCapabilities();
+      expect(capsAfter.supportsAdminApi).toBe(true);
+      await expect(
+        client.adminFetch("/v1/load?windows=10s"),
+      ).resolves.toMatchObject({
+        health: { state: "ok" },
+      });
+    } finally {
+      client.close();
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("keys cluster overview history and shard sparklines by /v1/load server identity instead of cached /v1/info", async () => {
+    vi.useFakeTimers();
+    const baseTime = Date.parse("2026-12-01T00:00:00.000Z");
+    vi.setSystemTime(baseTime);
+
+    const client = new TemporalGrpcBffClient({
+      address: "127.0.0.1:1",
+      adminUrl: "http://127.0.0.1:27243",
+    });
+    let loadPoll = 0;
+
+    try {
+      vi.spyOn(client, "adminFetch").mockImplementation(((path: string) => {
+        if (path === "/readyz") {
+          return Promise.resolve({
+            phase: "serving",
+            ready: true,
+            subsystems: {},
+          });
+        }
+        if (path === "/v1/info") {
+          // Cached /v1/info always reports srv-a.
+          return Promise.resolve({ server_id: "srv-a", version: "0.1.0" });
+        }
+        if (path === "/v1/storage") {
+          return Promise.resolve({ active_bytes: 0, shards: [] });
+        }
+        if (path.startsWith("/v1/load")) {
+          loadPoll += 1;
+          // Alternate load responses between srv-a (lag 10, 20) and srv-b (lag 900).
+          const isServerB = loadPoll === 2;
+          return Promise.resolve({
+            health: { reasons: [], state: "ok", tags: [] },
+            server: {
+              boot_id: isServerB ? "boot-b" : "boot-a",
+              id: isServerB ? "srv-b" : "srv-a",
+            },
+            shards: [
+              {
+                delay_ms: {
+                  progress: { last: isServerB ? 900 : loadPoll * 10 },
+                },
+                id: 0,
+              },
+            ],
+          });
+        }
+        return Promise.resolve(null);
+      }) as never);
+
+      const p1 = await client.getClusterOverview("10s");
+      expect(p1.info.serverId).toBe("srv-a");
+      expect(p1.shards[0]?.progressDelayHistory).toEqual([10]);
+      expect(p1.history?.map((h) => h.progressDelayMs)).toEqual([10]);
+
+      vi.advanceTimersByTime(3_000);
+      const p2 = await client.getClusterOverview("10s");
+      expect(p2.info.serverId).toBe("srv-b");
+      expect(p2.shards[0]?.progressDelayHistory).toEqual([900]);
+      expect(p2.history?.map((h) => h.progressDelayMs)).toEqual([900]);
+
+      vi.advanceTimersByTime(3_000);
+      const p3 = await client.getClusterOverview("10s");
+      expect(p3.info.serverId).toBe("srv-a");
+      expect(p3.shards[0]?.progressDelayHistory).toEqual([10, 30]);
+      expect(p3.history?.map((h) => h.progressDelayMs)).toEqual([10, 30]);
+    } finally {
+      vi.useRealTimers();
+      client.close();
+    }
+  });
+
+  it("returns complete totals on a 5-page /v1/usage response without next cursor and rejects with 503 when cursor remains after page 5", async () => {
+    const completeClient = new TemporalGrpcBffClient({
+      address: "127.0.0.1:1",
+      adminUrl: "http://127.0.0.1:27243",
+    });
+    try {
+      let page = 0;
+      vi.spyOn(completeClient, "adminFetch").mockImplementation((() => {
+        page += 1;
+        return Promise.resolve({
+          at_ms: 1_700_000_000_000,
+          next: page < 5 ? `cursor-${page}` : null,
+          records: [
+            {
+              actions: { activity: 10 },
+              namespace: "default",
+              project_id: "p1",
+            },
+          ],
+        });
+      }) as never);
+
+      const summary = await completeClient.getClusterUsage();
+      expect(page).toBe(5);
+      expect(summary.totalActions).toBe(50);
+    } finally {
+      completeClient.close();
+    }
+
+    const truncatedClient = new TemporalGrpcBffClient({
+      address: "127.0.0.1:1",
+      adminUrl: "http://127.0.0.1:27243",
+    });
+    try {
+      let page = 0;
+      vi.spyOn(truncatedClient, "adminFetch").mockImplementation((() => {
+        page += 1;
+        return Promise.resolve({
+          at_ms: 1_700_000_000_000,
+          next: `cursor-${page}`,
+          records: [
+            {
+              actions: { activity: 10 },
+              namespace: "default",
+              project_id: "p1",
+            },
+          ],
+        });
+      }) as never);
+
+      await expect(truncatedClient.getClusterUsage()).rejects.toMatchObject({
+        httpStatus: 503,
+      });
+      expect(page).toBe(5);
+    } finally {
+      truncatedClient.close();
     }
   });
 });

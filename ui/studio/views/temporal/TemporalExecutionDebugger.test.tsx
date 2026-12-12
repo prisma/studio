@@ -690,4 +690,114 @@ describe("TemporalExecutionDebugger", () => {
       container.querySelector('[data-temporal-event="10"]'),
     ).not.toBeNull();
   });
+
+  it("reopens a collapsed workflow-input branch when navigating to its search match while preserving manual collapse across polls", () => {
+    const makeDetail = () => {
+      const detail = detailOf("order-payload-nav", "run-payload-nav");
+      detail.input = {
+        a: {
+          b: {
+            c: { first: "needle-one" },
+            d: { second: "needle-two" },
+          },
+        },
+      };
+      return detail;
+    };
+    detailMock.mockReturnValue({ data: makeDetail() });
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const rerender = () =>
+      act(() => {
+        root.render(
+          <TemporalExecutionDebugger
+            followMode="paused"
+            namespace="default"
+            onClone={vi.fn()}
+            onFollowModeChange={vi.fn()}
+            onOpenExecution={vi.fn()}
+            workflowId="order-payload-nav"
+          />,
+        );
+      });
+
+    rerender();
+
+    // Switch the side panel to the Input tab so Workflow Input is visible on this running workflow.
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>("#temporal-inspector-tab-meta")!
+        .click();
+    });
+
+    // Search for "needle" which hits both a.b.c.first and a.b.d.second in Workflow Input.
+    const searchInput = container.querySelector<HTMLInputElement>(
+      'input[aria-label="Search run history and payloads"]',
+    )!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        window.HTMLInputElement.prototype,
+        "value",
+      )?.set?.call(searchInput, "needle");
+      searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(
+      container.querySelector('[data-testid="temporal-history-search-count"]')!
+        .textContent,
+    ).toBe("2 matches");
+
+    const findBranchToggle = (prefix: string) =>
+      [
+        ...container.querySelectorAll<HTMLButtonElement>(
+          '[data-testid="temporal-payload-view"] button',
+        ),
+      ].find((button) => button.textContent?.startsWith(prefix))!;
+
+    // Both branches auto-opened for the search.
+    expect(findBranchToggle("c").getAttribute("aria-expanded")).toBe("true");
+    expect(findBranchToggle("d").getAttribute("aria-expanded")).toBe("true");
+
+    // Collapse both branches manually.
+    act(() => {
+      findBranchToggle("c").click();
+      findBranchToggle("d").click();
+    });
+    expect(findBranchToggle("c").getAttribute("aria-expanded")).toBe("false");
+    expect(findBranchToggle("d").getAttribute("aria-expanded")).toBe("false");
+
+    // An ordinary poll with fresh data and the same query keeps manual collapses intact.
+    detailMock.mockReturnValue({ data: makeDetail() });
+    rerender();
+    expect(findBranchToggle("c").getAttribute("aria-expanded")).toBe("false");
+    expect(findBranchToggle("d").getAttribute("aria-expanded")).toBe("false");
+
+    // Clicking Next advances to match 1/2 (branch c) and reopens c while leaving d collapsed.
+    const nextBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Next search match"]',
+    )!;
+    act(() => {
+      nextBtn.click();
+    });
+    expect(
+      container.querySelector('[data-testid="temporal-history-search-count"]')!
+        .textContent,
+    ).toBe("1/2");
+    expect(findBranchToggle("c").getAttribute("aria-expanded")).toBe("true");
+    expect(findBranchToggle("d").getAttribute("aria-expanded")).toBe("false");
+
+    // Clicking Next again advances to match 2/2 (branch d) and reopens d.
+    act(() => {
+      nextBtn.click();
+    });
+    expect(
+      container.querySelector('[data-testid="temporal-history-search-count"]')!
+        .textContent,
+    ).toBe("2/2");
+    expect(findBranchToggle("d").getAttribute("aria-expanded")).toBe("true");
+    expect(container.textContent).toContain("needle-two");
+
+    act(() => root.unmount());
+  });
 });

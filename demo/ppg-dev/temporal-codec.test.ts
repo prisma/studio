@@ -669,7 +669,7 @@ describe("Temporal codec client", () => {
     // Construct two payloads that individually fit under 4 MiB, with multi-byte
     // and escaped metadata keys so raw .length underestimates serialized bytes,
     // and together exceed 4 MiB.
-    const bigData = Buffer.alloc(1_572_000, 0x42); // 2,096,000 base64 chars (~2.00 MiB)
+    const bigData = Buffer.alloc(1_571_900, 0x42); // 2,095,868 base64 chars (~2.00 MiB)
     const unicodeMetaKey = `${"🚀".repeat(500)}"quote"\\slash`;
     const itemA: RawTemporalPayload = {
       data: bigData,

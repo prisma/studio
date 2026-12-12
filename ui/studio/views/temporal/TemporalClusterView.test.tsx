@@ -344,7 +344,7 @@ describe("TemporalClusterView shard state popup", () => {
     expect(currentItems[1]!.textContent).toContain("Ok");
   });
 
-  it("renders Usage & Action Economics when cluster usage data is returned", () => {
+  it("renders Usage & Action Economics with project identity alongside each namespace", () => {
     usageMock.mockReturnValue({
       namespaces: [
         {
@@ -354,15 +354,27 @@ describe("TemporalClusterView shard state popup", () => {
           },
           activeGbHours: 0.125,
           estimatedTemporalCloudCostUsd: 0.0085,
-          namespace: "production",
+          namespace: "default",
+          projectId: "proj-alpha",
           retainedGbHours: 0.5,
           totalActions: 160,
         },
+        {
+          actions: {
+            workflow_started: 12,
+          },
+          activeGbHours: 0.02,
+          estimatedTemporalCloudCostUsd: 0.001,
+          namespace: "default",
+          projectId: "proj-beta",
+          retainedGbHours: 0.05,
+          totalActions: 12,
+        },
       ],
-      totalActions: 160,
-      totalActiveGbHours: 0.125,
-      totalEstimatedTemporalCloudCostUsd: 0.0085,
-      totalRetainedGbHours: 0.5,
+      totalActions: 172,
+      totalActiveGbHours: 0.145,
+      totalEstimatedTemporalCloudCostUsd: 0.0095,
+      totalRetainedGbHours: 0.55,
     });
 
     renderView();
@@ -372,9 +384,15 @@ describe("TemporalClusterView shard state popup", () => {
     );
     expect(usageSection).not.toBeNull();
     expect(usageSection!.textContent).toContain("Usage & Action Economics");
-    expect(usageSection!.textContent).toContain("production");
-    expect(usageSection!.textContent).toContain("160");
-    expect(usageSection!.textContent).toContain("$0.0085");
+    const rows = [...usageSection!.querySelectorAll("tbody tr")];
+    expect(rows).toHaveLength(2);
+    expect(rows[0]!.textContent).toContain("default");
+    expect(rows[0]!.textContent).toContain("proj-alpha");
+    expect(rows[0]!.textContent).toContain("160");
+    expect(rows[0]!.textContent).toContain("$0.0085");
+    expect(rows[1]!.textContent).toContain("default");
+    expect(rows[1]!.textContent).toContain("proj-beta");
+    expect(rows[1]!.textContent).toContain("12");
   });
 
   it("shows usage load error, refresh error above retained usage, and usage As-of timestamp", () => {

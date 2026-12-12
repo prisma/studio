@@ -245,4 +245,100 @@ describe("TemporalPayloadView", () => {
     expect(cToggle.getAttribute("aria-expanded")).toBe("true");
     expect(container.textContent).toContain("beta");
   });
+
+  it("reopens only the navigated target's collapsed ancestors on an explicit reveal signal and keeps manual collapse stable on polls", () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mountedRoots.push(root);
+
+    const pathA = joinPayloadPath("", "a");
+    const pathAB = joinPayloadPath(pathA, "b");
+    const pathABC = joinPayloadPath(pathAB, "c");
+    const pathABD = joinPayloadPath(pathAB, "d");
+    const payload = {
+      a: {
+        b: {
+          c: { first: "needle-one" },
+          d: { second: "needle-two" },
+        },
+      },
+    };
+    const allForced = new Set([pathA, pathAB, pathABC, pathABD]);
+
+    act(() => {
+      root.render(
+        <TemporalPayloadView
+          forceOpenPaths={allForced}
+          highlightQuery="needle"
+          value={payload}
+        />,
+      );
+    });
+
+    // Manually collapse both branches c and d.
+    const findToggle = (prefix: string) =>
+      [...container.querySelectorAll("button")].find((btn) =>
+        btn.textContent?.startsWith(prefix),
+      )!;
+    act(() => {
+      findToggle("c").click();
+      findToggle("d").click();
+    });
+    expect(findToggle("c").getAttribute("aria-expanded")).toBe("false");
+    expect(findToggle("d").getAttribute("aria-expanded")).toBe("false");
+
+    // Explicit reveal targeting branch d reopens d while leaving c collapsed.
+    const revealD = { nonce: 1, paths: new Set([pathA, pathAB, pathABD]) };
+    act(() => {
+      root.render(
+        <TemporalPayloadView
+          forceOpenPaths={new Set(allForced)}
+          highlightQuery="needle"
+          revealRequest={revealD}
+          value={payload}
+        />,
+      );
+    });
+    expect(findToggle("c").getAttribute("aria-expanded")).toBe("false");
+    expect(findToggle("d").getAttribute("aria-expanded")).toBe("true");
+    expect(container.textContent).toContain("needle-two");
+
+    // Collapse d again; an ordinary poll (same query & same revealRequest) keeps d collapsed.
+    act(() => {
+      findToggle("d").click();
+    });
+    expect(findToggle("d").getAttribute("aria-expanded")).toBe("false");
+
+    act(() => {
+      root.render(
+        <TemporalPayloadView
+          forceOpenPaths={new Set(allForced)}
+          highlightQuery="needle"
+          revealRequest={revealD}
+          value={payload}
+        />,
+      );
+    });
+    expect(findToggle("d").getAttribute("aria-expanded")).toBe("false");
+
+    // Another explicit navigation bumps nonce and reopens d (even when top ancestor a was collapsed).
+    act(() => {
+      findToggle("a").click();
+    });
+    expect(findToggle("a").getAttribute("aria-expanded")).toBe("false");
+    act(() => {
+      root.render(
+        <TemporalPayloadView
+          forceOpenPaths={new Set(allForced)}
+          highlightQuery="needle"
+          revealRequest={{ nonce: 2, paths: new Set([pathA, pathAB, pathABD]) }}
+          value={payload}
+        />,
+      );
+    });
+    expect(findToggle("a").getAttribute("aria-expanded")).toBe("true");
+    expect(findToggle("d").getAttribute("aria-expanded")).toBe("true");
+    expect(container.textContent).toContain("needle-two");
+  });
 });

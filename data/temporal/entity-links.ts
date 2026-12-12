@@ -58,7 +58,7 @@ function isValueCompatibleWithColumn(value: unknown, column: Column): boolean {
   if (typeof value !== "string" && typeof value !== "number") {
     return false;
   }
-  if (typeof value === "number" && !Number.isFinite(value)) {
+  if (typeof value === "number" && !Number.isSafeInteger(value)) {
     return false;
   }
   // Do not trim: leading or trailing whitespace is significant in text keys

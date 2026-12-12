@@ -76,10 +76,15 @@ export function fingerprintFailure(args: {
     args.detail?.trim() ||
     args.kind;
   const normalized = normalizeFailureMessage(rawMessage);
-  const stepPart = args.activityType ? `:${args.activityType}` : "";
   const locationPart = originFrame ?? normalized;
 
-  const key = `${args.kind}|${args.workflowType}${stepPart}|${errorType}|${locationPart}`;
+  const key = JSON.stringify([
+    args.kind,
+    args.workflowType,
+    args.activityType ?? "",
+    errorType,
+    locationPart,
+  ]);
   const label = errorType
     ? normalized.startsWith(errorType)
       ? normalized

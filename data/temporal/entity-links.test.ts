@@ -471,4 +471,72 @@ describe("matchPayloadEntities", () => {
       },
     ]);
   });
+
+  it("rejects unsafe numeric primary keys while still linking exact decimal bigint strings", () => {
+    const matches = matchPayloadEntities({
+      introspection: INTROSPECTION,
+      values: [
+        {
+          source: "input",
+          value: {
+            bigintString: { orderId: "9007199254740993" },
+            floatNum: { orderId: 42.5 },
+            infiniteNum: { orderId: Number.POSITIVE_INFINITY },
+            maxSafeNum: { orderId: Number.MAX_SAFE_INTEGER },
+            minSafeNum: { orderId: Number.MIN_SAFE_INTEGER },
+            nanNum: { orderId: Number.NaN },
+            negativeBigintString: { orderId: "-9223372036854775808" },
+            negativeUnsafeNum: { orderId: Number.MIN_SAFE_INTEGER - 1 },
+            unsafeRoundedNum: { orderId: Number.MAX_SAFE_INTEGER + 1 },
+          },
+        },
+      ],
+      workflowId: "wf-bigint-check",
+    });
+
+    expect(matches).toEqual([
+      {
+        column: "id",
+        jsonPath: joinPayloadPath(
+          joinPayloadPath("", "bigintString"),
+          "orderId",
+        ),
+        operator: "=",
+        schema: "public",
+        source: "input",
+        table: "orders",
+        value: "9007199254740993",
+      },
+      {
+        column: "id",
+        jsonPath: joinPayloadPath(joinPayloadPath("", "maxSafeNum"), "orderId"),
+        operator: "=",
+        schema: "public",
+        source: "input",
+        table: "orders",
+        value: String(Number.MAX_SAFE_INTEGER),
+      },
+      {
+        column: "id",
+        jsonPath: joinPayloadPath(joinPayloadPath("", "minSafeNum"), "orderId"),
+        operator: "=",
+        schema: "public",
+        source: "input",
+        table: "orders",
+        value: String(Number.MIN_SAFE_INTEGER),
+      },
+      {
+        column: "id",
+        jsonPath: joinPayloadPath(
+          joinPayloadPath("", "negativeBigintString"),
+          "orderId",
+        ),
+        operator: "=",
+        schema: "public",
+        source: "input",
+        table: "orders",
+        value: "-9223372036854775808",
+      },
+    ]);
+  });
 });

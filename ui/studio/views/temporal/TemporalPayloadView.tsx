@@ -14,6 +14,13 @@ export interface PayloadEntityLink {
   label: string;
 }
 
+export interface PayloadRevealRequest {
+  /** Monotonic signal bumped on explicit match navigation so collapsed ancestors reopen. */
+  nonce: number;
+  /** Canonical ancestor paths to reopen for the navigated match. */
+  paths: ReadonlySet<string>;
+}
+
 function isContainer(value: unknown): value is Container {
   return typeof value === "object" && value !== null;
 }
@@ -213,6 +220,7 @@ function Fields(props: {
   forceOpenPaths?: ReadonlySet<string>;
   highlightQuery?: string;
   path: string;
+  revealRequest?: PayloadRevealRequest;
   value: Container;
 }) {
   const entries = entriesOf(props.value);
@@ -239,6 +247,7 @@ function Fields(props: {
             forceOpenPaths={props.forceOpenPaths}
             highlightQuery={props.highlightQuery}
             name={displayName}
+            revealRequest={props.revealRequest}
             value={value}
           />
         );
@@ -254,6 +263,7 @@ function Field(props: {
   forceOpenPaths?: ReadonlySet<string>;
   highlightQuery?: string;
   name: string;
+  revealRequest?: PayloadRevealRequest;
   value: unknown;
 }) {
   const {
@@ -263,17 +273,28 @@ function Field(props: {
     forceOpenPaths,
     highlightQuery,
     name,
+    revealRequest,
     value,
   } = props;
   const shouldForceOpen = forceOpenPaths?.has(fieldPath) ?? false;
   const searchKey = highlightQuery ?? forceOpenPaths;
-  const [isOpen, setIsOpen] = useState(depth < OPEN_DEPTH || shouldForceOpen);
+  const shouldReveal = revealRequest?.paths.has(fieldPath) ?? false;
+  const revealNonce = revealRequest?.nonce;
+  const [isOpen, setIsOpen] = useState(
+    depth < OPEN_DEPTH || shouldForceOpen || shouldReveal,
+  );
 
   useEffect(() => {
     if (shouldForceOpen) {
       setIsOpen(true);
     }
   }, [searchKey, shouldForceOpen]);
+
+  useEffect(() => {
+    if (revealNonce !== undefined && shouldReveal) {
+      setIsOpen(true);
+    }
+  }, [revealNonce, shouldReveal]);
 
   if (!isContainer(value) || entriesOf(value).length === 0) {
     return (
@@ -330,6 +351,7 @@ function Field(props: {
             forceOpenPaths={forceOpenPaths}
             highlightQuery={highlightQuery}
             path={fieldPath}
+            revealRequest={revealRequest}
             value={value}
           />
         </dd>
@@ -348,6 +370,7 @@ export function TemporalPayloadView(props: {
   entityLinksByPath?: ReadonlyMap<string, PayloadEntityLink>;
   forceOpenPaths?: ReadonlySet<string>;
   highlightQuery?: string;
+  revealRequest?: PayloadRevealRequest;
   value: unknown;
 }) {
   const {
@@ -355,6 +378,7 @@ export function TemporalPayloadView(props: {
     entityLinksByPath,
     forceOpenPaths,
     highlightQuery,
+    revealRequest,
     value,
   } = props;
 
@@ -373,6 +397,7 @@ export function TemporalPayloadView(props: {
           forceOpenPaths={forceOpenPaths}
           highlightQuery={highlightQuery}
           path=""
+          revealRequest={revealRequest}
           value={value}
         />
       ) : (

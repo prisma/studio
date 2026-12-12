@@ -2010,9 +2010,11 @@ describe("Temporal history grouping & payload decoding", () => {
       workflowType: "OrderWorkflow",
     };
 
-    // Failure at event 2000 before an unloaded gap (2001..4998) may already have recovered.
+    // Failure at event 2000 before an unloaded gap (2001..4998) may already have recovered,
+    // even when the reverse tail was loaded.
     const beforeGap = buildExecutionDetail({
       execution: baseExecution,
+      historyTailIncluded: true,
       historyTruncated: true,
       rawEvents: [
         {
@@ -2048,9 +2050,11 @@ describe("Temporal history grouping & payload decoding", () => {
     expect(beforeGap.workflowTaskFailure).toBeUndefined();
     expect(beforeGap.spans.some((s) => s.id === "wft-2000")).toBe(true);
 
-    // Tail read failed (only head 1..2000 loaded out of 5000): failure at 2000 is not proven current.
-    const missingTail = buildExecutionDetail({
-      execution: baseExecution,
+    // Tail read failed (historyTailIncluded is false/omitted): omit current diagnostic even if
+    // an earlier Describe reported historyLength === 2000 before recovery happened in the suffix.
+    const missingTailStaleDescribe = buildExecutionDetail({
+      execution: { ...baseExecution, historyLength: 2000 },
+      historyTailIncluded: false,
       historyTruncated: true,
       rawEvents: [
         {
@@ -2071,11 +2075,16 @@ describe("Temporal history grouping & payload decoding", () => {
         },
       ],
     });
-    expect(missingTail.workflowTaskFailure).toBeUndefined();
+    expect(missingTailStaleDescribe.workflowTaskFailure).toBeUndefined();
+    expect(
+      missingTailStaleDescribe.spans.some((s) => s.id === "wft-2000"),
+    ).toBe(true);
 
-    // Failure in the contiguous tail at the tip (event 5000 of 5000) is proven still active.
+    // Failure in the contiguous tail at the tip is proven unresolved when tail coverage is explicit,
+    // even if Describe had reported an earlier historyLength.
     const atTip = buildExecutionDetail({
-      execution: baseExecution,
+      execution: { ...baseExecution, historyLength: 2000 },
+      historyTailIncluded: true,
       historyTruncated: true,
       rawEvents: [
         {
@@ -2102,7 +2111,122 @@ describe("Temporal history grouping & payload decoding", () => {
         },
       ],
     });
+    expect(atTip.historyTailIncluded).toBe(true);
     expect(atTip.workflowTaskFailure?.eventId).toBe(5000);
     expect(atTip.workflowTaskFailure?.cause).toBe("NON_DETERMINISTIC_ERROR");
+  });
+
+  it("does not report previousBuildId across an unloaded history gap, but uses completions in the loaded tail", () => {
+    const baseExecution = {
+      durationMs: 10_000,
+      historyLength: 5000,
+      historySizeBytes: 100_000,
+      memo: {},
+      namespace: "default",
+      runId: "run-trunc-drift",
+      searchAttributes: {},
+      startTime: "2026-12-01T00:00:00.000Z",
+      status: "Running" as const,
+      taskQueue: "orders",
+      workflowId: "order-trunc-drift",
+      workflowType: "OrderWorkflow",
+    };
+
+    // Head completed on build-a, omitted interval may have completed on build-b,
+    // and tail failed on build-b: must NOT report previousBuildId: "build-a".
+    const acrossGap = buildExecutionDetail({
+      execution: baseExecution,
+      historyTailIncluded: true,
+      historyTruncated: true,
+      rawEvents: [
+        {
+          eventId: 1,
+          eventTime: "2026-12-01T00:00:00.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_EXECUTION_STARTED",
+          workflowExecutionStartedEventAttributes: {},
+        },
+        {
+          eventId: 2,
+          eventTime: "2026-12-01T00:00:01.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+          workflowTaskCompletedEventAttributes: {
+            workerVersion: { buildId: "build-a" },
+          },
+        },
+        {
+          eventId: 4999,
+          eventTime: "2026-12-01T00:00:08.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+          workflowTaskScheduledEventAttributes: { attempt: 1 },
+        },
+        {
+          eventId: 5000,
+          eventTime: "2026-12-01T00:00:09.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_TASK_FAILED",
+          workflowTaskFailedEventAttributes: {
+            cause: "WORKFLOW_TASK_FAILED_CAUSE_NON_DETERMINISTIC_ERROR",
+            failure: { message: "failing in tail" },
+            scheduledEventId: 4999,
+            workerVersion: { buildId: "build-b" },
+          },
+        },
+      ],
+    });
+    expect(acrossGap.workflowTaskFailure).toBeDefined();
+    expect(acrossGap.workflowTaskFailure?.workerBuildId).toBe("build-b");
+    expect(acrossGap.workflowTaskFailure?.previousBuildId).toBeUndefined();
+
+    // A completion in the same contiguous tail DOES supply previousBuildId.
+    const inTail = buildExecutionDetail({
+      execution: baseExecution,
+      historyTailIncluded: true,
+      historyTruncated: true,
+      rawEvents: [
+        {
+          eventId: 1,
+          eventTime: "2026-12-01T00:00:00.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_EXECUTION_STARTED",
+          workflowExecutionStartedEventAttributes: {},
+        },
+        {
+          eventId: 2,
+          eventTime: "2026-12-01T00:00:01.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+          workflowTaskCompletedEventAttributes: {
+            workerVersion: { buildId: "build-a" },
+          },
+        },
+        {
+          eventId: 4998,
+          eventTime: "2026-12-01T00:00:07.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+          workflowTaskCompletedEventAttributes: {
+            workerVersion: { buildId: "build-b" },
+          },
+        },
+        {
+          eventId: 4999,
+          eventTime: "2026-12-01T00:00:08.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+          workflowTaskScheduledEventAttributes: { attempt: 1 },
+        },
+        {
+          eventId: 5000,
+          eventTime: "2026-12-01T00:00:09.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_TASK_FAILED",
+          workflowTaskFailedEventAttributes: {
+            cause: "WORKFLOW_TASK_FAILED_CAUSE_NON_DETERMINISTIC_ERROR",
+            failure: { message: "drifted in tail" },
+            scheduledEventId: 4999,
+            workerVersion: { buildId: "build-c" },
+          },
+        },
+      ],
+    });
+    expect(inTail.workflowTaskFailure).toMatchObject({
+      eventId: 5000,
+      previousBuildId: "build-b",
+      workerBuildId: "build-c",
+    });
   });
 });

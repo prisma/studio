@@ -1762,55 +1762,40 @@ export class TemporalGrpcBffClient {
       `namespace-detail\n${namespace}`,
       NAMESPACE_DETAIL_MIN_AGE_MS,
       async () => {
-        try {
-          const res = await this.unary(
-            "DescribeNamespace",
-            ws.DescribeNamespaceRequest,
-            ws.DescribeNamespaceResponse,
-            { namespace },
-          );
-          const retentionSec = toNumber(
-            res.config?.workflowExecutionRetentionTtl?.seconds,
-          );
-          const caps = res.namespaceInfo?.capabilities;
-          const limits = res.namespaceInfo?.limits;
-          return {
-            ...(res.namespaceInfo?.description
-              ? { description: res.namespaceInfo.description }
-              : {}),
-            id: res.namespaceInfo?.id ?? namespace,
-            ...(limits?.blobSizeLimitError
-              ? { maxBlobSizeBytes: toNumber(limits.blobSizeLimitError) }
-              : {}),
-            ...(limits?.memoSizeLimitError
-              ? { maxMemoSizeBytes: toNumber(limits.memoSizeLimitError) }
-              : {}),
-            name: res.namespaceInfo?.name ?? namespace,
-            ...(retentionSec > 0
-              ? {
-                  retentionDays: Math.round(retentionSec / 86_400),
-                  retentionSeconds: retentionSec,
-                }
-              : {}),
-            state: String(res.namespaceInfo?.state ?? "Registered"),
-            ...(typeof caps?.syncUpdate === "boolean"
-              ? { supportsUpdate: caps.syncUpdate }
-              : {}),
-          };
-        } catch (err) {
-          const code = (err as { code?: number } | null)?.code;
-          if (
-            code === grpc.status.UNIMPLEMENTED ||
-            code === grpc.status.PERMISSION_DENIED
-          ) {
-            const all = await this.listNamespaces().catch(() => []);
-            const listed = all.find((ns) => ns.name === namespace);
-            if (listed) {
-              return listed;
-            }
-          }
-          throw err;
-        }
+        const res = await this.unary(
+          "DescribeNamespace",
+          ws.DescribeNamespaceRequest,
+          ws.DescribeNamespaceResponse,
+          { namespace },
+        );
+        const retentionSec = toNumber(
+          res.config?.workflowExecutionRetentionTtl?.seconds,
+        );
+        const caps = res.namespaceInfo?.capabilities;
+        const limits = res.namespaceInfo?.limits;
+        return {
+          ...(res.namespaceInfo?.description
+            ? { description: res.namespaceInfo.description }
+            : {}),
+          id: res.namespaceInfo?.id ?? namespace,
+          ...(limits?.blobSizeLimitError
+            ? { maxBlobSizeBytes: toNumber(limits.blobSizeLimitError) }
+            : {}),
+          ...(limits?.memoSizeLimitError
+            ? { maxMemoSizeBytes: toNumber(limits.memoSizeLimitError) }
+            : {}),
+          name: res.namespaceInfo?.name ?? namespace,
+          ...(retentionSec > 0
+            ? {
+                retentionDays: Math.round(retentionSec / 86_400),
+                retentionSeconds: retentionSec,
+              }
+            : {}),
+          state: String(res.namespaceInfo?.state ?? "Registered"),
+          ...(typeof caps?.syncUpdate === "boolean"
+            ? { supportsUpdate: caps.syncUpdate }
+            : {}),
+        };
       },
       { backgroundRefresh: false },
     );
@@ -2127,9 +2112,18 @@ export class TemporalGrpcBffClient {
   ): Promise<Remembered<TemporalWorkflowExecution[] | null>> {
     const key = `runs\n${namespace}\n${query}`;
     const tooMany = this.#tooManyRuns.get(key);
+    const published = this.#remembered.get(key)?.latest;
 
-    if (tooMany && Date.now() - tooMany.takenAt < TOO_MANY_RUNS_RECHECK_MS) {
+    if (
+      tooMany &&
+      published?.snapshotId === tooMany.snapshotId &&
+      Date.now() - tooMany.takenAt < TOO_MANY_RUNS_RECHECK_MS
+    ) {
       return tooMany;
+    }
+
+    if (tooMany && published?.snapshotId !== tooMany.snapshotId) {
+      this.#tooManyRuns.delete(key);
     }
 
     const remembered = await this.#readMatchingRuns(
@@ -2139,24 +2133,27 @@ export class TemporalGrpcBffClient {
       options.background ?? false,
     );
 
-    this.#tooManyRuns.delete(key);
+    const publishedAfter = this.#remembered.get(key)?.latest;
+    if (publishedAfter?.snapshotId === remembered.snapshotId) {
+      this.#tooManyRuns.delete(key);
 
-    if (
-      remembered.value === null &&
-      remembered.incompleteReason === "too-many"
-    ) {
-      this.#tooManyRuns.set(key, {
-        ...remembered,
-        incompleteReason: "too-many",
-        value: null,
-      });
+      if (
+        remembered.value === null &&
+        remembered.incompleteReason === "too-many"
+      ) {
+        this.#tooManyRuns.set(key, {
+          ...remembered,
+          incompleteReason: "too-many",
+          value: null,
+        });
 
-      for (const oldKey of this.#tooManyRuns.keys()) {
-        if (this.#tooManyRuns.size <= REMEMBERED_MAX_KEPT) {
-          break;
+        for (const oldKey of this.#tooManyRuns.keys()) {
+          if (this.#tooManyRuns.size <= REMEMBERED_MAX_KEPT) {
+            break;
+          }
+
+          this.#tooManyRuns.delete(oldKey);
         }
-
-        this.#tooManyRuns.delete(oldKey);
       }
     }
 
@@ -2872,7 +2869,11 @@ export class TemporalGrpcBffClient {
         enums: String,
         longs: Number,
       }) as Record<string, unknown>;
-      await decodePayloadsInPlace(this.#config.codec, namespace, obj);
+      const codecResult = await decodePayloadsInPlace(
+        this.#config.codec,
+        namespace,
+        obj,
+      );
       const failedAttrs = obj.workflowExecutionFailedEventAttributes as
         | { failure?: unknown }
         | undefined;
@@ -2884,12 +2885,14 @@ export class TemporalGrpcBffClient {
         : timedOutAttrs
           ? { message: "Workflow execution timed out", type: "Timeout" }
           : null;
-      setBoundedMap(
-        this.#closedFailureCache,
-        cacheKey,
-        decoded ?? null,
-        CLOSED_FAILURE_CACHE_MAX_KEPT,
-      );
+      if (!codecResult.error) {
+        setBoundedMap(
+          this.#closedFailureCache,
+          cacheKey,
+          decoded ?? null,
+          CLOSED_FAILURE_CACHE_MAX_KEPT,
+        );
+      }
       return decoded ?? null;
     } catch {
       return null;
@@ -3524,21 +3527,25 @@ export class TemporalGrpcBffClient {
           )
           .slice(0, ATTENTION_CLOSE_EVENT_MAX_FETCH);
 
+        const fetchedFailures = new Map<string, TemporalFailureInfo | null>();
         await forEachConcurrently(
           uncached,
           ATTENTION_CLOSE_EVENT_CONCURRENCY,
           async (run) => {
-            await this.#getClosedRunFailure(
+            const failure = await this.#getClosedRunFailure(
               namespace,
               run.workflowId,
               run.runId,
             );
+            fetchedFailures.set(run.runId, failure);
           },
         );
 
         for (const run of recentFailures) {
           const cachedFailure =
-            this.#closedFailureCache.get(`${namespace}\n${run.runId}`) ??
+            (fetchedFailures.has(run.runId)
+              ? fetchedFailures.get(run.runId)
+              : this.#closedFailureCache.get(`${namespace}\n${run.runId}`)) ??
             undefined;
           const fallbackDetail =
             run.status === "TimedOut"
@@ -4160,6 +4167,11 @@ export class TemporalGrpcBffClient {
         },
         30_000,
       );
+      if (signal?.aborted) {
+        throw Object.assign(new Error("Workflow history export was aborted."), {
+          httpStatus: 499,
+        });
+      }
       const pageEvents: unknown[] = [];
       for (const evt of histRes.history?.events ?? []) {
         const message = proto.temporal.api.history.v1.HistoryEvent.create(evt);
@@ -4293,6 +4305,7 @@ export class TemporalGrpcBffClient {
       return {
         ...buildExecutionDetail({
           execution,
+          historyTailIncluded: cached.historyTailIncluded,
           historyTruncated: cached.historyTruncated,
           rawEvents: cached.rawEvents,
         }),
@@ -4327,55 +4340,62 @@ export class TemporalGrpcBffClient {
       );
       let nextToken: Uint8Array | undefined = cached.headNextPageToken;
       let deltaTruncated = false;
-      for (let page = 0; page < 2 && nextToken; page += 1) {
-        const histRes: proto.temporal.api.workflowservice.v1.GetWorkflowExecutionHistoryResponse =
-          await this.unary(
-            "GetWorkflowExecutionHistory",
-            ws.GetWorkflowExecutionHistoryRequest,
-            ws.GetWorkflowExecutionHistoryResponse,
-            {
-              execution: { runId: describedRunId, workflowId },
-              maximumPageSize: 1_000,
-              namespace,
-              nextPageToken: nextToken,
-            },
-          );
-        for (const evt of histRes.history?.events ?? []) {
-          const eventId = toNumber(evt.eventId);
-          if (eventId > 0 && eventId <= lastSeenEventId) {
-            continue;
-          }
-          if (eventId > lastSeenEventId) {
-            lastSeenEventId = eventId;
-          }
-          const message =
-            proto.temporal.api.history.v1.HistoryEvent.create(evt);
-          deltaProto3.push(
-            toProto3Json(
+      let deltaFailed = false;
+      try {
+        for (let page = 0; page < 2 && nextToken; page += 1) {
+          const histRes: proto.temporal.api.workflowservice.v1.GetWorkflowExecutionHistoryResponse =
+            await this.unary(
+              "GetWorkflowExecutionHistory",
+              ws.GetWorkflowExecutionHistoryRequest,
+              ws.GetWorkflowExecutionHistoryResponse,
+              {
+                execution: { runId: describedRunId, workflowId },
+                maximumPageSize: 1_000,
+                namespace,
+                nextPageToken: nextToken,
+              },
+            );
+          for (const evt of histRes.history?.events ?? []) {
+            const eventId = toNumber(evt.eventId);
+            if (eventId > 0 && eventId <= lastSeenEventId) {
+              continue;
+            }
+            if (eventId > lastSeenEventId) {
+              lastSeenEventId = eventId;
+            }
+            const message =
+              proto.temporal.api.history.v1.HistoryEvent.create(evt);
+            deltaProto3.push(
+              toProto3Json(
+                proto.temporal.api.history.v1.HistoryEvent.toObject(message, {
+                  bytes: String,
+                  defaults: false,
+                  enums: String,
+                  longs: String,
+                }),
+              ),
+            );
+            deltaRaw.push(
               proto.temporal.api.history.v1.HistoryEvent.toObject(message, {
-                bytes: String,
+                bytes: Buffer,
                 defaults: false,
                 enums: String,
-                longs: String,
-              }),
-            ),
-          );
-          deltaRaw.push(
-            proto.temporal.api.history.v1.HistoryEvent.toObject(message, {
-              bytes: Buffer,
-              defaults: false,
-              enums: String,
-              longs: Number,
-            }) as Record<string, unknown>,
-          );
+                longs: Number,
+              }) as Record<string, unknown>,
+            );
+          }
+          nextToken =
+            histRes.nextPageToken && histRes.nextPageToken.length > 0
+              ? histRes.nextPageToken
+              : undefined;
         }
-        nextToken =
-          histRes.nextPageToken && histRes.nextPageToken.length > 0
-            ? histRes.nextPageToken
-            : undefined;
+      } catch {
+        deltaFailed = true;
+        this.#historyCache.delete(cacheKey);
       }
 
       if (
+        !deltaFailed &&
         deltaRaw.length > 0 &&
         cached.rawEvents.length + deltaRaw.length <= 2_000
       ) {
@@ -4671,6 +4691,7 @@ export class TemporalGrpcBffClient {
     return {
       ...buildExecutionDetail({
         execution,
+        historyTailIncluded,
         historyTruncated,
         rawEvents,
       }),
@@ -7240,7 +7261,10 @@ export class TemporalGrpcBffClient {
             : {};
         return (adminPath === "/readyz" ? { ...obj, ready: false } : obj) as T;
       }
-      if (res.status === 401 || res.status === 403) {
+      if (
+        (res.status === 401 || res.status === 403) &&
+        adminPath === "/v1/info"
+      ) {
         this.#adminAuthDenied = true;
         if (this.#capabilitiesCache) {
           this.#capabilitiesCache = {
@@ -7448,8 +7472,28 @@ export class TemporalGrpcBffClient {
     >;
 
     const sampledAt = Date.now();
+    const loadServer = (loadRaw.server ?? {}) as Record<string, unknown>;
+    const loadServerId =
+      typeof loadServer.id === "string" && loadServer.id.trim().length > 0
+        ? loadServer.id.trim()
+        : undefined;
+    const loadBootId =
+      typeof loadServer.boot_id === "string" &&
+      loadServer.boot_id.trim().length > 0
+        ? loadServer.boot_id.trim()
+        : undefined;
+    const loadServerUrl =
+      typeof loadRaw.url === "string" && loadRaw.url.trim().length > 0
+        ? loadRaw.url.trim()
+        : undefined;
     const serverKey = String(
-      infoRaw.server_id ?? grpcInfo.listen ?? this.#config.address ?? "default",
+      loadServerId ??
+        loadBootId ??
+        loadServerUrl ??
+        infoRaw.server_id ??
+        grpcInfo.listen ??
+        this.#config.address ??
+        "default",
     );
     const matcherOldestReadyMs = Number(
       workerHintRaw.matcher_oldest_ready_ms ?? 0,
@@ -7566,9 +7610,11 @@ export class TemporalGrpcBffClient {
         projects: Number(auth.projects ?? 1),
         revision: String(infoRaw.revision ?? "").slice(0, 12),
         schemaVersion: Number(infoRaw.schema_version ?? 0),
-        ...(typeof infoRaw.server_id === "string" && infoRaw.server_id
-          ? { serverId: infoRaw.server_id }
-          : {}),
+        ...(loadServerId
+          ? { serverId: loadServerId }
+          : typeof infoRaw.server_id === "string" && infoRaw.server_id
+            ? { serverId: infoRaw.server_id }
+            : {}),
         shardCount: Number(infoRaw.shard_count ?? shards.length),
         slatedbRev: String(infoRaw.slatedb_rev ?? "").slice(0, 12),
         storeKind: String(store.kind ?? "memory"),
@@ -7610,8 +7656,10 @@ export class TemporalGrpcBffClient {
       ADMIN_USAGE_MIN_AGE_MS,
       async () => {
         const rows: RawUsageRow[] = [];
+        const seenCursors = new Set<string>();
         let cursor: string | undefined;
         let atMs = Date.now();
+        let completed = false;
         for (let page = 0; page < 5; page += 1) {
           const qs = cursor
             ? `/v1/usage?limit=1000&cursor=${encodeURIComponent(cursor)}`
@@ -7628,9 +7676,27 @@ export class TemporalGrpcBffClient {
             rows.push(...res.records);
           }
           if (!res.next) {
+            completed = true;
             break;
           }
+          if (seenCursors.has(res.next)) {
+            throw Object.assign(
+              new Error(
+                "Cluster usage export did not complete: server repeated a pagination cursor.",
+              ),
+              { httpStatus: 503 },
+            );
+          }
+          seenCursors.add(res.next);
           cursor = res.next;
+        }
+        if (!completed) {
+          throw Object.assign(
+            new Error(
+              "Cluster usage export did not complete within the 5-page limit.",
+            ),
+            { httpStatus: 503 },
+          );
         }
         return aggregateClusterUsage(rows, atMs);
       },

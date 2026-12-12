@@ -31,10 +31,12 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import {
+  ancestorsOfPayloadPath,
   buildTemporalCliStartCommand,
   buildTsReplayTestSnippet,
   buildTsSdkStartSnippet,
   containsPayloadMarker,
+  type HistorySearchMatch,
   matchPayloadEntities,
   searchExecutionHistory,
   type TemporalActivityOperation,
@@ -101,6 +103,7 @@ import { TemporalInteractPanel } from "./TemporalInteractPanel";
 import { TemporalListPosition } from "./TemporalListPosition";
 import {
   type PayloadEntityLink,
+  type PayloadRevealRequest,
   payloadSizeText,
   TemporalPayloadView,
 } from "./TemporalPayloadView";
@@ -393,6 +396,10 @@ export function TemporalExecutionDebugger(
   const [hiddenEventTypes, setHiddenEventTypes] = useState<string[]>([]);
   const [historySearch, setHistorySearch] = useState("");
   const [searchMatchIndex, setSearchMatchIndex] = useState<number | null>(null);
+  const [payloadReveal, setPayloadReveal] = useState<
+    (PayloadRevealRequest & { target: string }) | null
+  >(null);
+  const payloadRevealNonceRef = useRef(0);
   const [compareBaseline, setCompareBaseline] = useState<{
     runId: string;
     workflowId: string;
@@ -518,6 +525,14 @@ export function TemporalExecutionDebugger(
     setSearchMatchIndex(normalized);
     const match = searchMatches[normalized];
     if (!match) return;
+    const revealTarget = payloadTargetForSearchMatch(match, spans);
+    if (revealTarget && match.jsonPath) {
+      setPayloadReveal({
+        nonce: ++payloadRevealNonceRef.current,
+        paths: new Set(ancestorsOfPayloadPath(match.jsonPath)),
+        target: revealTarget,
+      });
+    }
     if (match.scope === "span" && match.spanId) {
       setHistoryTab("grouped");
       selectSpan(match.spanId);
@@ -527,6 +542,11 @@ export function TemporalExecutionDebugger(
       showInspectorTab("meta");
     }
   };
+
+  const revealRequestFor = (
+    target: string,
+  ): PayloadRevealRequest | undefined =>
+    payloadReveal?.target === target ? payloadReveal : undefined;
 
   const correlatedEntities = useMemo(() => {
     if (!hasDatabase || !data || !execution) {
@@ -1680,6 +1700,7 @@ export function TemporalExecutionDebugger(
                           onChange={(e) => {
                             setHistorySearch(e.target.value);
                             setSearchMatchIndex(null);
+                            setPayloadReveal(null);
                           }}
                           onKeyDown={(e) => {
                             if (e.key === "Enter" && searchMatches.length > 0) {
@@ -1707,6 +1728,7 @@ export function TemporalExecutionDebugger(
                             onClick={() => {
                               setHistorySearch("");
                               setSearchMatchIndex(null);
+                              setPayloadReveal(null);
                             }}
                             className="absolute right-1 size-6 text-muted-foreground hover:text-foreground"
                           >
@@ -1944,6 +1966,9 @@ export function TemporalExecutionDebugger(
                             inputForceOpenPaths={searchResult?.pathsByTarget.get(
                               `span:${span.id}:input`,
                             )}
+                            inputRevealRequest={revealRequestFor(
+                              `span:${span.id}:input`,
+                            )}
                             isExpanded={selectedSpanId === span.id}
                             isPendingAction={activityOperation.isPending}
                             isSearchMatch={
@@ -1969,6 +1994,9 @@ export function TemporalExecutionDebugger(
                               `span:${span.id}:output`,
                             )}
                             outputForceOpenPaths={searchResult?.pathsByTarget.get(
+                              `span:${span.id}:output`,
+                            )}
+                            outputRevealRequest={revealRequestFor(
                               `span:${span.id}:output`,
                             )}
                             pendingActivity={matchingPending}
@@ -2281,6 +2309,7 @@ export function TemporalExecutionDebugger(
                         highlightQuery={historySearch.trim() || undefined}
                         label="Workflow Input"
                         name="the Workflow input"
+                        revealRequest={revealRequestFor("workflow:input")}
                         viewClassName={META_VIEW_CLASS}
                         value={data.input}
                       />
@@ -2294,6 +2323,7 @@ export function TemporalExecutionDebugger(
                           highlightQuery={historySearch.trim() || undefined}
                           label="Workflow Result"
                           name="the Workflow result"
+                          revealRequest={revealRequestFor("workflow:result")}
                           viewClassName={META_VIEW_CLASS}
                           value={data.result}
                         />
@@ -2314,6 +2344,7 @@ export function TemporalExecutionDebugger(
                           highlightQuery={historySearch.trim() || undefined}
                           label="Memo"
                           name="the memo"
+                          revealRequest={revealRequestFor("workflow:memo")}
                           viewClassName={META_VIEW_CLASS}
                           value={execution.memo}
                         />
@@ -2650,6 +2681,44 @@ const META_VIEW_CLASS = "max-h-72";
 
 const SPAN_VIEW_CLASS = "max-h-56 bg-card";
 
+function payloadTargetForSearchMatch(
+  match: HistorySearchMatch,
+  spans: readonly TemporalGroupedSpan[],
+): string | null {
+  if (!match.jsonPath) {
+    return null;
+  }
+  if (match.scope === "workflow") {
+    for (const key of ["input", "result", "memo"] as const) {
+      if (
+        match.field === key ||
+        match.field.startsWith(`${key}.`) ||
+        match.field.startsWith(`${key}[`)
+      ) {
+        return `workflow:${key}`;
+      }
+    }
+    return null;
+  }
+  if (match.scope === "span" && match.spanId) {
+    const span = spans.find((s) => s.id === match.spanId);
+    if (!span) {
+      return null;
+    }
+    for (const kind of ["input", "output"] as const) {
+      const prefix = `${span.label} ${kind}`;
+      if (
+        match.field === prefix ||
+        match.field.startsWith(`${prefix}.`) ||
+        match.field.startsWith(`${prefix}[`)
+      ) {
+        return `span:${span.id}:${kind}`;
+      }
+    }
+  }
+  return null;
+}
+
 /** A payload as JSON with a button that copies it, or a sentence when there is none. */
 function PayloadBlock(props: {
   emptyText: string;
@@ -2659,6 +2728,7 @@ function PayloadBlock(props: {
   label: React.ReactNode;
   /** What the copy button names, such as "the Workflow input". */
   name: string;
+  revealRequest?: PayloadRevealRequest;
   value: unknown;
   viewClassName: string;
 }) {
@@ -2669,6 +2739,7 @@ function PayloadBlock(props: {
     highlightQuery,
     label,
     name,
+    revealRequest,
     value,
     viewClassName,
   } = props;
@@ -2700,6 +2771,7 @@ function PayloadBlock(props: {
           entityLinksByPath={entityLinksByPath}
           forceOpenPaths={forceOpenPaths}
           highlightQuery={highlightQuery}
+          revealRequest={revealRequest}
           value={value}
         />
       )}
@@ -2844,6 +2916,7 @@ function GroupedSpanRow(props: {
   highlightQuery?: string;
   inputEntityLinks?: ReadonlyMap<string, PayloadEntityLink>;
   inputForceOpenPaths?: ReadonlySet<string>;
+  inputRevealRequest?: PayloadRevealRequest;
   isExpanded: boolean;
   isPendingAction: boolean;
   isSearchMatch?: boolean;
@@ -2856,6 +2929,7 @@ function GroupedSpanRow(props: {
   onToggle: () => void;
   outputEntityLinks?: ReadonlyMap<string, PayloadEntityLink>;
   outputForceOpenPaths?: ReadonlySet<string>;
+  outputRevealRequest?: PayloadRevealRequest;
   pendingActivity?: TemporalPendingActivity;
   span: TemporalGroupedSpan;
   supportsActivityOperations: boolean;
@@ -2866,6 +2940,7 @@ function GroupedSpanRow(props: {
     highlightQuery,
     inputEntityLinks,
     inputForceOpenPaths,
+    inputRevealRequest,
     span,
     isExpanded,
     isPendingAction,
@@ -2876,6 +2951,7 @@ function GroupedSpanRow(props: {
     onToggle,
     outputEntityLinks,
     outputForceOpenPaths,
+    outputRevealRequest,
     pendingActivity,
     supportsActivityOperations,
     typeMap,
@@ -2993,6 +3069,7 @@ function GroupedSpanRow(props: {
                   : ""
               }`}
               name={`the input of ${span.label}`}
+              revealRequest={inputRevealRequest}
               viewClassName={SPAN_VIEW_CLASS}
               value={span.input}
             />
@@ -3018,6 +3095,7 @@ function GroupedSpanRow(props: {
                 highlightQuery={highlightQuery}
                 label="Output"
                 name={`the output of ${span.label}`}
+                revealRequest={outputRevealRequest}
                 viewClassName={SPAN_VIEW_CLASS}
                 value={span.output}
               />

@@ -603,22 +603,24 @@ export function TemporalRunCompare(props: {
                     <div className="grid grid-cols-[44px_minmax(0,1fr)_minmax(0,1fr)] items-center gap-3 px-3 py-2">
                       <div className="flex items-center gap-1">
                         {hasStepDiffs ? (
-                          <button
+                          <Button
                             type="button"
+                            variant="ghost"
+                            size="icon"
                             aria-expanded={isExpanded}
                             aria-label={`Inspect step ${row.index + 1} payload diffs`}
-                            className="rounded-sm p-0.5 text-muted-foreground hover:text-foreground"
+                            className="size-5 rounded-sm text-muted-foreground hover:text-foreground [&_svg]:size-3"
                             onClick={() => toggleRow(row.index)}
                           >
                             <ChevronRight
                               className={cn(
-                                "size-3 transition-transform",
+                                "transition-transform",
                                 isExpanded && "rotate-90",
                               )}
                             />
-                          </button>
+                          </Button>
                         ) : (
-                          <span className="inline-block w-4" />
+                          <span className="inline-block w-5" />
                         )}
                         <span className="font-mono text-2xs tabular-nums text-muted-foreground">
                           {row.index + 1}
@@ -633,16 +635,19 @@ export function TemporalRunCompare(props: {
                           </span>
                         ) : null}
                         {hasStepDiffs ? (
-                          <button
+                          <Button
                             type="button"
-                            className="rounded-sm border border-border px-1 py-0 font-mono text-2xs text-muted-foreground hover:text-foreground"
+                            variant="outline"
+                            size="xs"
+                            aria-expanded={isExpanded}
+                            className="h-5 rounded-sm px-1.5 font-mono text-2xs text-muted-foreground hover:text-foreground"
                             onClick={() => toggleRow(row.index)}
                           >
                             {(row.inputDiffs?.length ?? 0) +
                               (row.outputDiffs?.length ?? 0) +
                               (row.errorChanged ? 1 : 0)}{" "}
                             diff
-                          </button>
+                          </Button>
                         ) : null}
                       </div>
                       <SpanCell span={row.baseline} />
