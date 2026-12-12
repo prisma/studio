@@ -37,7 +37,7 @@ const TEXT_PRESERVING_TEMPORAL_HANDLER = Symbol(
 type TemporalColumnKind = "date" | "timestamp";
 
 export function createPostgresJSExecutor(postgresjs: Sql): Executor {
-  preserveTemporalTextOutsideDateRange(postgresjs);
+  preserveTemporalText(postgresjs);
 
   return {
     execute: async (query, options) => {
@@ -323,17 +323,25 @@ async function setPostgresSearchPath(
 /**
  * postgres.js parses `date`, `timestamp` and `timestamptz` text with
  * `new Date(text)` and serializes parameters of those types with
- * `new Date(value).toISOString()`. Postgres values a JS `Date` cannot represent
- * (`infinity`, `-infinity`, BC dates) become an Invalid Date when read and
- * throw when written. Wrap the client's parsers and serializers so those
- * values travel as their exact Postgres text, while every representable value
- * is handled as before.
+ * `new Date(value).toISOString()`.
+ *
+ * Writing: text is sent to Postgres exactly as given. A JS `Date` round trip
+ * rolls impossible dates over (`2026-02-30` becomes 2 March) and reads text
+ * without an offset in this process's timezone, so a saved value would depend
+ * on where Studio's server runs (PRS-1212). Postgres then applies its own
+ * rules: it rejects impossible dates and reads a `timestamptz` without an
+ * offset in the database session's zone. Real `Date` objects are still
+ * serialized by postgres.js.
+ *
+ * Reading: Postgres values a JS `Date` cannot represent (`infinity`,
+ * `-infinity`, BC dates) become an Invalid Date, so they are kept as their
+ * exact Postgres text, while every representable value is parsed as before.
  *
  * postgres.js derives its array parsers and serializers from these element
  * handlers when it first connects, so this must run before the client
  * executes any query.
  */
-function preserveTemporalTextOutsideDateRange(postgresjs: Sql): void {
+function preserveTemporalText(postgresjs: Sql): void {
   const { parsers, serializers } = postgresjs.options;
 
   for (const oid of TEMPORAL_TYPE_OIDS) {
@@ -344,9 +352,7 @@ function preserveTemporalTextOutsideDateRange(postgresjs: Sql): void {
     });
 
     wrapTemporalHandler(serializers, oid, (serialize) => (value: unknown) => {
-      return typeof value === "string" && isInvalidDate(new Date(value))
-        ? value
-        : serialize(value);
+      return typeof value === "string" ? value : serialize(value);
     });
   }
 }

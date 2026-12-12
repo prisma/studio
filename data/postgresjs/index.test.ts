@@ -100,9 +100,25 @@ describe("postgresjs executor", () => {
     }
 
     expect(serializers[1082]?.("2000-01-01 BC")).toBe("2000-01-01 BC");
-    expect(serializers[1184]?.("2026-11-28 09:30:00+00")).toBe(
-      "2026-11-28T09:30:00.000Z",
+  });
+
+  it("sends temporal text to Postgres exactly as typed, with no JS Date round trip", () => {
+    const { postgresjs } = createPostgresJsMock();
+
+    createPostgresJSExecutor(postgresjs);
+
+    const { serializers } = postgresjs.options;
+
+    // A JS Date would roll this over to 2026-03-02.
+    expect(serializers[1082]?.("2026-02-30")).toBe("2026-02-30");
+    // A JS Date would read these in this process's timezone.
+    expect(serializers[1114]?.("2026-07-15 10:00:00")).toBe(
+      "2026-07-15 10:00:00",
     );
+    expect(serializers[1184]?.("2026-11-28 09:30:00+00")).toBe(
+      "2026-11-28 09:30:00+00",
+    );
+    // Real Date objects are still serialized by postgres.js.
     expect(serializers[1114]?.(new Date("2026-11-28T09:30:00.000Z"))).toBe(
       "2026-11-28T09:30:00.000Z",
     );

@@ -13,6 +13,11 @@ import {
   normalizeSqlWhereClause,
 } from "../../lib/sql-filter";
 import short from "../lib/short-uuid";
+import {
+  getTypedTemporalKind,
+  readTypedTemporal,
+  type TypedTemporalKind,
+} from "../studio/input/typed-temporal";
 
 export type EditingFilterOperator = FilterOperator | "";
 
@@ -343,7 +348,7 @@ export function getEditingFilterSyntaxIssue(
             message: 'Boolean filters must use "true" or "false".',
           };
     case "datetime":
-      return isValidDateTimeLiteral(normalizedValue)
+      return isValidDateTimeLiteral(normalizedValue, column.datatype.format)
         ? null
         : {
             code: "invalid-datetime",
@@ -527,17 +532,33 @@ function isBooleanLiteral(value: string): boolean {
   return normalizedValue === "true" || normalizedValue === "false";
 }
 
-function isValidDateTimeLiteral(value: string): boolean {
-  if (value.length === 0) {
-    return false;
-  }
+/**
+ * Filter values reach the database as typed (PRS-1212), so only forms Studio
+ * can read without guessing are accepted: ISO dates and timestamps, and
+ * `infinity` / `-infinity`. `Date.parse` also accepts forms that Postgres
+ * reads differently or rejects, such as `2026-03-04 10:00 GMT+0100`,
+ * `Mar 4 2026` and `04/03/2026`.
+ *
+ * With the column's format known, its own kind's rules apply, as in the cell
+ * editor: a `date` takes no time and a `timestamp` no offset (Postgres would
+ * drop either silently). A `timestamptz` filter may still omit the offset;
+ * Postgres reads it in the session's zone (how filters treat that is
+ * PRS-1460). Without a format, any of the three kinds is accepted.
+ */
+function isValidDateTimeLiteral(value: string, format?: string): boolean {
+  const columnKind = format ? getTypedTemporalKind(format) : undefined;
+  const kinds: readonly TypedTemporalKind[] =
+    columnKind === undefined
+      ? ["date", "timestamp", "timestamptz"]
+      : columnKind === "timestamptz"
+        ? ["timestamptz", "timestamp"]
+        : [columnKind];
 
-  // Postgres's special `infinity` / `-infinity` date and timestamp inputs.
-  if (/^-?infinity$/i.test(value)) {
-    return true;
-  }
-
-  return !Number.isNaN(Date.parse(value));
+  return kinds.some(
+    (kind) =>
+      readTypedTemporal(value, kind, { rangeKind: columnKind }).status ===
+      "valid",
+  );
 }
 
 function isValidJsonArrayLiteral(value: string): boolean {

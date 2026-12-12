@@ -1,6 +1,6 @@
 import dayjs from "dayjs";
 import localeData from "dayjs/plugin/localeData";
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import type { Column } from "../../../data/adapter";
 import { getDate0 } from "../../../data/defaults";
@@ -17,6 +17,11 @@ import {
 import { useStableUiStateKey, useUiState } from "../../hooks/use-ui-state";
 import type { CellEditNavigationDirection } from "./get-input";
 import { InputActions } from "./InputActions";
+import {
+  getTypedTemporalKind,
+  readTypedTemporal,
+  type TypedTemporalKind,
+} from "./typed-temporal";
 import { useInput } from "./use-input";
 
 dayjs.extend(localeData);
@@ -54,14 +59,30 @@ function getLocalUtcOffsetLabel(date: Date = new Date()): string {
 }
 
 /**
- * Formats a value for change detection. Text dayjs cannot parse, such as
- * Postgres's `infinity` and `-infinity`, is compared as typed so switching
- * between two such values still counts as a change.
+ * Identifies a value for change detection without a JS Date round trip: the
+ * same date, wall-clock time or moment typed two ways compares equal, and a
+ * `timestamp` is compared as the wall-clock time written, never through the
+ * browser's timezone. Text Studio can't read is compared as typed.
  */
-function formatComparableDateValue(value: string, format: string): string {
-  const date = dayjs(value);
+function getComparableDateValue(
+  value: string,
+  kind: TypedTemporalKind,
+): string {
+  const reading = readTypedTemporal(value, kind);
 
-  return date.isValid() ? date.format(format) : value.trim();
+  return reading.status === "valid" ? reading.key : value.trim();
+}
+
+/**
+ * The calendar's date for a value: the wall-clock parts as typed for `date`
+ * and `timestamp` columns, or the moment for `timestamptz`. Never a dayjs
+ * parse, which rolls impossible dates over and reads a trailing `Z` on a
+ * `timestamp` through the browser's timezone.
+ */
+function getCalendarDate(value: string, kind: TypedTemporalKind): Date | null {
+  const reading = readTypedTemporal(value, kind);
+
+  return reading.status === "valid" ? reading.calendarDate : null;
 }
 
 export function DateInput(props: DateInputProps) {
@@ -82,6 +103,8 @@ export function DateInput(props: DateInputProps) {
     throw new Error("DateInput requires a format in the datatype.");
   }
 
+  const kind = getTypedTemporalKind(format);
+
   const valueAsString =
     value == null
       ? isRequired && !fkColumn
@@ -97,10 +120,18 @@ export function DateInput(props: DateInputProps) {
         : null;
 
   const initialSelectedDate = useMemo(() => {
+    const calendarDate = getCalendarDate(valueAsString, kind);
+
+    if (calendarDate) {
+      return calendarDate;
+    }
+
+    // A stored value came from the database, so it is a real date even in a
+    // shape the strict reader declines; dayjs only places the calendar.
     const date = dayjs(valueAsString);
 
     return date.isValid() ? date.toDate() : new Date();
-  }, [valueAsString]);
+  }, [kind, valueAsString]);
   const statePrefix = useStableUiStateKey("date-input");
   const [selectedDate, setSelectedDate] = useUiState<Date | undefined>(
     `${statePrefix}:selected-date`,
@@ -141,19 +172,33 @@ export function DateInput(props: DateInputProps) {
   });
 
   const hasTimePrecision = group === "time" || format.includes(":");
-  const localTimezoneLabel = useMemo(() => getLocalUtcOffsetLabel(), []);
+  // Only what the user typed is checked. The stored value came from the
+  // database, which already accepted it, even in a shape Studio would not
+  // accept as input (a MySQL DATE arrives with a time part, PRS-1256).
+  const isUntouched = inputValue === valueAsString;
+  const typedReading = readTypedTemporal(inputValue, kind);
+  const reading =
+    isUntouched && typedReading.status === "blocked"
+      ? ({ status: "empty" } as const)
+      : typedReading;
+  const isBlocked = reading.status === "blocked";
+  const [isProblemVisible, setIsProblemVisible] = useState(false);
+  const localTimezoneLabel = getLocalUtcOffsetLabel(selectedDate ?? new Date());
 
   const handleOnChange = (event: React.ChangeEvent<HTMLInputElement>) => {
     baseHandleOnChange(event);
+    setIsProblemVisible(false);
 
     try {
-      const newValue = dayjs(event.target.value);
+      // Only a value Studio can read moves the calendar, so it never jumps to
+      // a rolled-over date such as 2 March for "2026-02-30".
+      const newDate = getCalendarDate(event.target.value, kind);
 
-      if (!newValue.isValid()) {
+      if (!newDate) {
         return;
       }
 
-      const newDate = newValue.toDate();
+      const newValue = dayjs(newDate);
 
       setSelectedDate(newDate);
       setCurrentMonth(newDate);
@@ -205,11 +250,19 @@ export function DateInput(props: DateInputProps) {
   const { handleCancel, handleKeyDown, handleSave } = usePopoverActions({
     onNavigate,
     onSave: () => {
+      // An impossible, ambiguous or offset-less value is never staged: the
+      // editor stays open and the reason is shown under the input.
+      if (inputValue && isBlocked) {
+        setIsProblemVisible(true);
+
+        return "block";
+      }
+
       const formattedInputValue =
         !inputValue && isRequired && !fkColumn
-          ? getDate0(format)
-          : formatComparableDateValue(inputValue, format);
-      const formattedValue = formatComparableDateValue(valueAsString, format);
+          ? getComparableDateValue(getDate0(format), kind)
+          : getComparableDateValue(inputValue, kind);
+      const formattedValue = getComparableDateValue(valueAsString, kind);
 
       if (formattedInputValue !== formattedValue) {
         onSubmit(!inputValue ? emptyValue : inputValue);
@@ -391,6 +444,8 @@ export function DateInput(props: DateInputProps) {
     <div onKeyDown={handleKeyDown}>
       <div className="flex items-center pr-(--studio-cell-spacing)">
         <Input
+          aria-describedby="date-input-reading"
+          aria-invalid={isBlocked ? true : undefined}
           aria-required={isRequired}
           className="cell-input-leading border-none shadow-none focus-visible:ring-0 resize-none px-(--studio-cell-spacing)"
           onChange={handleOnChange}
@@ -399,6 +454,25 @@ export function DateInput(props: DateInputProps) {
           type="text"
           value={inputValue}
         />
+      </div>
+      {/*
+        The reason a draft can't be saved, shown only after trying to save
+        it. The line is always reserved, so the editor never changes size.
+      */}
+      <div
+        className="h-5 w-0 min-w-full px-(--studio-cell-spacing) text-xs leading-4"
+        data-testid="date-input-reading"
+        id="date-input-reading"
+      >
+        {reading.status === "blocked" && isProblemVisible && (
+          <p
+            className="truncate text-destructive"
+            role="alert"
+            title={reading.message}
+          >
+            {reading.message}
+          </p>
+        )}
       </div>
       <div className="flex flex-col gap-2 border-t border-border-weak px-3 pt-2 pb-3">
         <div className="flex items-center justify-between gap-2">
@@ -434,6 +508,9 @@ export function DateInput(props: DateInputProps) {
           className="w-full"
           disabled={readonly}
           endMonth={MAX_JS_DATE}
+          // Always six week rows, so the editor keeps its size when a typed
+          // date moves the calendar to a month with fewer weeks.
+          fixedWeeks
           mode="single"
           month={currentMonth}
           onMonthChange={setCurrentMonth}
@@ -482,14 +559,16 @@ export function DateInput(props: DateInputProps) {
               />
               {/* TODO: milliseconds. */}
             </div>
-            <p className="text-[11px] leading-4 text-muted-foreground">
-              Editing in local time ({localTimezoneLabel})
-            </p>
+            {kind === "timestamptz" && (
+              <p className="text-[11px] leading-4 text-muted-foreground">
+                Editing in local time ({localTimezoneLabel})
+              </p>
+            )}
           </div>
         )}
       </div>
       <InputActions
-        disabled={readonly}
+        disabled={readonly || isBlocked}
         onCancel={handleCancel}
         onSave={handleSave}
         saveText={
