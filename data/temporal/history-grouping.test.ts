@@ -1660,4 +1660,177 @@ describe("Temporal history grouping & payload decoding", () => {
       },
     });
   });
+
+  it("decodes WorkflowTaskFailed non-determinism, Build ID drift, diverging event ID, and timeouts", () => {
+    const detail = buildExecutionDetail({
+      execution: {
+        durationMs: 4000,
+        historyLength: 6,
+        historySizeBytes: 1024,
+        memo: {},
+        namespace: "default",
+        pendingWorkflowTask: { attempt: 4, state: "Scheduled" },
+        runId: "run-nd",
+        searchAttributes: {},
+        startTime: "2026-12-01T00:00:00.000Z",
+        status: "Running",
+        taskQueue: "orders",
+        workflowId: "order-nd",
+        workflowType: "OrderWorkflow",
+      },
+      rawEvents: [
+        {
+          eventId: 1,
+          eventTime: "2026-12-01T00:00:00.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_EXECUTION_STARTED",
+          workflowExecutionStartedEventAttributes: {
+            workflowExecutionTimeout: "3600s",
+            workflowRunTimeout: "600s",
+            workflowTaskTimeout: "15s",
+          },
+        },
+        {
+          eventId: 4,
+          eventTime: "2026-12-01T00:00:01.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+          workflowTaskCompletedEventAttributes: {
+            workerVersion: { buildId: "v1.2.0" },
+          },
+        },
+        {
+          eventId: 15,
+          eventTime: "2026-12-01T00:00:03.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_TASK_FAILED",
+          workflowTaskFailedEventAttributes: {
+            cause: "WORKFLOW_TASK_FAILED_CAUSE_NON_DETERMINISTIC_ERROR",
+            failure: {
+              message:
+                "Replay mismatch at HistoryEvent(id=14, type=TimerStarted): expected ActivityTaskScheduled",
+            },
+            identity: "worker-pod-9",
+            scheduledEventId: 13,
+            workerVersion: { buildId: "v1.3.0" },
+          },
+        },
+      ],
+    });
+
+    expect(detail.timeouts).toEqual({
+      executionTimeoutSeconds: 3600,
+      runTimeoutSeconds: 600,
+      taskTimeoutSeconds: 15,
+    });
+    expect(detail.workerBuildId).toBe("v1.2.0");
+    expect(detail.workflowTaskFailure).toMatchObject({
+      cause: "NON_DETERMINISTIC_ERROR",
+      eventId: 15,
+      identity: "worker-pod-9",
+      previousBuildId: "v1.2.0",
+      referencedEventId: 14,
+      workerBuildId: "v1.3.0",
+    });
+    expect(
+      detail.spans.some(
+        (s) =>
+          s.kind === "workflow-task" && s.label === "Non-Determinism Error",
+      ),
+    ).toBe(true);
+  });
+
+  it("clears workflowTaskFailure once a later WorkflowTaskCompleted succeeds and ignores transient UNHANDLED_COMMAND retries", () => {
+    const recovered = buildExecutionDetail({
+      execution: {
+        closeTime: "2026-12-01T00:00:06.000Z",
+        durationMs: 6000,
+        historyLength: 5,
+        historySizeBytes: 512,
+        memo: {},
+        namespace: "default",
+        runId: "run-recovered",
+        searchAttributes: {},
+        startTime: "2026-12-01T00:00:00.000Z",
+        status: "Completed",
+        taskQueue: "orders",
+        workflowId: "order-recovered",
+        workflowType: "OrderWorkflow",
+      },
+      rawEvents: [
+        {
+          eventId: 1,
+          eventTime: "2026-12-01T00:00:00.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_EXECUTION_STARTED",
+          workflowExecutionStartedEventAttributes: {},
+        },
+        {
+          eventId: 5,
+          eventTime: "2026-12-01T00:00:02.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_TASK_FAILED",
+          workflowTaskFailedEventAttributes: {
+            cause: "WORKFLOW_TASK_FAILED_CAUSE_NON_DETERMINISTIC_ERROR",
+            failure: { message: "transient bad deploy" },
+            scheduledEventId: 4,
+          },
+        },
+        {
+          eventId: 8,
+          eventTime: "2026-12-01T00:00:05.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+          workflowTaskCompletedEventAttributes: {
+            workerVersion: { buildId: "v1.3.1" },
+          },
+        },
+        {
+          eventId: 9,
+          eventTime: "2026-12-01T00:00:06.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED",
+          workflowExecutionCompletedEventAttributes: {},
+        },
+      ],
+    });
+
+    expect(recovered.workflowTaskFailure).toBeUndefined();
+    expect(
+      recovered.spans.some(
+        (s) =>
+          s.kind === "workflow-task" && s.label === "Non-Determinism Error",
+      ),
+    ).toBe(true);
+
+    const unhandled = buildExecutionDetail({
+      execution: {
+        durationMs: 2000,
+        historyLength: 3,
+        historySizeBytes: 256,
+        memo: {},
+        namespace: "default",
+        pendingWorkflowTask: { attempt: 1, state: "Scheduled" },
+        runId: "run-unhandled",
+        searchAttributes: {},
+        startTime: "2026-12-01T00:00:00.000Z",
+        status: "Running",
+        taskQueue: "orders",
+        workflowId: "order-unhandled",
+        workflowType: "OrderWorkflow",
+      },
+      rawEvents: [
+        {
+          eventId: 1,
+          eventTime: "2026-12-01T00:00:00.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_EXECUTION_STARTED",
+          workflowExecutionStartedEventAttributes: {},
+        },
+        {
+          eventId: 4,
+          eventTime: "2026-12-01T00:00:01.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_TASK_FAILED",
+          workflowTaskFailedEventAttributes: {
+            cause: "WORKFLOW_TASK_FAILED_CAUSE_UNHANDLED_COMMAND",
+            scheduledEventId: 2,
+          },
+        },
+      ],
+    });
+
+    expect(unhandled.workflowTaskFailure).toBeUndefined();
+  });
 });

@@ -287,20 +287,39 @@ function raceWithSignal<T>(
   });
 }
 
-export async function callCodec(
+const MAX_CODEC_BATCH_ITEMS = 250;
+const MAX_CODEC_BATCH_BYTES = 4 * 1024 * 1024;
+
+function estimateWirePayloadBytes(item: WirePayload): number {
+  let bytes = (item.data?.length ?? 0) + 128;
+
+  if (item.metadata) {
+    for (const [key, value] of Object.entries(item.metadata)) {
+      bytes += key.length + value.length + 8;
+    }
+  }
+
+  return bytes;
+}
+
+async function callCodecChunk(
   config: TemporalCodecConfig,
   direction: "decode" | "encode",
   namespace: string,
-  payloads: RawTemporalPayload[],
+  wirePayloads: WirePayload[],
   options?: CallCodecOptions,
 ): Promise<RawTemporalPayload[]> {
+  if (options?.signal?.aborted) {
+    throw abortReason(options.signal);
+  }
+
   const requestUrl = `${config.endpoint.replace(/\/+$/, "")}/${direction}`;
   const timeoutSignal = AbortSignal.timeout(CODEC_REQUEST_TIMEOUT_MS);
   const requestSignal = options?.signal
     ? AbortSignal.any([options.signal, timeoutSignal])
     : timeoutSignal;
   const response = await fetch(requestUrl, {
-    body: JSON.stringify({ payloads: payloads.map(toWire) }),
+    body: JSON.stringify({ payloads: wirePayloads }),
     headers: {
       "content-type": "application/json",
       "x-namespace": namespace,
@@ -335,18 +354,18 @@ export async function callCodec(
   const rawPayloads: unknown[] = body.payloads;
   const countValid =
     direction === "encode"
-      ? payloads.length === 0
+      ? wirePayloads.length === 0
         ? rawPayloads.length === 0
-        : rawPayloads.length >= 1 && rawPayloads.length <= payloads.length
+        : rawPayloads.length >= 1 && rawPayloads.length <= wirePayloads.length
       : options?.exactCount
-        ? rawPayloads.length === payloads.length
-        : payloads.length === 0
+        ? rawPayloads.length === wirePayloads.length
+        : wirePayloads.length === 0
           ? rawPayloads.length === 0
-          : rawPayloads.length >= payloads.length;
+          : rawPayloads.length >= wirePayloads.length;
 
   if (!countValid) {
     throw new Error(
-      `the codec server returned ${rawPayloads.length} payloads for ${payloads.length}`,
+      `the codec server returned ${rawPayloads.length} payloads for ${wirePayloads.length}`,
     );
   }
 
@@ -355,6 +374,65 @@ export async function callCodec(
   );
 
   return validated.map(fromWire);
+}
+
+export async function callCodec(
+  config: TemporalCodecConfig,
+  direction: "decode" | "encode",
+  namespace: string,
+  payloads: RawTemporalPayload[],
+  options?: CallCodecOptions,
+): Promise<RawTemporalPayload[]> {
+  if (options?.signal?.aborted) {
+    throw abortReason(options.signal);
+  }
+
+  if (payloads.length === 0) {
+    return [];
+  }
+
+  const wire = payloads.map(toWire);
+  const results: RawTemporalPayload[] = [];
+  let batch: WirePayload[] = [];
+  let batchBytes = 0;
+
+  const flush = async () => {
+    if (batch.length === 0) {
+      return;
+    }
+
+    const chunk = await callCodecChunk(
+      config,
+      direction,
+      namespace,
+      batch,
+      options,
+    );
+
+    for (const decodedPayload of chunk) {
+      results.push(decodedPayload);
+    }
+
+    batch = [];
+    batchBytes = 0;
+  };
+
+  for (const item of wire) {
+    const itemBytes = estimateWirePayloadBytes(item);
+    if (
+      batch.length > 0 &&
+      (batch.length >= MAX_CODEC_BATCH_ITEMS ||
+        batchBytes + itemBytes > MAX_CODEC_BATCH_BYTES)
+    ) {
+      await flush();
+    }
+    batch.push(item);
+    batchBytes += itemBytes;
+  }
+
+  await flush();
+
+  return results;
 }
 
 export interface CodecDecodeResult {

@@ -6,6 +6,7 @@ import {
   Cpu,
   Database,
   History,
+  Info,
   Layers,
   type LucideIcon,
   Network,
@@ -34,6 +35,11 @@ import PrismaWordmarkWhite from "../../assets/prisma-wordmark-full-color-white.s
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "../components/ui/popover";
+import {
   Select,
   SelectContent,
   SelectItem,
@@ -60,6 +66,7 @@ import { useStreams } from "../hooks/use-streams";
 import {
   useTemporalAttention,
   useTemporalCapabilities,
+  useTemporalNamespaceDetail,
   useTemporalNamespaces,
   useTemporalWorkflowCounts,
 } from "../hooks/use-temporal";
@@ -1544,12 +1551,31 @@ const TemporalSection = (props: {
       ? temporalSectionParam
       : "workflows";
   const savedViews = [...TEMPORAL_BUILT_IN_VIEWS, ...userViews];
-  // The check describes running runs, so only the open service asks for it.
+  // Only poll /attention on the Attention view itself so navigating other views
+  // never triggers a background 150-run DescribeWorkflowExecution loop every 30s.
   const { data: attention } = useTemporalAttention({
-    enabled: isTemporalOpen && hasResolvedNamespace,
+    enabled:
+      isTemporalOpen && hasResolvedNamespace && activeSection === "attention",
     followMode: temporalFollowParam === "paused" ? "paused" : "live",
     namespace: activeNamespace,
   });
+  const [namespaceInfoOpen, setNamespaceInfoOpen] = useState(false);
+  const { data: namespaceDetail } = useTemporalNamespaceDetail({
+    enabled: isTemporalOpen && hasResolvedNamespace && namespaceInfoOpen,
+    namespace: activeNamespace,
+  });
+  const activeNamespaceMeta =
+    namespaceDetail ?? namespaces.find((ns) => ns.name === activeNamespace);
+  const formatRetention = (seconds: number | undefined, days?: number) => {
+    if (typeof seconds === "number" && seconds > 0) {
+      if (seconds < 3600) return `${Math.round(seconds / 60)}m`;
+      if (seconds < 86_400) return `${Number((seconds / 3600).toFixed(1))}h`;
+      const d = seconds / 86_400;
+      return `${Number.isInteger(d) ? d : d.toFixed(1)}d`;
+    }
+    if (typeof days === "number" && days > 0) return `${days}d`;
+    return "Default";
+  };
   // One run can have several problems, and the Needs Attention page counts runs.
   const attentionCount = new Set(
     attention?.items
@@ -1612,6 +1638,66 @@ const TemporalSection = (props: {
             ))}
           </SelectContent>
         </Select>
+        <Popover open={namespaceInfoOpen} onOpenChange={setNamespaceInfoOpen}>
+          <PopoverTrigger asChild>
+            <Button
+              aria-label="Namespace configuration"
+              className="size-7 shrink-0 px-0 text-muted-foreground hover:text-foreground"
+              data-testid="navigation-temporal-namespace-info"
+              size="xs"
+              title="Namespace retention & limits"
+              variant="ghost"
+            >
+              <Info className="size-3.5" />
+            </Button>
+          </PopoverTrigger>
+          <PopoverContent align="start" className="w-64 p-3 text-xs">
+            <div className="flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-medium text-foreground">
+                  {activeNamespace}
+                </span>
+                <span className="rounded-sm bg-muted px-1.5 py-0.5 font-mono text-2xs text-muted-foreground">
+                  {activeNamespaceMeta?.state ?? "Registered"}
+                </span>
+              </div>
+              {activeNamespaceMeta?.description ? (
+                <p className="text-2xs text-muted-foreground">
+                  {activeNamespaceMeta.description}
+                </p>
+              ) : null}
+              <dl className="grid grid-cols-2 gap-x-2 gap-y-1 border-t border-border pt-2 text-2xs">
+                <dt className="text-muted-foreground">Retention</dt>
+                <dd className="text-right font-mono tabular-nums text-foreground">
+                  {formatRetention(
+                    activeNamespaceMeta?.retentionSeconds,
+                    activeNamespaceMeta?.retentionDays,
+                  )}
+                </dd>
+                <dt className="text-muted-foreground">Blob limit</dt>
+                <dd className="text-right font-mono tabular-nums text-foreground">
+                  {activeNamespaceMeta?.maxBlobSizeBytes
+                    ? `${Math.round(activeNamespaceMeta.maxBlobSizeBytes / (1024 * 1024))} MiB`
+                    : "2 MiB"}
+                </dd>
+                <dt className="text-muted-foreground">Memo limit</dt>
+                <dd className="text-right font-mono tabular-nums text-foreground">
+                  {activeNamespaceMeta?.maxMemoSizeBytes
+                    ? `${Math.round(activeNamespaceMeta.maxMemoSizeBytes / (1024 * 1024))} MiB`
+                    : "2 MiB"}
+                </dd>
+                {activeNamespaceMeta?.supportsUpdate !== undefined ? (
+                  <>
+                    <dt className="text-muted-foreground">Updates</dt>
+                    <dd className="text-right font-mono text-foreground">
+                      {activeNamespaceMeta.supportsUpdate ? "Supported" : "Off"}
+                    </dd>
+                  </>
+                ) : null}
+              </dl>
+            </div>
+          </PopoverContent>
+        </Popover>
       </div>
 
       <Navigation.Block

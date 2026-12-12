@@ -35,6 +35,7 @@ import type {
   TemporalTypeInputsResponse,
   TemporalTypeMapResponse,
   TemporalUpdateResult,
+  TemporalUsageSummary,
   TemporalWorkersResponse,
   TemporalWorkflowSort,
 } from "@/data/temporal";
@@ -175,6 +176,40 @@ export function useTemporalNamespaces() {
   });
 }
 
+export function useTemporalNamespaceDetail(args: {
+  enabled?: boolean;
+  namespace: string;
+}) {
+  const { temporalUrl } = useStudio();
+  const enabled =
+    (args.enabled ?? true) &&
+    typeof temporalUrl === "string" &&
+    temporalUrl.length > 0 &&
+    args.namespace.length > 0;
+
+  return useQuery<TemporalNamespace>({
+    enabled,
+    queryFn: ({ signal }) =>
+      temporalFetch<TemporalNamespace>(
+        temporalUrl!,
+        `/v1/namespaces/${encodeURIComponent(args.namespace)}/detail`,
+        { signal },
+      ),
+    queryKey: ["temporal", "namespace-detail", temporalUrl, args.namespace],
+    retry: shouldRetryTemporalRequest,
+    staleTime: 60_000,
+  });
+}
+
+export function temporalFullHistoryUrl(args: {
+  baseUrl: string;
+  namespace: string;
+  runId: string;
+  workflowId: string;
+}): string {
+  return `${trimTrailingSlash(args.baseUrl)}/v1/namespaces/${encodeURIComponent(args.namespace)}/workflows/${encodeURIComponent(args.workflowId)}/runs/${encodeURIComponent(args.runId)}/history.json`;
+}
+
 export function useTemporalWorkflows(args: {
   /** False sends no request, for a caller that has nothing to ask yet. */
   enabled?: boolean;
@@ -274,7 +309,9 @@ export function useTemporalWorkflows(args: {
         ? {
             ...rows.data,
             countsByStatus: counts.data.countsByStatus,
+            exceededScanLimit: counts.data.exceededScanLimit,
             totalCount: counts.data.totalCount,
+            totalLowerBound: counts.data.totalLowerBound,
           }
         : rows.data,
     [counts.data, rows.data, rowsHaveSortedCounts],
@@ -1401,6 +1438,29 @@ export function useTemporalClusterTraces(args: {
     queryKey: ["temporal", "cluster-traces", temporalUrl],
     refetchInterval: pollEvery(followMode, 10_000),
     retry: shouldRetryTemporalRequest,
+  });
+}
+
+export function useTemporalClusterUsage(args: {
+  enabled?: boolean;
+  followMode: TemporalFollowMode;
+}) {
+  const { temporalUrl } = useStudio();
+  const enabled =
+    (args.enabled ?? true) &&
+    typeof temporalUrl === "string" &&
+    temporalUrl.length > 0;
+
+  return useQuery<TemporalUsageSummary>({
+    enabled,
+    queryFn: ({ signal }) =>
+      temporalFetch<TemporalUsageSummary>(temporalUrl!, "/v1/cluster/usage", {
+        signal,
+      }),
+    queryKey: ["temporal", "cluster-usage", temporalUrl],
+    refetchInterval: pollEvery(args.followMode, 15_000),
+    retry: shouldRetryTemporalRequest,
+    staleTime: 10_000,
   });
 }
 

@@ -1,0 +1,264 @@
+import type { AdapterIntrospectResult, Column, Table } from "../adapter";
+
+export interface CorrelatedDatabaseEntity {
+  column: string;
+  /** JSON path inside the source value (e.g. `orderId` or `customer.id`), if matched inside a payload. */
+  jsonPath?: string;
+  operator: "=";
+  schema: string;
+  source: string;
+  table: string;
+  value: string;
+}
+
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const INTEGER_RE = /^-?\d+$/;
+
+function singularize(name: string): string {
+  const lower = name.toLowerCase();
+  if (lower.endsWith("ies") && lower.length > 4) {
+    return `${lower.slice(0, -3)}y`;
+  }
+  if (
+    lower.endsWith("ses") ||
+    lower.endsWith("xes") ||
+    lower.endsWith("zes") ||
+    lower.endsWith("ches") ||
+    lower.endsWith("shes")
+  ) {
+    return lower.slice(0, -2);
+  }
+  if (lower.endsWith("s") && !lower.endsWith("ss") && lower.length > 2) {
+    return lower.slice(0, -1);
+  }
+  return lower;
+}
+
+function normalizeIdentifier(raw: string): string {
+  return raw
+    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+    .replace(/[-\s]+/g, "_")
+    .toLowerCase();
+}
+
+function isValueCompatibleWithColumn(value: unknown, column: Column): boolean {
+  if (value === null || value === undefined) {
+    return false;
+  }
+  if (typeof value !== "string" && typeof value !== "number") {
+    return false;
+  }
+  const str = String(value).trim();
+  if (str.length === 0 || str.length > 200) {
+    return false;
+  }
+  const format = (column.datatype.format ?? "").toLowerCase();
+  const typeName = (column.datatype.name ?? "").toLowerCase();
+  const group = column.datatype.group;
+
+  if (typeName.includes("uuid") || format.includes("uuid")) {
+    return UUID_RE.test(str);
+  }
+  if (group === "numeric") {
+    return INTEGER_RE.test(str);
+  }
+  if (group === "string") {
+    // Reject obvious URLs, JSON blobs, or whitespace-heavy prose as entity IDs.
+    return !/\s/.test(str) && !str.includes("://");
+  }
+  return false;
+}
+
+interface TableTarget {
+  column: Column;
+  schema: string;
+  table: Table;
+}
+
+function buildEntityIndex(introspection: AdapterIntrospectResult): {
+  byKeyName: Map<string, TableTarget[]>;
+  byPrefix: Map<string, TableTarget[]>;
+} {
+  const byKeyName = new Map<string, TableTarget[]>();
+  const byPrefix = new Map<string, TableTarget[]>();
+
+  const register = (
+    map: Map<string, TableTarget[]>,
+    key: string,
+    target: TableTarget,
+  ) => {
+    const list = map.get(key) ?? [];
+    if (
+      !list.some(
+        (item) =>
+          item.schema === target.schema &&
+          item.table.name === target.table.name &&
+          item.column.name === target.column.name,
+      )
+    ) {
+      list.push(target);
+      map.set(key, list);
+    }
+  };
+
+  for (const [schemaName, schema] of Object.entries(introspection.schemas)) {
+    // Skip internal Postgres / Prisma migration tables.
+    if (
+      schemaName === "pg_catalog" ||
+      schemaName === "information_schema" ||
+      schemaName.startsWith("pg_")
+    ) {
+      continue;
+    }
+    for (const table of Object.values(schema.tables)) {
+      if (table.name.startsWith("_prisma_")) {
+        continue;
+      }
+      const pkCols = Object.values(table.columns).filter(
+        (c) => c.pkPosition !== null,
+      );
+      if (pkCols.length !== 1) {
+        continue;
+      }
+      const pk = pkCols[0]!;
+      const target: TableTarget = { column: pk, schema: schemaName, table };
+      const tableNorm = normalizeIdentifier(table.name);
+      const singular = singularize(tableNorm);
+      const pkNorm = normalizeIdentifier(pk.name);
+
+      // e.g. `order_id`, `orders_id` -> orders.id
+      register(byKeyName, `${singular}_${pkNorm}`, target);
+      register(byKeyName, `${tableNorm}_${pkNorm}`, target);
+      if (pkNorm === "id") {
+        register(byKeyName, `${singular}_id`, target);
+        register(byKeyName, `${tableNorm}_id`, target);
+        register(byPrefix, singular, target);
+        register(byPrefix, tableNorm, target);
+      }
+      // Also match explicit FK column names pointing to this PK.
+      for (const otherSchema of Object.values(introspection.schemas)) {
+        for (const otherTable of Object.values(otherSchema.tables)) {
+          for (const col of Object.values(otherTable.columns)) {
+            if (
+              col.fkSchema === schemaName &&
+              col.fkTable === table.name &&
+              col.fkColumn === pk.name
+            ) {
+              register(byKeyName, normalizeIdentifier(col.name), target);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return { byKeyName, byPrefix };
+}
+
+/**
+ * Deterministically correlates scalar workflow payload fields and workflowId
+ * prefixes against introspected database primary keys and foreign-key names.
+ * Only emits a match when the table target is unambiguous and the scalar value
+ * passes strict column datatype validation (UUID, integer, or compact string).
+ */
+export function matchPayloadEntities(args: {
+  introspection: AdapterIntrospectResult | undefined;
+  values: Array<{ source: string; value: unknown }>;
+  workflowId: string;
+}): CorrelatedDatabaseEntity[] {
+  const { introspection, values, workflowId } = args;
+  if (!introspection) {
+    return [];
+  }
+
+  const { byKeyName, byPrefix } = buildEntityIndex(introspection);
+  if (byKeyName.size === 0 && byPrefix.size === 0) {
+    return [];
+  }
+
+  const results: CorrelatedDatabaseEntity[] = [];
+  const seen = new Set<string>();
+
+  const pushEntity = (entity: CorrelatedDatabaseEntity) => {
+    const dedupKey = `${entity.source}\n${entity.jsonPath ?? ""}\n${entity.schema}.${entity.table}.${entity.column}=${entity.value}`;
+    if (seen.has(dedupKey)) {
+      return;
+    }
+    seen.add(dedupKey);
+    results.push(entity);
+  };
+
+  // 1. Match workflowId conventions like `order-42`, `order:42`, `orders/42`, `order_uuid`
+  const wfMatch = /^([a-z][a-z0-9_]{1,40})[-:/](.+)$/i.exec(workflowId.trim());
+  if (wfMatch) {
+    const prefixNorm = singularize(normalizeIdentifier(wfMatch[1]!));
+    const candidateId = wfMatch[2]!.trim();
+    const targets = byPrefix.get(prefixNorm) ?? [];
+    if (targets.length === 1) {
+      const target = targets[0]!;
+      if (isValueCompatibleWithColumn(candidateId, target.column)) {
+        pushEntity({
+          column: target.column.name,
+          operator: "=",
+          schema: target.schema,
+          source: "workflowId",
+          table: target.table.name,
+          value: candidateId,
+        });
+      }
+    }
+  }
+
+  // 2. Walk payload / memo objects up to depth 4.
+  const walk = (
+    node: unknown,
+    source: string,
+    path: string,
+    depth: number,
+  ): void => {
+    if (
+      depth > 4 ||
+      node === null ||
+      node === undefined ||
+      typeof node !== "object"
+    ) {
+      return;
+    }
+    if (Array.isArray(node)) {
+      for (let i = 0; i < Math.min(node.length, 20); i++) {
+        walk(node[i], source, `${path}[${i}]`, depth + 1);
+      }
+      return;
+    }
+    for (const [key, val] of Object.entries(node as Record<string, unknown>)) {
+      const nextPath = path ? `${path}.${key}` : key;
+      if (typeof val === "string" || typeof val === "number") {
+        const keyNorm = normalizeIdentifier(key);
+        const targets = byKeyName.get(keyNorm) ?? [];
+        if (targets.length === 1) {
+          const target = targets[0]!;
+          if (isValueCompatibleWithColumn(val, target.column)) {
+            pushEntity({
+              column: target.column.name,
+              jsonPath: nextPath,
+              operator: "=",
+              schema: target.schema,
+              source,
+              table: target.table.name,
+              value: String(val).trim(),
+            });
+          }
+        }
+      } else if (val !== null && typeof val === "object") {
+        walk(val, source, nextPath, depth + 1);
+      }
+    }
+  };
+
+  for (const entry of values) {
+    walk(entry.value, entry.source, "", 0);
+  }
+
+  return results;
+}

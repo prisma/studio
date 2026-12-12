@@ -142,14 +142,18 @@ describe("TemporalGrpcBffClient.listWorkflows", () => {
     });
 
     await Promise.all(
-      Array.from({ length: 5 }, () =>
-        client.listWorkflows({ namespace: "default", pageSize: 1 }),
+      Array.from({ length: 6 }, (_, i) =>
+        client.listWorkflows({
+          namespace: "default",
+          pageSize: 1,
+          query: `WorkflowId = "order-${i}"`,
+        }),
       ),
     );
 
     expect(peak).toEqual({
-      CountWorkflowExecutions: 1,
-      ListWorkflowExecutions: 2,
+      CountWorkflowExecutions: 2,
+      ListWorkflowExecutions: 4,
     });
   });
 
@@ -231,8 +235,8 @@ describe("TemporalGrpcBffClient.listWorkflows", () => {
       "order-a",
     ]);
     expect(second.nextPageToken).toBeUndefined();
-    // The second page comes from the copy the first one read.
-    expect(unary).toHaveBeenCalledTimes(2);
+    // 1 fast CountWorkflowExecutions gate + 2 ListWorkflowExecutions pages; second page hits cache.
+    expect(unary).toHaveBeenCalledTimes(3);
   });
 });
 
@@ -1364,7 +1368,7 @@ describe("TemporalGrpcBffClient.getCapabilities", () => {
       const caps = await client.getCapabilities();
       expect(caps.serverKind).toBe("slate-temporal-next");
       expect(caps.supportsAdminApi).toBe(true);
-      expect(caps.nativeListOrder).toBe("newest-first");
+      expect(caps.nativeListOrder).toBe("open-first");
       client.close();
     } finally {
       fetchSpy.mockRestore();
@@ -1483,8 +1487,10 @@ describe("TemporalGrpcBffClient.getCapabilities", () => {
         sort: { direction: "desc", field: "StartTime" },
       });
 
+      // CountWorkflowExecutions reports 25,000 (>10k), so StartTime desc fails fast
+      // without copying 10k rows and honestly reports server open-first order.
       expect(listCalls).toEqual([50]);
-      expect(res.sortSkippedReason).toBeUndefined();
+      expect(res.sortSkippedReason).toContain("running first");
       expect(res.totalCount).toBe(25_000);
       client.close();
     } finally {
@@ -1553,7 +1559,7 @@ describe("TemporalGrpcBffClient anti-storming and caching", () => {
 
     expect(a).toEqual(b);
     expect(b).toEqual(c);
-    expect(a.nativeListOrder).toBe("newest-first");
+    expect(a.nativeListOrder).toBe("open-first");
     expect(a.supportsDescribeTaskQueue).toBe(true);
     expect(unary).toHaveBeenCalledTimes(2);
     expect(requestedUrls.some((u) => u.endsWith("/metrics"))).toBe(false);
@@ -1591,8 +1597,9 @@ describe("TemporalGrpcBffClient anti-storming and caching", () => {
     shouldFail = true;
     const stale = await client.matchingRuns("default", "");
     expect(stale.value?.map((run) => run.workflowId)).toEqual(["wf-1"]);
-    await Promise.resolve();
-    await Promise.resolve();
+    for (let i = 0; i < 6; i++) {
+      await Promise.resolve();
+    }
     expect(listCalls).toBe(2);
 
     // Subsequent polls within the error backoff window must not trigger new RPCs.
@@ -1607,8 +1614,9 @@ describe("TemporalGrpcBffClient anti-storming and caching", () => {
     shouldFail = false;
     currentWorkflowId = "wf-2";
     await client.matchingRuns("default", "");
-    await Promise.resolve();
-    await Promise.resolve();
+    for (let i = 0; i < 6; i++) {
+      await Promise.resolve();
+    }
     expect(listCalls).toBe(3);
 
     const recovered = await client.matchingRuns("default", "");
@@ -1686,9 +1694,319 @@ describe("TemporalGrpcBffClient anti-storming and caching", () => {
     }) as never);
 
     const caps = await client.getCapabilities();
-    expect(caps.nativeListOrder).toBe("newest-first");
+    expect(caps.nativeListOrder).toBe("open-first");
     expect(caps.supportsDescribeTaskQueue).toBe(true);
     expect(caps.supportsAdminApi).toBe(false);
+    client.close();
+  });
+
+  it("keeps supportsAdminApi true via /v1/info when /readyz returns 503 during an incident", async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation((input) => {
+        const url = String(input);
+        if (url.endsWith("/readyz")) {
+          return Promise.resolve(new Response("not ready", { status: 503 }));
+        }
+        if (url.endsWith("/v1/info")) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ schema_version: 8 }), {
+              status: 200,
+            }),
+          );
+        }
+        return Promise.resolve(new Response("not found", { status: 404 }));
+      });
+    const client = new TemporalGrpcBffClient({
+      address: "127.0.0.1:1",
+      adminUrl: "http://127.0.0.1:27243",
+    });
+    vi.spyOn(client, "unary").mockImplementation(((method: string) =>
+      method === "GetClusterInfo"
+        ? Promise.resolve({
+            persistenceStore: "slatedb",
+            serverVersion: "0.1.0",
+          })
+        : Promise.resolve({ serverVersion: "0.1.0" })) as never);
+
+    const caps = await client.getCapabilities();
+    expect(caps.supportsAdminApi).toBe(true);
+    expect(caps.nativeListOrder).toBe("open-first");
+    client.close();
+    fetchSpy.mockRestore();
+  });
+
+  it("denies supportsAdminApi, caches refusal, and blocks /v1/load & adminFetch when /v1/info returns 401 despite public /readyz 200", async () => {
+    const requestedUrls: string[] = [];
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation((input) => {
+        const url = String(input);
+        requestedUrls.push(url);
+        if (url.endsWith("/v1/info")) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ error: "unauthenticated" }), {
+              status: 401,
+            }),
+          );
+        }
+        if (url.endsWith("/readyz")) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ ready: true }), { status: 200 }),
+          );
+        }
+        return Promise.resolve(new Response("unauthorized", { status: 401 }));
+      });
+    const client = new TemporalGrpcBffClient({
+      address: "127.0.0.1:1",
+      adminUrl: "http://127.0.0.1:27243",
+    });
+    vi.spyOn(client, "unary").mockImplementation(((method: string) =>
+      method === "GetClusterInfo"
+        ? Promise.resolve({
+            persistenceStore: "slatedb",
+            serverVersion: "0.1.0",
+          })
+        : Promise.resolve({ serverVersion: "0.1.0" })) as never);
+
+    try {
+      const caps1 = await client.getCapabilities();
+      expect(caps1.supportsAdminApi).toBe(false);
+      // Must NOT fall back to /readyz or /metrics, and must keep schema >= 7 capabilities.
+      expect(requestedUrls).toEqual(["http://127.0.0.1:27243/v1/info"]);
+      expect(caps1.nativeListOrder).toBe("open-first");
+      expect(caps1.supportsDescribeTaskQueue).toBe(true);
+
+      // Second call must hit cache (zero additional AuthFail requests).
+      const caps2 = await client.getCapabilities();
+      expect(caps2.supportsAdminApi).toBe(false);
+      expect(requestedUrls).toHaveLength(1);
+
+      // Direct adminFetch / cluster calls fail closed locally with 403 and zero upstream calls.
+      await expect(client.adminFetch("/v1/info")).rejects.toMatchObject({
+        httpStatus: 403,
+      });
+      expect(requestedUrls).toHaveLength(1);
+    } finally {
+      client.close();
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("treats redacted unauthenticated /readyz JSON as non-admin when /v1/info is 404", async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation((input) => {
+        const url = String(input);
+        if (url.endsWith("/readyz")) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ ready: true }), { status: 200 }),
+          );
+        }
+        return Promise.resolve(new Response("not found", { status: 404 }));
+      });
+    const client = new TemporalGrpcBffClient({
+      address: "127.0.0.1:1",
+      adminUrl: "http://127.0.0.1:27243",
+    });
+    vi.spyOn(client, "unary").mockImplementation(((method: string) =>
+      method === "GetClusterInfo"
+        ? Promise.resolve({
+            persistenceStore: "slatedb",
+            serverVersion: "0.1.0",
+          })
+        : Promise.resolve({ serverVersion: "0.1.0" })) as never);
+
+    try {
+      const caps = await client.getCapabilities();
+      expect(caps.supportsAdminApi).toBe(false);
+    } finally {
+      client.close();
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("returns exceededScanLimit on ?list=0 FAILED_PRECONDITION and merges exact WorkflowId matches on plain search", async () => {
+    const client = new TemporalGrpcBffClient({ address: "127.0.0.1:1" });
+    vi.spyOn(client, "unary").mockImplementation(((
+      method: string,
+      _req: unknown,
+      _res: unknown,
+      request: { query?: string },
+    ) => {
+      if (method === "CountWorkflowExecutions") {
+        return Promise.reject(
+          Object.assign(new Error("scan cap"), { code: 9 }),
+        );
+      }
+      if (method === "ListWorkflowExecutions") {
+        if (request.query === 'WorkflowId = "order-old-99"') {
+          return Promise.resolve({ executions: [execution("order-old-99")] });
+        }
+        return Promise.resolve({
+          executions: [],
+          nextPageToken: Buffer.from("more"),
+        });
+      }
+      return Promise.resolve({});
+    }) as never);
+
+    const countOnly = await client.listWorkflows({
+      includeCounts: true,
+      includeList: false,
+      namespace: "default",
+      query: 'WorkflowType = "Order"',
+    });
+    expect(countOnly.exceededScanLimit).toBe(true);
+    expect(countOnly.totalLowerBound).toBe(100_000);
+
+    const searched = await client.listWorkflows({
+      includeCounts: false,
+      namespace: "default",
+      query:
+        'WorkflowId STARTS_WITH "order-old-99" OR WorkflowType STARTS_WITH "order-old-99" OR RunId STARTS_WITH "order-old-99"',
+    });
+    expect(searched.executions.map((e) => e.workflowId)).toEqual([
+      "order-old-99",
+    ]);
+    client.close();
+  });
+
+  it("maps DescribeTaskQueue stats/buildId, marks undescribed queues unknown, and caches CLOSE_EVENT failures", async () => {
+    const client = new TemporalGrpcBffClient({ address: "127.0.0.1:1" });
+    let closeHistoryCalls = 0;
+    const nowSec = Math.floor(Date.now() / 1000);
+    vi.spyOn(client, "unary").mockImplementation(((
+      method: string,
+      _req: unknown,
+      _res: unknown,
+      request: {
+        historyEventFilterType?: number;
+        taskQueue?: { name?: string };
+      },
+    ) => {
+      if (method === "CountWorkflowExecutions") {
+        return Promise.resolve({ count: 27, groups: [] });
+      }
+      if (method === "ListWorkflowExecutions") {
+        const execs = Array.from({ length: 26 }, (_, i) => ({
+          ...execution(`wf-q-${i}`),
+          status: 1,
+          taskQueue: `queue-${String(i).padStart(2, "0")}`,
+        }));
+        execs.push({
+          ...execution("wf-failed-1"),
+          closeTime: { seconds: nowSec - 60 },
+          status: 3,
+          taskQueue: "queue-00",
+        } as never);
+        return Promise.resolve({ executions: execs });
+      }
+      if (method === "ListSchedules") {
+        return Promise.resolve({ schedules: [] });
+      }
+      if (method === "DescribeWorkflowExecution") {
+        return Promise.resolve({
+          pendingWorkflowTask: { attempt: 3, state: 1 },
+          workflowExecutionInfo: execution("wf-q-0"),
+        });
+      }
+      if (method === "GetWorkflowExecutionHistory") {
+        if (request.historyEventFilterType === 2) {
+          closeHistoryCalls += 1;
+        }
+        return Promise.resolve({
+          history: {
+            events: [
+              {
+                eventId: 5,
+                eventTime: { seconds: nowSec - 60 },
+                eventType: "EVENT_TYPE_WORKFLOW_EXECUTION_FAILED",
+                workflowExecutionFailedEventAttributes: {
+                  failure: {
+                    applicationFailureInfo: { type: "PaymentDeclined" },
+                    message: "Card 4242 declined",
+                  },
+                },
+              },
+            ],
+          },
+        });
+      }
+      if (method === "DescribeTaskQueue") {
+        return Promise.resolve({
+          pollers: [
+            {
+              identity: "worker-1",
+              workerVersionCapabilities: { buildId: "v2.4.1" },
+            },
+          ],
+          stats: {
+            approximateBacklogAge: { seconds: 4 },
+            approximateBacklogCount: 2,
+            tasksAddRate: 12.5,
+            tasksDispatchRate: 12.0,
+          },
+        });
+      }
+      return Promise.resolve({});
+    }) as never);
+
+    const tq = await client.listTaskQueues("default");
+    const q00 = tq.queues.find((q) => q.name === "queue-00")!;
+    const q25 = tq.queues.find((q) => q.name === "queue-25")!;
+    expect(q00.described).toBe(true);
+    expect(q00.pollers[0]?.buildId).toBe("v2.4.1");
+    expect(q00.approximateBacklogAgeMs).toBe(4000);
+    expect(q00.tasksAddRate).toBe(25);
+    expect(q25.described).toBe(false);
+    expect(q25.health).toBe("unknown");
+
+    const att = await client.getAttention("default");
+    const failed = att.items.find((i) => i.workflowId === "wf-failed-1");
+    expect(failed?.detail).toContain("Card 4242 declined");
+    expect(failed?.fingerprint).toBeTruthy();
+    expect(closeHistoryCalls).toBe(1);
+
+    const detail = await client.getWorkflowDetail({
+      namespace: "default",
+      workflowId: "wf-q-0",
+    });
+    expect(detail.execution.pendingWorkflowTask?.attempt).toBe(3);
+
+    client.close();
+  });
+
+  it("aggregates multi-shard /v1/usage rows in getClusterUsage", async () => {
+    const client = new TemporalGrpcBffClient({
+      address: "127.0.0.1:1",
+      adminUrl: "http://127.0.0.1:27243",
+    });
+    vi.spyOn(client, "adminFetch").mockResolvedValueOnce({
+      at_ms: 1_700_000_000_000,
+      next: null,
+      records: [
+        {
+          actions: { activity: 200, workflow_start: 50 },
+          closed_byte_seconds: 3.6e12,
+          namespace: "default",
+          open_byte_seconds: 7.2e12,
+          project_id: "p1",
+        },
+        {
+          actions: { activity: 100 },
+          closed_byte_seconds: 0,
+          namespace: "default",
+          open_byte_seconds: 0,
+          project_id: "p1",
+        },
+      ],
+    } as never);
+
+    const usage = await client.getClusterUsage();
+    expect(usage.totalActions).toBe(350);
+    expect(usage.totalActiveGbHours).toBe(2);
+    expect(usage.totalRetainedGbHours).toBe(1);
     client.close();
   });
 
@@ -2859,13 +3177,19 @@ describe("TemporalGrpcBffClient security, correctness, and stability fixes", () 
         : Promise.resolve({ serverVersion: "0.1.0" })) as never);
 
     const first = await stnClient.getCapabilities();
-    expect(first.nativeListOrder).toBe("workflow-id");
+    // Transient /metrics failure keeps the safe open-first default without caching permanently.
+    expect(first.nativeListOrder).toBe("open-first");
+    const callsAfterFirst = fetchSpy.mock.calls.length;
 
-    // After backoff expires and /metrics recovers, probe recovers to newest-first.
+    // After backoff expires and /metrics recovers, probe retries and caches open-first.
     vi.advanceTimersByTime(11_000);
     metricsOk = true;
     const recovered = await stnClient.getCapabilities();
-    expect(recovered.nativeListOrder).toBe("newest-first");
+    expect(recovered.nativeListOrder).toBe("open-first");
+    expect(fetchSpy.mock.calls.length).toBeGreaterThan(callsAfterFirst);
+    const callsAfterRecovered = fetchSpy.mock.calls.length;
+    await stnClient.getCapabilities();
+    expect(fetchSpy.mock.calls.length).toBe(callsAfterRecovered);
     stnClient.close();
     fetchSpy.mockRestore();
 
@@ -3124,13 +3448,13 @@ describe("TemporalGrpcBffClient security, correctness, and stability fixes", () 
     expect(first.replayHistoryUnavailableReason).toBeTruthy();
     expect(first.codec?.decoded).toBe(1);
 
-    // Second poll reuses cached prefix (no new forward calls), retries reverse tail, and keeps codec decoded count = 1.
+    // Second poll reuses cached prefix (2 × 1,000 pages, no new forward calls), retries reverse tail, and keeps codec decoded count = 1.
     const second = await client.getWorkflowDetail({
       namespace: "default",
       runId: "run-1",
       workflowId: "wf-1",
     });
-    expect(forwardCalls).toBe(10);
+    expect(forwardCalls).toBe(2);
     expect(reverseAttempts).toBe(2);
     expect(second.historyTailIncluded).toBe(true);
     expect(second.failure?.message).toBe("recovered tail failure");
@@ -4275,7 +4599,12 @@ describe("TemporalGrpcBffClient security, correctness, and stability fixes", () 
     ) => {
       if (method === "ListWorkflowExecutions") {
         queriesSeen.push({ query: request.query ?? "", timeoutMs });
-        if (request.query === "hold-1" || request.query === "hold-2") {
+        if (
+          request.query === "hold-1" ||
+          request.query === "hold-2" ||
+          request.query === "hold-3" ||
+          request.query === "hold-4"
+        ) {
           return new Promise((resolve) => {
             releases.push(() => resolve({ executions: [] }));
           });
@@ -4285,10 +4614,12 @@ describe("TemporalGrpcBffClient security, correctness, and stability fixes", () 
       return Promise.resolve({});
     }) as never);
 
-    // Fill both list visibility slots.
+    // Fill all 4 interactive list visibility slots.
     const hold1 = client.matchingRuns("default", "hold-1");
     const hold2 = client.matchingRuns("default", "hold-2");
-    // Queue a third scan (with 20s budget) and a fourth normal list behind it.
+    const hold3 = client.matchingRuns("default", "hold-3");
+    const hold4 = client.matchingRuns("default", "hold-4");
+    // Queue a fifth scan (with 20s budget) and a sixth normal list behind it.
     const queued = client.matchingRuns("default", "queued-scan");
     const behind = client.listWorkflows({
       includeCounts: false,
@@ -4296,7 +4627,7 @@ describe("TemporalGrpcBffClient security, correctness, and stability fixes", () 
       query: "after-expired",
     });
 
-    // Advance exactly past MATCHING_RUNS_DEADLINE_MS (20s) while hold-1 and hold-2 are STILL busy.
+    // Advance exactly past MATCHING_RUNS_DEADLINE_MS (20s) while hold-1..4 are STILL busy.
     // The queued scan must expire and resolve immediately without waiting for the slots to free.
     vi.advanceTimersByTime(20_000);
     const queuedResult = await queued;
@@ -4312,7 +4643,7 @@ describe("TemporalGrpcBffClient security, correctness, and stability fixes", () 
       release();
     }
 
-    await Promise.all([hold1, hold2]);
+    await Promise.all([hold1, hold2, hold3, hold4]);
     await behind;
     expect(queriesSeen.some((entry) => entry.query === "after-expired")).toBe(
       true,
@@ -4701,8 +5032,9 @@ describe("TemporalGrpcBffClient security, correctness, and stability fixes", () 
     // while the attention snapshot (30s TTL) still holds 0 checked running workflows.
     vi.advanceTimersByTime(11_000);
     await client.matchingRuns("default", "");
-    await Promise.resolve();
-    await Promise.resolve();
+    for (let i = 0; i < 6; i++) {
+      await Promise.resolve();
+    }
 
     const tq = (await client.listTaskQueues("default")) as Awaited<
       ReturnType<TemporalGrpcBffClient["listTaskQueues"]>
@@ -4802,8 +5134,9 @@ describe("TemporalGrpcBffClient security, correctness, and stability fixes", () 
     // while the 30s attention snapshot still holds wf-closing's stale pending tasks.
     vi.advanceTimersByTime(11_000);
     await client.matchingRuns("default", "");
-    await Promise.resolve();
-    await Promise.resolve();
+    for (let i = 0; i < 6; i++) {
+      await Promise.resolve();
+    }
 
     const tq = await client.listTaskQueues("default");
     const ordersQueue = tq.queues.find((q) => q.name === "orders");

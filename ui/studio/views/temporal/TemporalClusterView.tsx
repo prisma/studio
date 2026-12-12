@@ -45,6 +45,7 @@ import {
   useTemporalClusterActions,
   useTemporalClusterOverview,
   useTemporalClusterTraces,
+  useTemporalClusterUsage,
 } from "@/ui/hooks/use-temporal";
 import { cn } from "@/ui/lib/utils";
 
@@ -65,6 +66,7 @@ import {
   temporalIconScale,
   TemporalLoadError,
   TemporalRefreshError,
+  TemporalSectionLabel,
   TemporalStatusBadge,
   temporalTableHeadClass,
   TemporalTime,
@@ -268,6 +270,7 @@ export function TemporalClusterView(props: TemporalClusterViewProps) {
     isLoading: isTracesLoading,
     refetch: refetchTraces,
   } = useTemporalClusterTraces({ followMode });
+  const { data: usageData } = useTemporalClusterUsage({ followMode });
   const { drainTraces, handoffShard, liftAdmission, setAdmission } =
     useTemporalClusterActions();
 
@@ -789,6 +792,101 @@ export function TemporalClusterView(props: TemporalClusterViewProps) {
               </TooltipProvider>
             </div>
           </section>
+
+          {usageData ? (
+            <section
+              className="flex flex-col gap-3"
+              data-testid="temporal-cluster-usage"
+            >
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <TemporalSectionLabel>
+                  Usage &amp; Action Economics
+                </TemporalSectionLabel>
+                <span className="font-mono text-2xs tabular-nums text-muted-foreground">
+                  {usageData.totalActions.toLocaleString("en-US")} Actions ·{" "}
+                  {usageData.totalActiveGbHours.toFixed(3)} Active GB-h ·{" "}
+                  {usageData.totalRetainedGbHours.toFixed(3)} Retained GB-h ·{" "}
+                  Temporal Cloud list equiv. $
+                  {usageData.totalEstimatedTemporalCloudCostUsd.toFixed(4)}
+                </span>
+              </div>
+              {usageData.namespaces.length > 0 ? (
+                <div className="overflow-hidden rounded-lg border border-border bg-card">
+                  <Table className="text-xs">
+                    <TableHeader>
+                      <TableRow className="border-border/70 bg-muted/20 hover:bg-muted/20">
+                        <TableHead
+                          className={cn(temporalTableHeadClass, "pl-4")}
+                        >
+                          Namespace
+                        </TableHead>
+                        <TableHead
+                          className={cn(temporalTableHeadClass, "text-right")}
+                        >
+                          Actions
+                        </TableHead>
+                        <TableHead className={temporalTableHeadClass}>
+                          Top Action Kinds
+                        </TableHead>
+                        <TableHead
+                          className={cn(temporalTableHeadClass, "text-right")}
+                        >
+                          Active GB-h
+                        </TableHead>
+                        <TableHead
+                          className={cn(temporalTableHeadClass, "text-right")}
+                        >
+                          Retained GB-h
+                        </TableHead>
+                        <TableHead
+                          className={cn(
+                            temporalTableHeadClass,
+                            "pr-4 text-right",
+                          )}
+                        >
+                          Cloud List Equiv.
+                        </TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {usageData.namespaces.map((ns) => {
+                        const topKinds = Object.entries(ns.actions)
+                          .sort((a, b) => b[1] - a[1])
+                          .slice(0, 3)
+                          .map(([k, v]) => `${k}: ${v.toLocaleString("en-US")}`)
+                          .join(" · ");
+                        return (
+                          <TableRow
+                            key={`${ns.projectId}:${ns.namespace}`}
+                            className="border-border/60"
+                          >
+                            <TableCell className="px-2 pl-4 font-mono font-medium text-foreground">
+                              {ns.namespace}
+                            </TableCell>
+                            <TableCell className="px-2 text-right font-mono tabular-nums text-foreground">
+                              {ns.totalActions.toLocaleString("en-US")}
+                            </TableCell>
+                            <TableCell className="px-2 font-mono text-2xs text-muted-foreground">
+                              {topKinds || "—"}
+                            </TableCell>
+                            <TableCell className="px-2 text-right font-mono tabular-nums text-muted-foreground">
+                              {ns.activeGbHours.toFixed(4)}
+                            </TableCell>
+                            <TableCell className="px-2 text-right font-mono tabular-nums text-muted-foreground">
+                              {ns.retainedGbHours.toFixed(4)}
+                            </TableCell>
+                            <TableCell className="px-2 pr-4 text-right font-mono tabular-nums text-foreground">
+                              ${ns.estimatedTemporalCloudCostUsd.toFixed(4)}
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })}
+                    </TableBody>
+                  </Table>
+                </div>
+              ) : null}
+            </section>
+          ) : null}
 
           <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
             <section className="flex flex-col gap-4 rounded-lg border border-border bg-card p-4">

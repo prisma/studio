@@ -100,6 +100,11 @@ vi.mock("@/ui/hooks/use-temporal", () => ({
     data: { capacity: 4096, traces: tracesMock() },
     refetch: vi.fn(),
   }),
+  useTemporalClusterUsage: () => ({
+    data: usageMock(),
+    isLoading: false,
+    refetch: vi.fn(),
+  }),
 }));
 
 const overviewMock = vi.fn<() => TemporalClusterOverview | undefined>(
@@ -107,6 +112,9 @@ const overviewMock = vi.fn<() => TemporalClusterOverview | undefined>(
 );
 const errorMock = vi.fn<() => Error | null>(() => null);
 const tracesMock = vi.fn<() => Array<Record<string, unknown>>>(() => []);
+const usageMock = vi.fn<() => Record<string, unknown> | undefined>(
+  () => undefined,
+);
 
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -323,5 +331,40 @@ describe("TemporalClusterView shard state popup", () => {
     expect(currentItems).toHaveLength(2);
     expect(currentItems[0]!.textContent).toContain("Serving");
     expect(currentItems[1]!.textContent).toContain("Ok");
+  });
+
+  it("renders Usage & Action Economics when cluster usage data is returned", () => {
+    usageMock.mockReturnValue({
+      namespaces: [
+        {
+          actions: {
+            activity_started: 120,
+            workflow_started: 40,
+          },
+          activeGbHours: 0.125,
+          estimatedTemporalCloudCostUsd: 0.0085,
+          namespace: "production",
+          retainedGbHours: 0.5,
+          totalActions: 160,
+        },
+      ],
+      totalActions: 160,
+      totalActiveGbHours: 0.125,
+      totalEstimatedTemporalCloudCostUsd: 0.0085,
+      totalRetainedGbHours: 0.5,
+    });
+
+    renderView();
+
+    const usageSection = container.querySelector(
+      '[data-testid="temporal-cluster-usage"]',
+    );
+    expect(usageSection).not.toBeNull();
+    expect(usageSection!.textContent).toContain("Usage & Action Economics");
+    expect(usageSection!.textContent).toContain("production");
+    expect(usageSection!.textContent).toContain("160");
+    expect(usageSection!.textContent).toContain("$0.0085");
+
+    usageMock.mockReturnValue(undefined);
   });
 });

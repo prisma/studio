@@ -1,9 +1,11 @@
-import { ChevronRight } from "lucide-react";
+import { ArrowUpRight, ChevronRight, Database, Waves } from "lucide-react";
 
 import type {
+  CorrelatedDatabaseEntity,
   TemporalGroupedSpan,
   TemporalWorkflowExecution,
 } from "@/data/temporal";
+import { createUrl } from "@/ui/hooks/use-navigation";
 import { cn } from "@/ui/lib/utils";
 
 import {
@@ -13,8 +15,50 @@ import {
   WorkflowStatusIcon,
 } from "./TemporalPrimitives";
 
-function childrenOf(spans: TemporalGroupedSpan[]): TemporalGroupedSpan[] {
-  return spans.filter((span) => span.kind === "child-workflow");
+interface RelatedChildEntry {
+  caption: string;
+  id: string;
+  runId?: string;
+  status: TemporalGroupedSpan["status"];
+  workflowId?: string;
+}
+
+function childrenOf(
+  execution: TemporalWorkflowExecution,
+  spans: TemporalGroupedSpan[],
+): RelatedChildEntry[] {
+  const fromSpans: RelatedChildEntry[] = spans
+    .filter((span) => span.kind === "child-workflow")
+    .map((span) => ({
+      caption: `Child · ${span.label.replace(/^Child: /, "")} · ${TEMPORAL_SPAN_STATUS[span.status].label}`,
+      id: span.id,
+      runId: span.childRunId,
+      status: span.status,
+      workflowId: span.childWorkflowId,
+    }));
+
+  const seenKeys = new Set(
+    fromSpans.map((c) => `${c.workflowId ?? ""}\n${c.runId ?? ""}`),
+  );
+
+  // Merge pendingChildren from DescribeWorkflowExecution so children started in
+  // the middle gap of a >2,000-event truncated history still appear.
+  for (const pending of execution.pendingChildren ?? []) {
+    const key = `${pending.workflowId}\n${pending.runId}`;
+    if (seenKeys.has(key)) {
+      continue;
+    }
+    seenKeys.add(key);
+    fromSpans.push({
+      caption: `Child · ${pending.workflowType} · Running`,
+      id: `pending-child-${pending.initiatedId}-${pending.runId}`,
+      runId: pending.runId || undefined,
+      status: "running",
+      workflowId: pending.workflowId || undefined,
+    });
+  }
+
+  return fromSpans;
 }
 
 /** The root of the tree, when it is neither this run nor its parent. */
@@ -26,20 +70,37 @@ function rootOf(execution: TemporalWorkflowExecution): string | undefined {
     : undefined;
 }
 
+function uniqueCorrelatedEntities(
+  entities: readonly CorrelatedDatabaseEntity[],
+): CorrelatedDatabaseEntity[] {
+  const byRow = new Map<string, CorrelatedDatabaseEntity>();
+  for (const entity of entities) {
+    const key = `${entity.schema}.${entity.table}.${entity.column}=${entity.value}`;
+    const existing = byRow.get(key);
+    // Prefer a match with a jsonPath so the caption shows the exact payload field.
+    if (!existing || (!existing.jsonPath && entity.jsonPath)) {
+      byRow.set(key, entity);
+    }
+  }
+  return Array.from(byRow.values());
+}
+
 /**
  * How many other Workflows the Related tab leads to: the root, the parent and
  * the Child Workflows. The other runs of the same Workflow ID are in the Runs tab.
  */
 export function relatedRunCount(args: {
+  correlatedEntities?: readonly CorrelatedDatabaseEntity[];
   execution: TemporalWorkflowExecution;
   spans: TemporalGroupedSpan[];
 }): number {
-  const { execution, spans } = args;
+  const { correlatedEntities = [], execution, spans } = args;
 
   return (
     (rootOf(execution) ? 1 : 0) +
     (execution.parentWorkflowId ? 1 : 0) +
-    childrenOf(spans).length
+    childrenOf(execution, spans).length +
+    uniqueCorrelatedEntities(correlatedEntities).length
   );
 }
 
@@ -100,16 +161,24 @@ function TreeRow(props: {
 
 /**
  * The Workflows that started each other: the root, the parent, this run, and
- * the Child Workflows it started. With none of them it is one sentence, not an
- * empty box. The other runs of the same Workflow ID are in the Runs tab.
+ * the Child Workflows it started, plus correlated Database rows & Streams.
  */
 export function TemporalRelatedPanel(props: {
+  correlatedEntities?: readonly CorrelatedDatabaseEntity[];
   execution: TemporalWorkflowExecution;
   onOpenExecution: (workflowId: string, runId?: string) => void;
   spans: TemporalGroupedSpan[];
+  streamsUrl?: string;
 }) {
-  const { execution, onOpenExecution, spans } = props;
-  const children = childrenOf(spans);
+  const {
+    correlatedEntities = [],
+    execution,
+    onOpenExecution,
+    spans,
+    streamsUrl,
+  } = props;
+  const uniqueEntities = uniqueCorrelatedEntities(correlatedEntities);
+  const children = childrenOf(execution, spans);
   const root = rootOf(execution);
   const parent = execution.parentWorkflowId;
   const ownDepth = (root ? 1 : 0) + (parent ? 1 : 0);
@@ -150,22 +219,18 @@ export function TemporalRelatedPanel(props: {
                 icon={<WorkflowStatusIcon status={execution.status} />}
                 title={execution.workflowId}
               />
-              {children.map((span) => (
+              {children.map((child) => (
                 <TreeRow
-                  key={span.id}
-                  caption={`Child · ${span.label.replace(/^Child: /, "")} · ${TEMPORAL_SPAN_STATUS[span.status].label}`}
+                  key={child.id}
+                  caption={child.caption}
                   depth={ownDepth + 1}
-                  icon={<TemporalSpanStatusIcon status={span.status} />}
+                  icon={<TemporalSpanStatusIcon status={child.status} />}
                   onOpen={
-                    span.childWorkflowId
-                      ? () =>
-                          onOpenExecution(
-                            span.childWorkflowId!,
-                            span.childRunId,
-                          )
+                    child.workflowId
+                      ? () => onOpenExecution(child.workflowId!, child.runId)
                       : undefined
                   }
-                  title={span.childWorkflowId ?? "Not started"}
+                  title={child.workflowId ?? "Not started"}
                 />
               ))}
             </ul>
@@ -177,6 +242,101 @@ export function TemporalRelatedPanel(props: {
           </>
         )}
       </section>
+
+      {uniqueEntities.length > 0 || streamsUrl ? (
+        <section
+          className="flex flex-col gap-2 border-t border-border pt-4"
+          data-testid="temporal-correlated-data"
+        >
+          <TemporalSectionLabel>
+            Correlated Data &amp; Streams
+          </TemporalSectionLabel>
+          <ul className="flex flex-col gap-1">
+            {uniqueEntities.map((entity) => {
+              const filter = JSON.stringify({
+                after: "and",
+                filters: [
+                  {
+                    after: "and",
+                    column: entity.column,
+                    id: `temporal-entity-${entity.column}`,
+                    kind: "ColumnFilter",
+                    operator: entity.operator,
+                    value: entity.value,
+                  },
+                ],
+                id: "temporal-entity-group",
+                kind: "FilterGroup",
+              });
+              const href = createUrl({
+                filterParam: filter,
+                schemaParam: entity.schema,
+                tableParam: entity.table,
+                viewParam: "table",
+              });
+              return (
+                <li
+                  key={`${entity.schema}.${entity.table}.${entity.column}=${entity.value}`}
+                >
+                  <a
+                    href={href}
+                    className="flex items-center gap-2 rounded-md border border-border/70 px-2.5 py-2 hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                  >
+                    <Database
+                      aria-hidden
+                      className="size-3.5 shrink-0 text-muted-foreground"
+                    />
+                    <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                      <span className="truncate font-mono text-foreground">
+                        {entity.schema}.{entity.table}.{entity.column} ={" "}
+                        {entity.value}
+                      </span>
+                      <span className="text-2xs text-muted-foreground">
+                        Matched from{" "}
+                        {entity.jsonPath
+                          ? `${entity.source}.${entity.jsonPath}`
+                          : entity.source}
+                      </span>
+                    </span>
+                    <ArrowUpRight
+                      aria-hidden
+                      className="size-3.5 shrink-0 text-muted-foreground"
+                    />
+                  </a>
+                </li>
+              );
+            })}
+            {streamsUrl ? (
+              <li>
+                <a
+                  href={createUrl({
+                    searchParam: execution.workflowId,
+                    viewParam: "stream",
+                  })}
+                  className="flex items-center gap-2 rounded-md border border-border/70 px-2.5 py-2 hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                >
+                  <Waves
+                    aria-hidden
+                    className="size-3.5 shrink-0 text-muted-foreground"
+                  />
+                  <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <span className="truncate font-mono text-foreground">
+                      Search Streams for {execution.workflowId}
+                    </span>
+                    <span className="text-2xs text-muted-foreground">
+                      Inspect matching Durable Streams / WAL events
+                    </span>
+                  </span>
+                  <ArrowUpRight
+                    aria-hidden
+                    className="size-3.5 shrink-0 text-muted-foreground"
+                  />
+                </a>
+              </li>
+            ) : null}
+          </ul>
+        </section>
+      ) : null}
     </div>
   );
 }

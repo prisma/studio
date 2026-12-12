@@ -1,6 +1,7 @@
-import type {
-  TemporalExecutionDetail,
-  TemporalWorkflowExecution,
+import {
+  computeRunMetering,
+  type TemporalExecutionDetail,
+  type TemporalWorkflowExecution,
 } from "@/data/temporal";
 import {
   Tooltip,
@@ -23,7 +24,15 @@ import { compactRunId } from "./TemporalRunBreadcrumb";
 export type TemporalRunOutcomeDetail = Partial<
   Pick<
     TemporalExecutionDetail,
-    "chain" | "codec" | "failure" | "result" | "summary"
+    | "chain"
+    | "codec"
+    | "failure"
+    | "historyTruncated"
+    | "rawEvents"
+    | "result"
+    | "spans"
+    | "summary"
+    | "workerBuildId"
   >
 >;
 
@@ -83,9 +92,25 @@ export function TemporalRunStatus(props: {
     run,
   } = props;
   const outcome = runOutcome(run, detail);
+  const metering =
+    detail.rawEvents && detail.spans
+      ? computeRunMetering({
+          chain: detail.chain ?? {},
+          execution: run,
+          historyTruncated: detail.historyTruncated,
+          rawEvents: detail.rawEvents,
+          rawHistoryJson: { events: [] },
+          spans: detail.spans,
+          totalDurationMs: run.durationMs,
+        })
+      : null;
+  const topHotspot = metering?.payloadHotspots[0];
   const facts: Fact[] = [
     ["Type", run.workflowType],
     ["Queue", run.taskQueue],
+    ...(detail.workerBuildId
+      ? ([["Build ID", detail.workerBuildId]] as Fact[])
+      : []),
     ["Started", <TemporalTime key="started" iso={run.startTime} />],
     ...(run.closeTime
       ? ([
@@ -95,8 +120,27 @@ export function TemporalRunStatus(props: {
     ["Duration", formatDuration(run.durationMs)],
     [
       "History",
-      `${run.historyLength} events · ${formatBytes(run.historySizeBytes)}`,
+      `${run.historyLength} events · ${formatBytes(run.historySizeBytes)}${metering?.continueAsNewSuggested ? " · Continue-As-New soon" : ""}`,
     ],
+    ...(metering && metering.totalActions > 0
+      ? ([
+          [
+            "Actions",
+            `${metering.isPartial ? "~" : ""}${metering.totalActions.toLocaleString("en-US")} (${metering.actionBreakdown
+              .slice(0, 3)
+              .map((a) => `${a.count} ${a.label.toLowerCase()}`)
+              .join(" · ")})`,
+          ],
+        ] as Fact[])
+      : []),
+    ...(topHotspot
+      ? ([
+          [
+            "Largest",
+            `${topHotspot.label} ${topHotspot.field} · ${formatBytes(topHotspot.bytes)} (${topHotspot.sharePct}%)`,
+          ],
+        ] as Fact[])
+      : []),
     ...(detail.codec && detail.codec.decoded > 0
       ? ([["Codec", `${detail.codec.decoded} payloads decoded`]] as Fact[])
       : []),

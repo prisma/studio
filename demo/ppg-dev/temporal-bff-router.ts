@@ -658,6 +658,13 @@ export async function handleTemporalBffRequest(
       return Response.json({ namespaces: await client.listNamespaces() });
     }
 
+    const nsDetailMatch = subPath.match(/^\/v1\/namespaces\/([^/]+)\/detail$/);
+    if (nsDetailMatch && request.method === "GET") {
+      return Response.json(
+        await client.getNamespaceDetail(decodeURIComponent(nsDetailMatch[1]!)),
+      );
+    }
+
     const nsWorkflowsMatch = subPath.match(
       /^\/v1\/namespaces\/([^/]+)\/workflows$/,
     );
@@ -1041,6 +1048,32 @@ export async function handleTemporalBffRequest(
       }
     }
 
+    const fullHistoryMatch = subPath.match(
+      /^\/v1\/namespaces\/([^/]+)\/workflows\/([^/]+)\/runs\/([^/]+)\/history\.json$/,
+    );
+    if (fullHistoryMatch && request.method === "GET") {
+      const namespace = decodeURIComponent(fullHistoryMatch[1]!);
+      const workflowId = decodeURIComponent(fullHistoryMatch[2]!);
+      const runId = decodeURIComponent(fullHistoryMatch[3]!);
+      const historyJson = await client.getFullWorkflowHistoryJson({
+        namespace,
+        runId,
+        workflowId,
+      });
+      const safeName =
+        `${workflowId}-${runId.slice(0, 8)}.history.json`.replace(
+          /[^a-zA-Z0-9._-]/g,
+          "_",
+        );
+      return new Response(JSON.stringify(historyJson, null, 2), {
+        headers: {
+          "content-disposition": `attachment; filename="${safeName}"`,
+          "content-type": "application/json; charset=utf-8",
+        },
+        status: 200,
+      });
+    }
+
     const detailMatch = subPath.match(
       /^\/v1\/namespaces\/([^/]+)\/workflows\/([^/]+)$/,
     );
@@ -1070,8 +1103,13 @@ export async function handleTemporalBffRequest(
           Number.isFinite(pageSizeParam) && pageSizeParam > 0
             ? Math.min(pageSizeParam, 200)
             : undefined;
+        const query = url.searchParams.get("query") ?? undefined;
         return Response.json(
-          await client.listSchedules(namespace, { nextPageToken, pageSize }),
+          await client.listSchedules(namespace, {
+            nextPageToken,
+            pageSize,
+            query,
+          }),
         );
       }
       if (request.method === "POST") {
@@ -1314,6 +1352,10 @@ export async function handleTemporalBffRequest(
 
     if (request.method === "POST" && subPath === "/v1/cluster/traces/drain") {
       return Response.json(await client.getClusterTraces(true));
+    }
+
+    if (request.method === "GET" && subPath === "/v1/cluster/usage") {
+      return Response.json(await client.getClusterUsage());
     }
 
     if (subPath === "/v1/cluster/admission") {

@@ -370,6 +370,10 @@ export function queueHealthReason(
   queue: TemporalTaskQueueSummary,
   pollersSupported: boolean,
 ): string | null {
+  if (queue.health === "unknown") {
+    return "Not sampled (queue describe cap reached)";
+  }
+
   if (queue.health === "stalled") {
     return pollersSupported
       ? "No Worker polls this queue"
@@ -478,6 +482,14 @@ function TaskQueueRow(props: {
                   countsClosedRuns
                   ? "Activities only"
                   : "Activities"}
+            {typeof queue.tasksAddRate === "number" ||
+            typeof queue.tasksDispatchRate === "number"
+              ? ` · ${(queue.tasksAddRate ?? 0).toFixed(1)}/${(queue.tasksDispatchRate ?? 0).toFixed(1)} /s`
+              : ""}
+            {typeof queue.approximateBacklogAgeMs === "number" &&
+            queue.approximateBacklogAgeMs > 0
+              ? ` · oldest ${Math.round(queue.approximateBacklogAgeMs / 1000)}s`
+              : ""}
           </span>
         </TableCell>
         <TableCell className="px-2 py-2">
@@ -751,6 +763,10 @@ function QueueHealthBadge(props: {
         {health === "retrying" ? "Retrying" : "Backlogged"}
       </TemporalStatusBadge>
     );
+  }
+
+  if (health === "unknown") {
+    return <TemporalStatusBadge tone="muted">Not sampled</TemporalStatusBadge>;
   }
 
   if (health === "healthy") {

@@ -132,6 +132,7 @@ vi.mock("../hooks/use-temporal", () => ({
   useTemporalCapabilities: () => ({
     data: { supportsAdminApi: true, supportsSchedules: true },
   }),
+  useTemporalNamespaceDetail: () => ({ data: undefined }),
   useTemporalNamespaces: () => ({ data: [{ name: "default" }] }),
   useTemporalWorkflowCounts: () => useTemporalWorkflowsMock(),
 }));

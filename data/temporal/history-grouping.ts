@@ -1,6 +1,7 @@
 import type {
   TemporalActivityPolicy,
   TemporalExecutionDetail,
+  TemporalExecutionTimeouts,
   TemporalFailureInfo,
   TemporalGroupedSpan,
   TemporalHistoryEvent,
@@ -8,6 +9,7 @@ import type {
   TemporalRunChain,
   TemporalWorkflowExecution,
   TemporalWorkflowStatus,
+  TemporalWorkflowTaskFailure,
 } from "./types";
 
 interface RawTimestamp {
@@ -1103,9 +1105,12 @@ export function buildExecutionDetail(args: {
   let workflowFailure: TemporalFailureInfo | undefined;
   let workflowSummary: string | undefined;
   let workflowDetails: string | undefined;
+  let workflowTaskFailure: TemporalWorkflowTaskFailure | undefined;
+  let lastCompletedBuildId: string | undefined;
   let runTimeoutMs = 0;
   let executionTimeoutMs = 0;
   let executionExpirationMs: number | undefined;
+  let taskTimeoutMs = 0;
   const chain: TemporalRunChain = {};
 
   const normalizedRawEvents: TemporalHistoryEvent[] = [];
@@ -1172,6 +1177,109 @@ export function buildExecutionDetail(args: {
       executionExpirationMs = Number.isFinite(parsedExpirationMs)
         ? parsedExpirationMs
         : undefined;
+      taskTimeoutMs = durationToMs(attributes.workflowTaskTimeout) ?? 0;
+    } else if (eventType === "WorkflowTaskCompleted") {
+      // A completed Workflow Task means any prior WFT failure/timeout was resolved.
+      workflowTaskFailure = undefined;
+      const workerVersion = attributes.workerVersion as
+        | { buildId?: string }
+        | undefined;
+      const deploymentVersion = attributes.deploymentVersion as
+        | { buildId?: string }
+        | undefined;
+      const buildId =
+        nonEmptyString(workerVersion?.buildId) ??
+        nonEmptyString(deploymentVersion?.buildId) ??
+        nonEmptyString(attributes.binaryChecksum);
+      if (buildId) {
+        lastCompletedBuildId = buildId;
+      }
+    } else if (
+      eventType === "WorkflowTaskFailed" ||
+      eventType === "WorkflowTaskTimedOut"
+    ) {
+      const isTimeout = eventType === "WorkflowTaskTimedOut";
+      const cause = isTimeout
+        ? `TIMEOUT_${decodeTimeoutTypeEnum(attributes.timeoutType) ?? "START_TO_CLOSE"}`
+        : (enumName(attributes.cause, "WORKFLOW_TASK_FAILED_CAUSE_") ??
+          "WORKFLOW_WORKER_UNHANDLED_FAILURE");
+      const decoded = isTimeout
+        ? {
+            message: `Workflow Task timed out (${cause.replace(/^TIMEOUT_/, "")})`,
+            timeoutType: cause.replace(/^TIMEOUT_/, ""),
+            type: "WorkflowTaskTimedOut",
+          }
+        : decodeFailure(attributes.failure as RawFailure | undefined);
+      const workerVersion = attributes.workerVersion as
+        | { buildId?: string }
+        | undefined;
+      const deploymentVersion = attributes.deploymentVersion as
+        | { buildId?: string }
+        | undefined;
+      const workerBuildId =
+        nonEmptyString(workerVersion?.buildId) ??
+        nonEmptyString(deploymentVersion?.buildId) ??
+        nonEmptyString(attributes.binaryChecksum);
+      const identity = nonEmptyString(attributes.identity);
+      const scheduledEventId = toNumericId(attributes.scheduledEventId);
+      const failureText = [decoded?.message, decoded?.stackTrace]
+        .filter(Boolean)
+        .join("\n");
+      const eventRefMatch =
+        /(?:HistoryEvent\(id=|event[ _]id[=:# ]+|EventId[=:# ]+)(\d+)/i.exec(
+          failureText,
+        );
+      const referencedEventId = eventRefMatch
+        ? Number(eventRefMatch[1])
+        : scheduledEventId > 0
+          ? scheduledEventId
+          : undefined;
+      // Skip internal ForceCloseCommand/UnhandledCommand/ResetWorkflow noise unless
+      // the Workflow Task is actively stuck retrying (attempt >= 2).
+      const isTransientControl =
+        cause === "UNHANDLED_COMMAND" ||
+        cause === "FORCE_CLOSE_COMMAND" ||
+        cause === "RESET_WORKFLOW";
+      const pendingAttempt = execution.pendingWorkflowTask?.attempt ?? 1;
+      if (!isTransientControl || pendingAttempt >= 2) {
+        workflowTaskFailure = {
+          cause,
+          eventId,
+          eventTime,
+          ...(decoded ? { failure: decoded } : {}),
+          ...(identity ? { identity } : {}),
+          ...(lastCompletedBuildId
+            ? { previousBuildId: lastCompletedBuildId }
+            : {}),
+          ...(referencedEventId !== undefined ? { referencedEventId } : {}),
+          ...(workerBuildId ? { workerBuildId } : {}),
+        };
+        spans.push({
+          attempt: pendingAttempt >= 2 ? pendingAttempt : undefined,
+          closedEventId: eventId,
+          durationMs: 1,
+          error: decoded ?? {
+            message: `Workflow Task failed (${cause})`,
+            type: cause,
+          },
+          eventIds:
+            scheduledEventId > 0 && scheduledEventId !== eventId
+              ? [scheduledEventId, eventId]
+              : [eventId],
+          id: `wft-${eventId}`,
+          kind: "workflow-task",
+          label: isTimeout
+            ? "Workflow Task Timed Out"
+            : cause === "NON_DETERMINISTIC_ERROR"
+              ? "Non-Determinism Error"
+              : "Workflow Task Failed",
+          startOffsetMs: offsetMs,
+          startedEventId: eventId,
+          status: isTimeout ? "timed-out" : "failed",
+          summary: decoded?.message ?? cause,
+          timestamp: eventTime,
+        });
+      }
     } else if (eventType === "WorkflowExecutionCompleted") {
       workflowResult = decodePayloads(
         attributes.result as RawPayloads | undefined,
@@ -1651,6 +1759,21 @@ export function buildExecutionDetail(args: {
     }
   }
 
+  const timeouts: TemporalExecutionTimeouts | undefined =
+    executionTimeoutMs > 0 || runTimeoutMs > 0 || taskTimeoutMs > 0
+      ? {
+          ...(executionTimeoutMs > 0
+            ? { executionTimeoutSeconds: Math.round(executionTimeoutMs / 1000) }
+            : {}),
+          ...(runTimeoutMs > 0
+            ? { runTimeoutSeconds: Math.round(runTimeoutMs / 1000) }
+            : {}),
+          ...(taskTimeoutMs > 0
+            ? { taskTimeoutSeconds: Math.round(taskTimeoutMs / 1000) }
+            : {}),
+        }
+      : undefined;
+
   return {
     chain,
     ...(workflowDetails ? { details: workflowDetails } : {}),
@@ -1666,7 +1789,10 @@ export function buildExecutionDetail(args: {
     ...(workflowResult !== undefined ? { result: workflowResult } : {}),
     spans,
     ...(workflowSummary ? { summary: workflowSummary } : {}),
+    ...(timeouts ? { timeouts } : {}),
     totalDurationMs,
+    ...(lastCompletedBuildId ? { workerBuildId: lastCompletedBuildId } : {}),
+    ...(workflowTaskFailure ? { workflowTaskFailure } : {}),
   };
 }
 

@@ -8,6 +8,7 @@ import {
   RefreshCw,
   Trash2,
   Undo2,
+  Workflow,
 } from "lucide-react";
 import {
   type Dispatch,
@@ -140,7 +141,7 @@ const FOCUSED_CELL_REPEAT_DELAY_MS = 50;
 
 export function ActiveTableView(_props: ViewProps) {
   const isMutating = Boolean(useIsMutating());
-  const { adapter, hasAiFilter, requestLlm } = useStudio();
+  const { adapter, hasAiFilter, requestLlm, temporalUrl } = useStudio();
   const {
     metadata: { activeTable },
     createUrl,
@@ -445,6 +446,46 @@ export function ActiveTableView(_props: ViewProps) {
       ? `Open history for selected ${activeTable.schema}.${activeTable.name} row`
       : `Open history for ${activeTable.schema}.${activeTable.name}`;
   }, [activeTable, hasPrismaWalStream, selectedRowHistoryClause]);
+
+  // Reverse jump from a selected Postgres row into Temporal Workflows matching its PK value.
+  const selectedRowWorkflowUrl = useMemo(() => {
+    if (!activeTable || !temporalUrl) {
+      return null;
+    }
+    const selectedRowIds = Object.entries(rowSelectionState)
+      .filter(([, selected]) => Boolean(selected))
+      .map(([rowId]) => rowId);
+    if (selectedRowIds.length !== 1) {
+      return null;
+    }
+    const selectedId = selectedRowIds[0]!;
+    const row =
+      rows.find(
+        (candidate) => String(candidate.__ps_rowid ?? "") === selectedId,
+      ) ?? rows[Number(selectedId)];
+    if (!row) {
+      return null;
+    }
+    const pkCol = Object.values(activeTable.columns)
+      .filter((col) => col.pkPosition !== null)
+      .sort((a, b) => (a.pkPosition ?? 0) - (b.pkPosition ?? 0))[0];
+    if (!pkCol) {
+      return null;
+    }
+    const rawVal = row[pkCol.name];
+    if (
+      rawVal === null ||
+      rawVal === undefined ||
+      String(rawVal).trim() === ""
+    ) {
+      return null;
+    }
+    return createUrl({
+      searchParam: String(rawVal).trim(),
+      temporalSectionParam: "workflows",
+      viewParam: "temporal",
+    });
+  }, [activeTable, createUrl, rowSelectionState, rows, temporalUrl]);
   const cellSelectionRange = getCellSelectionRange(gridSelectionState);
   const hasSelectionExport = cellSelectionRange != null || selectedRowCount > 0;
   const deleteSelectionLabel = getDeleteSelectionLabel(selectedRowCount);
@@ -1646,6 +1687,27 @@ export function ActiveTableView(_props: ViewProps) {
           <>
             {/* Ghost icon actions, each named on hover; schema and rows read differently. */}
             <TooltipProvider delayDuration={200}>
+              {selectedRowWorkflowUrl ? (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      aria-label="Find Workflows for selected row"
+                      data-testid="table-find-workflows-btn"
+                      variant="ghost"
+                      size="icon"
+                      className="size-8 text-muted-foreground hover:text-foreground"
+                      asChild
+                    >
+                      <a href={selectedRowWorkflowUrl}>
+                        <Workflow data-icon="inline-start" />
+                      </a>
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent side="bottom" align="end">
+                    Find Workflows for selected row
+                  </TooltipContent>
+                </Tooltip>
+              ) : null}
               {tableHistoryUrl ? (
                 <Tooltip>
                   <TooltipTrigger asChild>

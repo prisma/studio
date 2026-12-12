@@ -247,4 +247,60 @@ describe("TemporalAttentionView", () => {
 
     act(() => root.unmount());
   });
+
+  it("automatically groups repeated fingerprinted failures into an incident cluster card", () => {
+    queries.attention = {
+      ...loaded,
+      data: {
+        ageMs: 0,
+        checkedRunning: 0,
+        items: [
+          {
+            detail: "Card declined for order 111",
+            failure: { message: "Card declined for order 111", stackTrace: "" },
+            fingerprint: "fp-card-declined",
+            fingerprintLabel:
+              "ChargeOrder · ApplicationFailure: Card declined for order <id>",
+            kind: "failed",
+            originFrame: "chargeCard (src/activities/billing.ts:42)",
+            runId: "run-a",
+            since: "2026-11-23T10:01:00.000Z",
+            startTime: "2026-11-23T10:00:59.000Z",
+            status: "Failed",
+            taskQueue: "billing",
+            workflowId: "ord-111",
+            workflowType: "ChargeOrder",
+          },
+          {
+            detail: "Card declined for order 222",
+            failure: { message: "Card declined for order 222", stackTrace: "" },
+            fingerprint: "fp-card-declined",
+            fingerprintLabel:
+              "ChargeOrder · ApplicationFailure: Card declined for order <id>",
+            kind: "failed",
+            originFrame: "chargeCard (src/activities/billing.ts:42)",
+            runId: "run-b",
+            since: "2026-11-23T10:02:00.000Z",
+            startTime: "2026-11-23T10:01:59.000Z",
+            status: "Failed",
+            taskQueue: "billing",
+            workflowId: "ord-222",
+            workflowType: "ChargeOrder",
+          },
+        ],
+        totalRunning: 0,
+      },
+    };
+
+    const { container, root } = render();
+    const cluster = container.querySelector(
+      '[data-testid="temporal-attention-cluster"]',
+    );
+    expect(cluster).not.toBeNull();
+    expect(cluster!.textContent).toContain("2 runs");
+    expect(cluster!.textContent).toContain("Card declined for order <id>");
+    expect(cluster!.textContent).toContain("billing.ts:42");
+
+    act(() => root.unmount());
+  });
 });

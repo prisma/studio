@@ -13,6 +13,13 @@ const metadataMock = vi.fn<(args: unknown) => Record<string, unknown>>(
 const idle = { isPending: false, mutateAsync: vi.fn() };
 
 vi.mock("@/ui/hooks/use-temporal", () => ({
+  temporalFullHistoryUrl: (args: {
+    baseUrl: string;
+    namespace: string;
+    runId: string;
+    workflowId: string;
+  }) =>
+    `${args.baseUrl}/v1/namespaces/${args.namespace}/workflows/${args.workflowId}/runs/${args.runId}/history.json`,
   useTemporalActions: () => ({
     activityOperation: idle,
     cancelWorkflow: idle,
@@ -35,6 +42,7 @@ vi.mock("@/ui/hooks/use-temporal", () => ({
 }));
 
 vi.mock("@/ui/hooks/use-navigation", () => ({
+  createUrl: () => "#",
   useNavigation: () => ({
     createUrl: () => "#",
     setTemporalEventParam: vi.fn(),
@@ -42,6 +50,14 @@ vi.mock("@/ui/hooks/use-navigation", () => ({
     setTemporalWfParam: vi.fn(),
     temporalEventParam: null,
     temporalFollowParam: null,
+  }),
+}));
+
+vi.mock("@/ui/hooks/use-introspection", () => ({
+  useIntrospection: () => ({
+    data: undefined,
+    hasResolvedIntrospection: false,
+    isFetching: false,
   }),
 }));
 
@@ -131,6 +147,7 @@ describe("TemporalExecutionDebugger", () => {
     vi.unstubAllGlobals();
     document.body.innerHTML = "";
     vi.clearAllMocks();
+    metadataMock.mockReturnValue({});
   });
 
   it("shows the run it was asked for", () => {
@@ -348,5 +365,192 @@ describe("TemporalExecutionDebugger", () => {
 
     act(() => toggle().click());
     expect(container.querySelector("#temporal-inspector")).not.toBeNull();
+  });
+
+  it("surfaces Workflow Task Failure callout with Build ID drift and unlocks Compare on Completed runs without calling metadata", () => {
+    const detail = detailOf("order-drift", "run-drift");
+    detail.execution.status = "Completed";
+    detail.execution.closeTime = "2026-11-22T10:01:00.000Z";
+    detail.input = { order: { customerId: "cust_deep_search_99" } };
+    detail.workflowTaskFailure = {
+      cause: "WORKFLOW_TASK_FAILED_CAUSE_NON_DETERMINISTIC_ERROR",
+      eventId: 12,
+      eventTime: "2026-11-22T10:00:30.000Z",
+      failure: {
+        message: "history mismatch at eventId=7",
+        stackTrace: "",
+      },
+      previousBuildId: "v1.0.0",
+      referencedEventId: 7,
+      workerBuildId: "v2.0.0",
+    };
+    detail.rawEvents = [
+      {
+        attributes: {},
+        eventId: 7,
+        eventTime: "2026-11-22T10:00:10.000Z",
+        eventType: "ActivityTaskScheduled",
+        offsetMs: 100,
+      },
+    ];
+    detailMock.mockReturnValue({ data: detail });
+
+    const { container } = render("order-drift");
+
+    // Metadata query must be disabled on closed runs so workers are never stormed.
+    expect(metadataMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ enabled: false }),
+    );
+
+    // Workflow Task Failure callout and Build ID drift badge are shown.
+    const wftCallout = container.querySelector(
+      '[data-testid="temporal-wft-failure-callout"]',
+    );
+    expect(wftCallout).not.toBeNull();
+    expect(wftCallout!.textContent).toContain(
+      "Non-deterministic workflow replay",
+    );
+    expect(
+      container.querySelector('[data-testid="temporal-build-drift-badge"]')!
+        .textContent,
+    ).toContain("v1.0.0 → v2.0.0");
+
+    // Compare tab is unlocked for Completed runs too.
+    const compareBtn = [...container.querySelectorAll("button")].find(
+      (btn) => btn.textContent?.trim() === "Compare",
+    );
+    expect(compareBtn).toBeDefined();
+
+    // In-run search finds nested workflow payload values.
+    const searchInput = container.querySelector<HTMLInputElement>(
+      'input[aria-label="Search run history and payloads"]',
+    )!;
+    expect(searchInput).not.toBeNull();
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        window.HTMLInputElement.prototype,
+        "value",
+      )?.set?.call(searchInput, "cust_deep_search_99");
+      searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(
+      container.querySelector('[data-testid="temporal-history-search-count"]')!
+        .textContent,
+    ).toBe("1/1");
+  });
+
+  it("dismisses error banners per instance, reappears on new errors, and shows +N more for multiple retrying activities", () => {
+    const detail = detailOf("order-multi", "run-multi");
+    detail.workflowTaskFailure = {
+      cause: "NON_DETERMINISTIC_ERROR",
+      eventId: 12,
+      eventTime: "2026-11-22T10:00:30.000Z",
+      failure: {
+        message: "history mismatch at eventId=7",
+        stackTrace: "",
+      },
+    };
+    detail.execution.pendingActivities = [
+      {
+        activityId: "act-1",
+        activityType: "chargeCard",
+        attempt: 2,
+        lastFailure: { message: "gateway timeout", stackTrace: "" },
+        maximumAttempts: 5,
+        state: "Scheduled",
+      },
+      {
+        activityId: "act-2",
+        activityType: "syncErp",
+        attempt: 3,
+        lastFailure: { message: "503 unavailable", stackTrace: "" },
+        maximumAttempts: 5,
+        state: "Scheduled",
+      },
+    ];
+    detailMock.mockReturnValue({ data: detail });
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const rerender = () =>
+      act(() => {
+        root.render(
+          <TemporalExecutionDebugger
+            followMode="paused"
+            namespace="default"
+            onClone={vi.fn()}
+            onFollowModeChange={vi.fn()}
+            onOpenExecution={vi.fn()}
+            workflowId="order-multi"
+          />,
+        );
+      });
+
+    rerender();
+
+    // Unprefixed cause normalizes cleanly and open runs say "Workflow Task Blocked".
+    const wftBanner = container.querySelector(
+      '[data-testid="temporal-wft-failure-callout"]',
+    )!;
+    expect(wftBanner.textContent).toContain(
+      "Workflow Task Blocked · Non-deterministic workflow replay",
+    );
+
+    // Multiple retrying activities show a "+1 more" indicator.
+    const retryBanner = container.querySelector(
+      '[data-testid="temporal-retry-callout"]',
+    )!;
+    expect(retryBanner.textContent).toContain("+1 more");
+
+    // Dismissing both banners hides them.
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Dismiss Workflow Task banner"]',
+        )!
+        .click();
+      container
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Dismiss retrying activity banner"]',
+        )!
+        .click();
+    });
+    expect(
+      container.querySelector('[data-testid="temporal-wft-failure-callout"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-testid="temporal-retry-callout"]'),
+    ).toBeNull();
+
+    // When a newer WFT failure or newer retry attempt arrives, the banners reappear.
+    const nextDetail = detailOf("order-multi", "run-multi");
+    nextDetail.workflowTaskFailure = {
+      cause: "NON_DETERMINISTIC_ERROR",
+      eventId: 18,
+      eventTime: "2026-11-22T10:01:00.000Z",
+      failure: { message: "second mismatch", stackTrace: "" },
+    };
+    nextDetail.execution.pendingActivities = [
+      {
+        activityId: "act-1",
+        activityType: "chargeCard",
+        attempt: 3,
+        lastFailure: { message: "gateway timeout", stackTrace: "" },
+        maximumAttempts: 5,
+        state: "Scheduled",
+      },
+    ];
+    detailMock.mockReturnValue({ data: nextDetail });
+    rerender();
+
+    expect(
+      container.querySelector('[data-testid="temporal-wft-failure-callout"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-testid="temporal-retry-callout"]'),
+    ).not.toBeNull();
+
+    act(() => root.unmount());
   });
 });

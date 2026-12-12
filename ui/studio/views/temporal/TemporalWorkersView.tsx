@@ -128,8 +128,20 @@ export function TemporalWorkersView(props: {
               headers={["Identity", "Task Queues", "Last Poll"]}
               rows={data.workers?.map((worker) => ({
                 cells: [
-                  <span key="id" className="font-mono text-foreground">
-                    {worker.identity}
+                  <span
+                    key="id"
+                    className="flex flex-wrap items-center gap-1.5 font-mono text-foreground"
+                  >
+                    <span>{worker.identity}</span>
+                    {(worker.buildIds ?? []).map((buildId) => (
+                      <span
+                        key={buildId}
+                        className="rounded-sm border border-border bg-muted px-1 py-0 text-2xs text-muted-foreground"
+                        title={`Worker Build ID: ${buildId}`}
+                      >
+                        {buildId}
+                      </span>
+                    ))}
                   </span>,
                   <span key="queues" className="flex flex-wrap gap-1.5">
                     {worker.taskQueues.map((queue) => (

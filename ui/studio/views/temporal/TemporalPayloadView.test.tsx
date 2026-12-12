@@ -88,4 +88,37 @@ describe("TemporalPayloadView", () => {
     expect(payloadSizeText({ a: 1 })).toBe("1 field");
     expect(payloadSizeText([1, 2])).toBe("2 items");
   });
+
+  it("auto-unfolds forced paths, highlights matching text, and renders database entity chips", () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    act(() => {
+      root.render(
+        <TemporalPayloadView
+          entityLinksByPath={
+            new Map([
+              [
+                "a.b.c.orderId",
+                { href: "#view=table&table=orders", label: "orders.id" },
+              ],
+            ])
+          }
+          forceOpenPaths={new Set(["a", "a.b", "a.b.c"])}
+          highlightQuery="ord_99"
+          value={{ a: { b: { c: { orderId: "ord_9912" } } } }}
+        />,
+      );
+    });
+
+    expect(container.querySelector("mark")?.textContent).toBe("ord_99");
+    const chip = container.querySelector<HTMLAnchorElement>(
+      'a[href="#view=table&table=orders"]',
+    );
+    expect(chip).not.toBeNull();
+    expect(chip!.textContent).toContain("orders.id");
+
+    act(() => root.unmount());
+  });
 });

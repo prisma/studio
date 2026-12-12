@@ -238,4 +238,93 @@ describe("alignRunSpans", () => {
       "match",
     ]);
   });
+
+  it("aligns shifted steps via LCS without painting subsequent steps red", () => {
+    const rows = alignRunSpans(
+      [
+        span({ id: "a1", label: "validateCart", startedEventId: 5 }),
+        span({
+          id: "a-extra",
+          kind: "timer",
+          label: "Timer 10s",
+          startedEventId: 8,
+          status: "fired",
+        }),
+        span({
+          durationMs: 600,
+          id: "a2",
+          input: { customer: { tier: "enterprise" } },
+          label: "chargeCard",
+          startedEventId: 11,
+        }),
+        span({ id: "a3", label: "issueReceipt", startedEventId: 17 }),
+      ],
+      [
+        span({ id: "b1", label: "validateCart", startedEventId: 5 }),
+        span({
+          durationMs: 100,
+          id: "b2",
+          input: { customer: { tier: "free" } },
+          label: "chargeCard",
+          startedEventId: 11,
+        }),
+        span({ id: "b3", label: "issueReceipt", startedEventId: 17 }),
+      ],
+    );
+
+    expect(rows.map((r) => r.kind)).toEqual([
+      "match",
+      "only-current",
+      "match",
+      "match",
+    ]);
+    expect(rows[2]!.durationDeltaMs).toBe(500);
+    expect(rows[2]!.durationRatio).toBe(6);
+    expect(rows[2]!.inputDiffs).toEqual([
+      {
+        baseline: "free",
+        current: "enterprise",
+        key: "customer.tier",
+        kind: "changed",
+      },
+    ]);
+  });
+});
+
+describe("diffRunInputs nested paths", () => {
+  it("expands changed nested objects into dot/bracket paths", () => {
+    const rows = diffRunInputs(
+      {
+        customer: { address: { country: "DE" }, id: "c1" },
+        items: [{ amount: 200 }],
+        stable: { a: 1 },
+      },
+      {
+        customer: { address: { country: "US" }, id: "c1" },
+        items: [{ amount: 100 }],
+        stable: { a: 1 },
+      },
+    );
+
+    expect(rows).toEqual([
+      {
+        baseline: "US",
+        current: "DE",
+        key: "customer.address.country",
+        kind: "changed",
+      },
+      {
+        baseline: 100,
+        current: 200,
+        key: "items[0].amount",
+        kind: "changed",
+      },
+      {
+        baseline: { a: 1 },
+        current: { a: 1 },
+        key: "stable",
+        kind: "same",
+      },
+    ]);
+  });
 });

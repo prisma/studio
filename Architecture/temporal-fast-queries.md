@@ -519,3 +519,15 @@ Studio:
 
 - [`Architecture/temporal.md`](temporal.md): the Studio server's routes, and how it lists, sorts and copies runs.
 - `data/temporal/type-map.ts`: how a diagram of a Workflow Type is drawn from run histories.
+
+## 7. High-Scale Update (2026-12)
+
+Since section 4.8 was written, `slate-temporal-next` merged Visibility records (`vis`, `vis_run`, `vis_due`), cold-tier Visibility moves, `DescribeTaskQueue` with statistics, `GetWorkflowExecutionHistoryReverse`, `OperatorService.ListSearchAttributes`, `/v1/usage`, and admin HTTP rate limiting. A subsequent high-scale audit across both repositories closed the remaining scale bottlenecks:
+
+- **`slate-temporal-next` (PR #34):**
+  - Multi-server `ListSchedules` and `CountSchedules` now fan out across all cell servers via `Internal::ListSchedules` (`ids_only` fast path for counts) from `View::durable()` with strict shard-health checks (`UNAVAILABLE` if any non-empty shard is retired/opening/unassigned/unhealthy).
+  - `StartTime` lower bounds (`=`, `>`, `>=`, `BETWEEN`) now narrow the closed Visibility section using the `close_time >= start_time` invariant (`Draft::close` clamped accordingly), while `ExecutionTime` intentionally leaves closed bounds unnarrowed so early-closed delayed runs are never missed.
+  - Visibility concurrency reserves 8 fast-path permits (`FAST_CALL_RESERVE = 8`) out of 32 (`MAX_HEAVY_CALLS = 24`) for `O(1)` counts and `<= 16`-ID exact `WorkflowId` lookups so heavy filtered scans cannot starve Studio counts or lookups.
+  - `MAX_POLLERS_PER_QUEUE` raised from 32 to 128 per queue.
+- **Studio BFF & UI (`feat/temporal-scale-and-diagnostics`):**
+  - Aligns `nativeListOrder` to `"open-first"` on `slate-temporal-next` with Visibility records, removes unnecessary `StartTime:desc` sorts on `WorkflowId =` lookups, adds exact-ID fast-path probing on plain-text search, handles `>100,000` filtered count caps (`exceededScanLimit`), splits Visibility lanes (`{ list: 4, count: 2, backgroundList: 1 }`), gates `matchingRuns` on `O(1)` count, bounds BFF cache memory (`<= 50,000` runs), adds delta live history tailing + streaming full Replay JSON download, chunks Codec Server calls, removes N+1 Schedule describes, prevents false `"stalled"` Task Queue badges, and keeps Cluster & Shards working during `/readyz` 503 overload incidents.

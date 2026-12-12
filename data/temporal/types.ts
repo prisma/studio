@@ -33,9 +33,13 @@ export interface TemporalCapabilities {
 export interface TemporalNamespace {
   description?: string;
   id: string;
+  maxBlobSizeBytes?: number;
+  maxMemoSizeBytes?: number;
   name: string;
   retentionDays?: number;
+  retentionSeconds?: number;
   state: string;
+  supportsUpdate?: boolean;
 }
 
 export type TemporalWorkflowStatus =
@@ -108,6 +112,14 @@ export interface TemporalPendingChildWorkflow {
   workflowType: string;
 }
 
+export interface TemporalPendingWorkflowTask {
+  attempt: number;
+  originalScheduledTime?: string;
+  scheduledTime?: string;
+  startedTime?: string;
+  state: "Scheduled" | "Started" | "Unspecified";
+}
+
 export interface TemporalWorkflowExecution {
   closeTime?: string;
   durationMs: number;
@@ -121,6 +133,7 @@ export interface TemporalWorkflowExecution {
   parentWorkflowId?: string;
   pendingActivities?: TemporalPendingActivity[];
   pendingChildren?: TemporalPendingChildWorkflow[];
+  pendingWorkflowTask?: TemporalPendingWorkflowTask;
   rootRunId?: string;
   rootWorkflowId?: string;
   runId: string;
@@ -149,6 +162,8 @@ export interface TemporalWorkflowSort {
 
 export interface TemporalListWorkflowsResponse {
   countsByStatus: Partial<Record<TemporalWorkflowStatus, number>>;
+  /** True when CountWorkflowExecutions hit the server's filtered count scan limit. */
+  exceededScanLimit?: boolean;
   executions: TemporalWorkflowExecution[];
   nextPageToken?: string;
   /** Set when a sort was asked for and the rows come in the server's order instead. */
@@ -156,6 +171,8 @@ export interface TemporalListWorkflowsResponse {
   /** Set when the rows are a page of a sorted copy of every matching run. */
   sorted?: { ageMs: number; rowCount: number };
   totalCount: number;
+  /** Set alongside `exceededScanLimit` to indicate a lower bound (e.g. > 100,000). */
+  totalLowerBound?: number;
 }
 
 export type TemporalSpanKind =
@@ -227,6 +244,23 @@ export interface TemporalHistoryEvent {
   taskId?: string;
 }
 
+export interface TemporalWorkflowTaskFailure {
+  cause: string;
+  eventId: number;
+  eventTime: string;
+  failure?: TemporalFailureInfo;
+  identity?: string;
+  previousBuildId?: string;
+  referencedEventId?: number;
+  workerBuildId?: string;
+}
+
+export interface TemporalExecutionTimeouts {
+  executionTimeoutSeconds?: number;
+  runTimeoutSeconds?: number;
+  taskTimeoutSeconds?: number;
+}
+
 export interface TemporalExecutionDetail {
   chain: TemporalRunChain;
   /** What the Codec Server did to this run's payloads. */
@@ -250,7 +284,12 @@ export interface TemporalExecutionDetail {
   spans: TemporalGroupedSpan[];
   /** The one-line summary the starter gave the Workflow Execution. */
   summary?: string;
+  timeouts?: TemporalExecutionTimeouts;
   totalDurationMs: number;
+  /** Most recent Worker Build ID observed on a completed Workflow Task. */
+  workerBuildId?: string;
+  /** Most recent WorkflowTaskFailed or WorkflowTaskTimedOut event decoded from history. */
+  workflowTaskFailure?: TemporalWorkflowTaskFailure;
 }
 
 export interface TemporalStartWorkflowInput {
@@ -369,6 +408,7 @@ export type TemporalSection =
 
 /** One Worker process, as the Task Queues it polls report it. */
 export interface TemporalWorker {
+  buildIds?: string[];
   identity: string;
   lastAccessTime?: string;
   taskQueues: Array<{ name: string; type: "activity" | "workflow" }>;
@@ -432,9 +472,13 @@ export interface TemporalAttentionItem {
   attempt?: number;
   /** One sentence that says what is wrong. */
   detail: string;
+  failure?: TemporalFailureInfo;
+  fingerprint?: string;
+  fingerprintLabel?: string;
   kind: TemporalAttentionKind;
   maximumAttempts?: number;
   nextAttemptTime?: string;
+  originFrame?: string;
   runId: string;
   /** When the problem began. */
   since?: string;
@@ -578,9 +622,19 @@ export interface TemporalTaskQueueSummary {
   activeWorkflowCount: number;
   /** The Activity Types that Workflows schedule on this queue. */
   activityTypes: string[];
+  /** Age of the oldest waiting task reported by DescribeTaskQueue stats. */
+  approximateBacklogAgeMs?: number;
+  /** False when DescribeTaskQueue was skipped due to queue cap (health is unknown, never stalled). */
+  described?: boolean;
   /** Null when the namespace is too large to count its closed runs. */
   failedWorkflowCount: number | null;
-  health: "healthy" | "retrying" | "stalled" | "backlogged" | "idle";
+  health:
+    | "healthy"
+    | "retrying"
+    | "stalled"
+    | "backlogged"
+    | "idle"
+    | "unknown";
   /** Rolling 5-minute samples captured by the BFF. */
   history?: TemporalTaskQueueSample[];
   lastActivityTime?: string;
@@ -592,6 +646,10 @@ export interface TemporalTaskQueueSummary {
   retryingActivityCount: number;
   retryingWorkflowCount: number;
   scheduleCount: number;
+  /** Tasks added per second over the last 30s (DescribeTaskQueue stats). */
+  tasksAddRate?: number;
+  /** Tasks dispatched per second over the last 30s (DescribeTaskQueue stats). */
+  tasksDispatchRate?: number;
   /** Null when the namespace is too large to count its closed runs. */
   totalWorkflowCount: number | null;
   /** The types of the counted runs: all runs, or the running ones. */
@@ -867,6 +925,7 @@ export interface TemporalClusterOverview {
     projects: number;
     revision: string;
     schemaVersion: number;
+    serverId?: string;
     shardCount: number;
     slatedbRev: string;
     storeKind: string;
@@ -908,4 +967,23 @@ export interface TemporalAdmissionUpdateInput {
   ratePerS?: number;
   scope?: string;
   ttlS: number;
+}
+
+export interface TemporalNamespaceUsage {
+  actions: Record<string, number>;
+  activeGbHours: number;
+  estimatedTemporalCloudCostUsd: number;
+  namespace: string;
+  projectId: string;
+  retainedGbHours: number;
+  totalActions: number;
+}
+
+export interface TemporalUsageSummary {
+  atMs: number;
+  namespaces: TemporalNamespaceUsage[];
+  totalActions: number;
+  totalActiveGbHours: number;
+  totalEstimatedTemporalCloudCostUsd: number;
+  totalRetainedGbHours: number;
 }

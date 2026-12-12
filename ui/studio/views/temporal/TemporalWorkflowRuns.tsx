@@ -1,11 +1,15 @@
-import { ChevronLeft, ChevronRight, Copy } from "lucide-react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  GitCompareArrows,
+} from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import type {
   TemporalFollowMode,
   TemporalWorkflowExecution,
-  TemporalWorkflowSort,
   TemporalWorkflowStatus,
 } from "@/data/temporal";
 import { Badge } from "@/ui/components/ui/badge";
@@ -47,11 +51,6 @@ import {
 import { quoteFilterValue } from "./TemporalRunBreadcrumb";
 
 const PAGE_SIZE = 100;
-
-const NEWEST_FIRST: TemporalWorkflowSort = {
-  direction: "desc",
-  field: "StartTime",
-};
 
 const STATUS_ORDER: TemporalWorkflowStatus[] = [
   "Running",
@@ -109,6 +108,8 @@ export interface TemporalWorkflowRunsProps {
   currentRunId: string;
   followMode: TemporalFollowMode;
   namespace: string;
+  /** Opens the Compare tab with this sibling run preselected as the baseline. */
+  onCompareRun?: (workflowId: string, runId: string) => void;
   onOpenExecution: (workflowId: string, runId?: string) => void;
   workflowId: string;
 }
@@ -120,8 +121,14 @@ export interface TemporalWorkflowRunsProps {
  * Workflow ID, so its state starts fresh for each one.
  */
 export function TemporalWorkflowRuns(props: TemporalWorkflowRunsProps) {
-  const { currentRunId, followMode, namespace, onOpenExecution, workflowId } =
-    props;
+  const {
+    currentRunId,
+    followMode,
+    namespace,
+    onCompareRun,
+    onOpenExecution,
+    workflowId,
+  } = props;
   const [statusFilter, setStatusFilter] =
     useState<TemporalWorkflowStatus | null>(null);
   const { createUrl } = useNavigation();
@@ -157,14 +164,12 @@ export function TemporalWorkflowRuns(props: TemporalWorkflowRunsProps) {
     query: serverStatusFilter
       ? `${idFilter} AND ExecutionStatus = "${serverStatusFilter}"`
       : idFilter,
-    sort: NEWEST_FIRST,
   });
   const chainCounts = useTemporalWorkflowCounts({
     enabled: isLongChain,
     followMode: queryFollowMode,
     namespace,
     query: idFilter,
-    sort: NEWEST_FIRST,
   });
 
   const runs = useMemo(() => data?.executions ?? [], [data?.executions]);
@@ -490,6 +495,11 @@ export function TemporalWorkflowRuns(props: TemporalWorkflowRunsProps) {
                   isLatest={
                     pageIndex === 0 && !serverStatusFilter && indexInPage === 0
                   }
+                  onCompare={
+                    onCompareRun && run.runId !== currentRunId
+                      ? () => onCompareRun(run.workflowId, run.runId)
+                      : undefined
+                  }
                   onOpen={() => onOpenExecution(run.workflowId, run.runId)}
                   run={run}
                   runHref={runUrl(run.runId)}
@@ -594,6 +604,7 @@ function ChainRunRow(props: {
   isFocused: boolean;
   isLast: boolean;
   isLatest: boolean;
+  onCompare?: () => void;
   onOpen: () => void;
   run: TemporalWorkflowExecution;
   runHref: string;
@@ -608,6 +619,7 @@ function ChainRunRow(props: {
     isFocused,
     isLast,
     isLatest,
+    onCompare,
     onOpen,
     run,
     runHref,
@@ -752,6 +764,22 @@ function ChainRunRow(props: {
           >
             <Copy />
           </Button>
+          {onCompare ? (
+            <Button
+              variant="ghost"
+              size="xs"
+              aria-label={`Compare with run ${run.runId}`}
+              title="Compare with current run"
+              className="h-6 gap-1 px-1.5 text-2xs text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
+              onClick={(event) => {
+                event.stopPropagation();
+                onCompare();
+              }}
+            >
+              <GitCompareArrows className="size-3" />
+              <span>Compare</span>
+            </Button>
+          ) : null}
         </div>
       </TableCell>
       <TableCell className={cellClassName}>
