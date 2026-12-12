@@ -268,6 +268,14 @@ export function usePopoverActions(actions: {
 
   const handleKeyDown = useCallback(
     (event: KeyboardEvent | ReactKeyboardEvent<HTMLElement>) => {
+      // While an input method (e.g. Japanese or Chinese input) is composing,
+      // Enter confirms the composition and Escape abandons it; neither may
+      // save or cancel the edit. Safari reports the confirming Enter after
+      // the composition ends, so keyCode 229 is checked as well.
+      if (isComposingKeyEvent(event)) {
+        return;
+      }
+
       if (
         (event.key === "Enter" || event.key === "Return") &&
         !event.shiftKey
@@ -338,6 +346,14 @@ export function usePopoverActions(actions: {
   );
 
   return { handleCancel, handleKeyDown, handleSave };
+}
+
+function isComposingKeyEvent(
+  event: KeyboardEvent | ReactKeyboardEvent<HTMLElement>,
+): boolean {
+  const nativeEvent = "nativeEvent" in event ? event.nativeEvent : event;
+
+  return nativeEvent.isComposing || nativeEvent.keyCode === 229;
 }
 
 /**

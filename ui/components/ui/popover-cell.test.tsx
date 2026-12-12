@@ -286,7 +286,14 @@ describe("PopoverCell", () => {
     return {
       input,
       openChanges,
-      pressKey(key: string, modifiers: { shiftKey?: boolean } = {}) {
+      pressKey(
+        key: string,
+        modifiers: {
+          isComposing?: boolean;
+          keyCode?: number;
+          shiftKey?: boolean;
+        } = {},
+      ) {
         let defaultPrevented = false;
 
         act(() => {
@@ -306,6 +313,42 @@ describe("PopoverCell", () => {
       unmount: () => act(() => root.unmount()),
     };
   }
+
+  it("ignores Enter, Escape and Tab while an input method is composing", async () => {
+    // PRS-1239: the Enter that confirms a Japanese or Chinese composition
+    // must not save the half-typed text, and Escape that abandons the
+    // composition must not cancel the edit.
+    const onNavigate = vi.fn();
+    const onSave = vi.fn(() => true);
+    const editor = await renderKeyboardEditor({ onNavigate, onSave });
+
+    // The browser's own handling of Enter (confirming the composition)
+    // must not be prevented.
+    expect(editor.pressKey("Enter", { isComposing: true, keyCode: 229 })).toBe(
+      false,
+    );
+    editor.pressKey("Escape", { isComposing: true, keyCode: 229 });
+    editor.pressKey("Tab", { isComposing: true, keyCode: 229 });
+
+    expect(onSave).not.toHaveBeenCalled();
+    expect(onNavigate).not.toHaveBeenCalled();
+    expect(editor.openChanges).toEqual([]);
+    expect(document.activeElement).toBe(editor.input);
+    editor.unmount();
+  });
+
+  it("ignores the keyCode 229 Enter Safari sends just after a composition ends", async () => {
+    const onSave = vi.fn(() => true);
+    const editor = await renderKeyboardEditor({ onSave });
+
+    expect(editor.pressKey("Enter", { keyCode: 229 })).toBe(false);
+    expect(onSave).not.toHaveBeenCalled();
+
+    // A plain Enter afterwards saves as usual.
+    expect(editor.pressKey("Enter")).toBe(true);
+    expect(onSave).toHaveBeenCalledTimes(1);
+    editor.unmount();
+  });
 
   it("keeps the editor open when the save is rejected", async () => {
     const editor = await renderKeyboardEditor({ onSave: () => "block" });

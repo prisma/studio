@@ -530,6 +530,13 @@ PostgreSQL user-defined enum arrays also persist through that same staged-edit f
 SQLite columns with date-like declared types (`date`, `datetime`, `timestamp`) are edited as text and stored as-is despite their NUMERIC affinity, matching how SQLite itself stores date strings.
 Numeric editing never writes `NaN`: input is only coerced to a number when it actually parses as one, and non-numeric text is passed through so SQLite NUMERIC-affinity columns keep it as text while stricter databases reject it with a clear error.
 
+## Multi-Line Text Editing
+
+Notes, descriptions, addresses and other text keep every line break when you edit them. Text columns (such as `text` and `varchar`) open in a box that grows with its content up to about a dozen lines, or less in a short window, and then scrolls, so long values are readable before you change them.
+`Enter` saves, `Shift+Enter` adds a new line, `Escape` cancels, and `Tab` / `Shift+Tab` save and move on, as in every other cell editor. A value with line breaks opens with the caret at the end, so a stray keystroke can't replace a whole note; single-line text opens fully selected, so typing replaces it.
+Line breaks you didn't touch are written back exactly as they were, including Windows-style `\r\n`, and a value you didn't change is never written back at all. Non-text types such as `uuid` keep a single-line input, unless their value already holds a line break (a PostgreSQL `xml` value, an untyped SQLite column), so a single-line box never drops one.
+While an input method (for example Japanese or Chinese input) is composing, `Enter` confirms the composition instead of saving the edit.
+
 ## Staged Multi-Cell Editing
 
 Existing rows can stage edits across multiple cells and rows before anything is written to the database.

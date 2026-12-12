@@ -1,0 +1,5 @@
+---
+"@prisma/studio-core": patch
+---
+
+Keep line breaks when editing text. Text cells now edit in a multi-line box that grows with its content and then scrolls, instead of a single-line input that silently removed every line break on save. `Enter` saves, `Shift+Enter` adds a line, line breaks you didn't touch are written back exactly as stored (including `\r\n`), and an unchanged value is never written back. The `Enter` that confirms an input-method composition (for example Japanese input) no longer saves the edit.

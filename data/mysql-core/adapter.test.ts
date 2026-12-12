@@ -1,4 +1,9 @@
-import { createPool, type Pool } from "mysql2/promise";
+import {
+  createPool,
+  type Pool,
+  type ResultSetHeader,
+  type RowDataPacket,
+} from "mysql2/promise";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import type { Adapter } from "../adapter";
@@ -389,6 +394,61 @@ describeMysql("mysql-core/adapter", () => {
           },
         ]
       `);
+    });
+  });
+
+  describe("update", () => {
+    it("stores multi-line text with its line breaks exactly", async () => {
+      // PRS-1239: the cell editor now submits line breaks (including CRLF)
+      // as typed; MySQL must store them byte for byte.
+      const multiLine = "line one\r\nline two\nline three\r\n";
+      const [inserted] = await pool.query<ResultSetHeader>(
+        "INSERT INTO animals (name) VALUES ('capybara')",
+      );
+      const id = inserted.insertId;
+
+      try {
+        const [introspectionError, introspection] = await adapter.introspect(
+          {},
+        );
+
+        expect(introspectionError).toBeNull();
+
+        const introspectedTable = Object.values(
+          introspection?.schemas ?? {},
+        ).find((schema) => schema.tables.animals)?.tables.animals;
+
+        if (!introspectedTable) {
+          throw new Error("Expected the animals table in introspection");
+        }
+
+        // The Vitess test server reports its shard database (`vt_studio_0`)
+        // in introspection, but only accepts the logical database name in
+        // queries, so write through the connection's own database.
+        const [[connection]] = await pool.query<RowDataPacket[]>(
+          "SELECT DATABASE() AS name",
+        );
+        const table = {
+          ...introspectedTable,
+          schema: String(connection?.name),
+        };
+
+        const [error] = await adapter.update(
+          { changes: { name: multiLine }, row: { id }, table },
+          {},
+        );
+
+        expect(error).toBeNull();
+
+        const [rows] = await pool.query<RowDataPacket[]>(
+          "SELECT name FROM animals WHERE id = ?",
+          [id],
+        );
+
+        expect(rows[0]?.name).toBe(multiLine);
+      } finally {
+        await pool.query("DELETE FROM animals WHERE id = ?", [id]);
+      }
     });
   });
 });
