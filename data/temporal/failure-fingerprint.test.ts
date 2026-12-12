@@ -76,4 +76,34 @@ describe("failure-fingerprint", () => {
     });
     expect(fp.originFrame).toBe("activities/stripe.ts:48 (chargeCard)");
   });
+
+  it("counts distinct runIds when one run has multiple retrying activities with the same fingerprint", () => {
+    const base: Omit<TemporalAttentionItem, "activityId"> = {
+      activityType: "chargeCard",
+      attempt: 3,
+      detail: "Attempt 3 · Stripe 503",
+      failure: {
+        message: "Stripe 503",
+        type: "StripeUnavailableError",
+      },
+      kind: "activity-retrying",
+      runId: "run-shared",
+      since: "2026-12-01T00:01:00.000Z",
+      startTime: "2026-12-01T00:00:00.000Z",
+      status: "Running",
+      taskQueue: "payments",
+      workflowId: "order-1",
+      workflowType: "OrderWorkflow",
+    };
+
+    const clusters = clusterAttentionItems([
+      { ...base, activityId: "act-1" },
+      { ...base, activityId: "act-2" },
+    ]);
+
+    expect(clusters).toHaveLength(1);
+    expect(clusters[0]!.count).toBe(1);
+    expect(clusters[0]!.itemCount).toBe(2);
+    expect(clusters[0]!.items).toHaveLength(2);
+  });
 });

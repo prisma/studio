@@ -1,8 +1,9 @@
 import type { AdapterIntrospectResult, Column, Table } from "../adapter";
+import { joinPayloadPath } from "./history-search";
 
 export interface CorrelatedDatabaseEntity {
   column: string;
-  /** JSON path inside the source value (e.g. `orderId` or `customer.id`), if matched inside a payload. */
+  /** Canonical payload path encoded with `joinPayloadPath`, if matched inside a payload. */
   jsonPath?: string;
   operator: "=";
   schema: string;
@@ -14,18 +15,26 @@ export interface CorrelatedDatabaseEntity {
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const INTEGER_RE = /^-?\d+$/;
+const INVARIANT_S_SINGULAR_RE =
+  /(?:^|_)(?:alias|atlas|bonus|bus|campus|canvas|focus|status|virus)$/;
+const ES_PLURAL_WORD_RE =
+  /(?:^|_)(?:alias|atlas|bonus|bus|campus|canvas|focus|status|virus)es$/;
 
 function singularize(name: string): string {
   const lower = name.toLowerCase();
+  if (INVARIANT_S_SINGULAR_RE.test(lower)) {
+    return lower;
+  }
   if (lower.endsWith("ies") && lower.length > 4) {
     return `${lower.slice(0, -3)}y`;
   }
   if (
-    lower.endsWith("ses") ||
+    lower.endsWith("sses") ||
     lower.endsWith("xes") ||
-    lower.endsWith("zes") ||
+    lower.endsWith("zzes") ||
     lower.endsWith("ches") ||
-    lower.endsWith("shes")
+    lower.endsWith("shes") ||
+    ES_PLURAL_WORD_RE.test(lower)
   ) {
     return lower.slice(0, -2);
   }
@@ -49,7 +58,12 @@ function isValueCompatibleWithColumn(value: unknown, column: Column): boolean {
   if (typeof value !== "string" && typeof value !== "number") {
     return false;
   }
-  const str = String(value).trim();
+  if (typeof value === "number" && !Number.isFinite(value)) {
+    return false;
+  }
+  // Do not trim: leading or trailing whitespace is significant in text keys
+  // (e.g. `"acme "` vs `"acme"` in PostgreSQL).
+  const str = String(value);
   if (str.length === 0 || str.length > 200) {
     return false;
   }
@@ -64,7 +78,7 @@ function isValueCompatibleWithColumn(value: unknown, column: Column): boolean {
     return INTEGER_RE.test(str);
   }
   if (group === "string") {
-    // Reject obvious URLs, JSON blobs, or whitespace-heavy prose as entity IDs.
+    // Reject obvious URLs, JSON blobs, or whitespace-containing strings as entity IDs.
     return !/\s/.test(str) && !str.includes("://");
   }
   return false;
@@ -76,10 +90,23 @@ interface TableTarget {
   table: Table;
 }
 
-function buildEntityIndex(introspection: AdapterIntrospectResult): {
+interface EntityIndex {
   byKeyName: Map<string, TableTarget[]>;
   byPrefix: Map<string, TableTarget[]>;
-} {
+}
+
+const entityIndexCache = new WeakMap<AdapterIntrospectResult, EntityIndex>();
+
+function fkTargetKey(schema: string, table: string, column: string): string {
+  return `${schema}\0${table}\0${column}`;
+}
+
+function buildEntityIndex(introspection: AdapterIntrospectResult): EntityIndex {
+  const cached = entityIndexCache.get(introspection);
+  if (cached) {
+    return cached;
+  }
+
   const byKeyName = new Map<string, TableTarget[]>();
   const byPrefix = new Map<string, TableTarget[]>();
 
@@ -101,6 +128,24 @@ function buildEntityIndex(introspection: AdapterIntrospectResult): {
       map.set(key, list);
     }
   };
+
+  // Collect all FK aliases in a single O(columns) schema pass.
+  const fkAliasesByTarget = new Map<string, string[]>();
+  for (const otherSchema of Object.values(introspection.schemas)) {
+    for (const otherTable of Object.values(otherSchema.tables)) {
+      for (const col of Object.values(otherTable.columns)) {
+        if (col.fkSchema && col.fkTable && col.fkColumn) {
+          const refKey = fkTargetKey(col.fkSchema, col.fkTable, col.fkColumn);
+          let aliases = fkAliasesByTarget.get(refKey);
+          if (!aliases) {
+            aliases = [];
+            fkAliasesByTarget.set(refKey, aliases);
+          }
+          aliases.push(normalizeIdentifier(col.name));
+        }
+      }
+    }
+  }
 
   for (const [schemaName, schema] of Object.entries(introspection.schemas)) {
     // Skip internal Postgres / Prisma migration tables.
@@ -137,23 +182,20 @@ function buildEntityIndex(introspection: AdapterIntrospectResult): {
         register(byPrefix, tableNorm, target);
       }
       // Also match explicit FK column names pointing to this PK.
-      for (const otherSchema of Object.values(introspection.schemas)) {
-        for (const otherTable of Object.values(otherSchema.tables)) {
-          for (const col of Object.values(otherTable.columns)) {
-            if (
-              col.fkSchema === schemaName &&
-              col.fkTable === table.name &&
-              col.fkColumn === pk.name
-            ) {
-              register(byKeyName, normalizeIdentifier(col.name), target);
-            }
-          }
+      const fkAliases = fkAliasesByTarget.get(
+        fkTargetKey(schemaName, table.name, pk.name),
+      );
+      if (fkAliases) {
+        for (const alias of fkAliases) {
+          register(byKeyName, alias, target);
         }
       }
     }
   }
 
-  return { byKeyName, byPrefix };
+  const index: EntityIndex = { byKeyName, byPrefix };
+  entityIndexCache.set(introspection, index);
+  return index;
 }
 
 /**
@@ -189,12 +231,23 @@ export function matchPayloadEntities(args: {
     results.push(entity);
   };
 
-  // 1. Match workflowId conventions like `order-42`, `order:42`, `orders/42`, `order_uuid`
-  const wfMatch = /^([a-z][a-z0-9_]{1,40})[-:/](.+)$/i.exec(workflowId.trim());
-  if (wfMatch) {
-    const prefixNorm = singularize(normalizeIdentifier(wfMatch[1]!));
-    const candidateId = wfMatch[2]!.trim();
-    const targets = byPrefix.get(prefixNorm) ?? [];
+  const lookupPrefixTargets = (rawPrefix: string): TableTarget[] => {
+    const normalized = normalizeIdentifier(rawPrefix);
+    const direct = byPrefix.get(normalized);
+    if (direct && direct.length > 0) {
+      return direct;
+    }
+    return byPrefix.get(singularize(normalized)) ?? [];
+  };
+
+  const tryEmitWorkflowIdMatch = (
+    rawPrefix: string,
+    candidateId: string,
+  ): boolean => {
+    const targets = lookupPrefixTargets(rawPrefix);
+    if (targets.length === 0) {
+      return false;
+    }
     if (targets.length === 1) {
       const target = targets[0]!;
       if (isValueCompatibleWithColumn(candidateId, target.column)) {
@@ -206,6 +259,36 @@ export function matchPayloadEntities(args: {
           table: target.table.name,
           value: candidateId,
         });
+      }
+    }
+    // Prefix matched a registered table (uniquely or ambiguously); stop searching.
+    return true;
+  };
+
+  // 1. Match workflowId conventions like `order-42`, `order:42`, `orders/42`, `order_42`, `purchase_order_42`, `order_uuid`
+  const explicitMatch = /^([a-z][a-z0-9_]{1,40})[-:/](.+)$/i.exec(workflowId);
+  const resolvedExplicit =
+    explicitMatch !== null &&
+    tryEmitWorkflowIdMatch(explicitMatch[1]!, explicitMatch[2]!);
+
+  if (!resolvedExplicit && workflowId.includes("_")) {
+    // Check underscore boundaries right-to-left so multi-word prefixes like
+    // `purchase_order` stay intact instead of splitting on an earlier `_`.
+    for (
+      let idx = workflowId.lastIndexOf("_");
+      idx > 0;
+      idx = workflowId.lastIndexOf("_", idx - 1)
+    ) {
+      const rawPrefix = workflowId.slice(0, idx);
+      if (!/^[a-z][a-z0-9_]{1,40}$/i.test(rawPrefix)) {
+        continue;
+      }
+      const candidateId = workflowId.slice(idx + 1);
+      if (candidateId.length === 0) {
+        continue;
+      }
+      if (tryEmitWorkflowIdMatch(rawPrefix, candidateId)) {
+        break;
       }
     }
   }
@@ -227,12 +310,12 @@ export function matchPayloadEntities(args: {
     }
     if (Array.isArray(node)) {
       for (let i = 0; i < Math.min(node.length, 20); i++) {
-        walk(node[i], source, `${path}[${i}]`, depth + 1);
+        walk(node[i], source, joinPayloadPath(path, i), depth + 1);
       }
       return;
     }
     for (const [key, val] of Object.entries(node as Record<string, unknown>)) {
-      const nextPath = path ? `${path}.${key}` : key;
+      const nextPath = joinPayloadPath(path, key);
       if (typeof val === "string" || typeof val === "number") {
         const keyNorm = normalizeIdentifier(key);
         const targets = byKeyName.get(keyNorm) ?? [];
@@ -246,7 +329,7 @@ export function matchPayloadEntities(args: {
               schema: target.schema,
               source,
               table: target.table.name,
-              value: String(val).trim(),
+              value: String(val),
             });
           }
         }

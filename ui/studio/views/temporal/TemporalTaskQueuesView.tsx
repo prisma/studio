@@ -446,6 +446,16 @@ function TaskQueueRow(props: {
   const listedNoun = countsClosedRuns ? "run" : "running run";
   const healthReason = queueHealthReason(queue, pollersSupported);
   const hasNoWorker = pollersSupported && queue.pollers.length === 0;
+  const addRateLabel =
+    typeof queue.tasksAddRate === "number" &&
+    Number.isFinite(queue.tasksAddRate)
+      ? queue.tasksAddRate.toFixed(1)
+      : null;
+  const dispatchRateLabel =
+    typeof queue.tasksDispatchRate === "number" &&
+    Number.isFinite(queue.tasksDispatchRate)
+      ? queue.tasksDispatchRate.toFixed(1)
+      : null;
 
   return (
     <>
@@ -482,9 +492,8 @@ function TaskQueueRow(props: {
                   countsClosedRuns
                   ? "Activities only"
                   : "Activities"}
-            {typeof queue.tasksAddRate === "number" ||
-            typeof queue.tasksDispatchRate === "number"
-              ? ` · ${(queue.tasksAddRate ?? 0).toFixed(1)}/${(queue.tasksDispatchRate ?? 0).toFixed(1)} /s`
+            {addRateLabel !== null || dispatchRateLabel !== null
+              ? ` · ${addRateLabel ?? "—"}/${dispatchRateLabel ?? "—"} /s`
               : ""}
             {typeof queue.approximateBacklogAgeMs === "number" &&
             queue.approximateBacklogAgeMs > 0

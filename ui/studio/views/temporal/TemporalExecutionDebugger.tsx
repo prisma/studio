@@ -222,6 +222,10 @@ export function TemporalExecutionDebugger(
     namespace,
     pageSize: 100,
     query: runsFilter,
+    sort:
+      capabilities?.nativeListOrder === "workflow-id"
+        ? { direction: "desc", field: "StartTime" }
+        : undefined,
   });
   const runsOfId = imported ? undefined : runsQuery.data?.executions;
   const hasMoreRuns = !imported && Boolean(runsQuery.data?.nextPageToken);
@@ -388,7 +392,7 @@ export function TemporalExecutionDebugger(
   const [rawFilter, setRawFilter] = useState("");
   const [hiddenEventTypes, setHiddenEventTypes] = useState<string[]>([]);
   const [historySearch, setHistorySearch] = useState("");
-  const [searchMatchIndex, setSearchMatchIndex] = useState(0);
+  const [searchMatchIndex, setSearchMatchIndex] = useState<number | null>(null);
   const [compareBaseline, setCompareBaseline] = useState<{
     runId: string;
     workflowId: string;
@@ -441,10 +445,54 @@ export function TemporalExecutionDebugger(
     { persistent: true },
   );
 
+  const showInspectorTab = (tab: InspectorTab) => {
+    setIsInspectorOpen(true);
+    setInspectorTab(tab);
+    // On a narrow page the inspector is under the history, out of view.
+    requestAnimationFrame(() =>
+      document
+        .getElementById("temporal-inspector-panel")
+        ?.scrollIntoView({ block: "nearest" }),
+    );
+  };
+
   const execution = data?.execution;
   const spans = useMemo(() => data?.spans ?? [], [data?.spans]);
   const rawEvents = useMemo(() => data?.rawEvents ?? [], [data?.rawEvents]);
+  const loadedEventIds = useMemo(
+    () => new Set(rawEvents.map((evt) => evt.eventId)),
+    [rawEvents],
+  );
   const totalDurationMs = data?.totalDurationMs ?? 1;
+
+  const revealRawEvent = (eventId: number) => {
+    const targetEvent = rawEvents.find((evt) => evt.eventId === eventId);
+    if (targetEvent) {
+      if (hiddenEventTypes.includes(targetEvent.eventType)) {
+        setHiddenEventTypes((prev) =>
+          prev.filter((type) => type !== targetEvent.eventType),
+        );
+      }
+      const q = rawFilter.trim().toLowerCase();
+      if (
+        q &&
+        !(
+          targetEvent.eventType.toLowerCase().includes(q) ||
+          String(targetEvent.eventId).includes(q) ||
+          JSON.stringify(targetEvent.attributes).toLowerCase().includes(q)
+        )
+      ) {
+        setRawFilter("");
+      }
+    }
+    setHistoryTab("raw");
+    setExpandedRawId(eventId);
+    requestAnimationFrame(() => {
+      document
+        .querySelector(`[data-temporal-event="${eventId}"]`)
+        ?.scrollIntoView({ block: "center" });
+    });
+  };
 
   const searchResult = useMemo(
     () =>
@@ -455,12 +503,12 @@ export function TemporalExecutionDebugger(
   );
   const searchMatches = searchResult?.matches ?? [];
   const clampedSearchIndex =
-    searchMatches.length > 0
+    searchMatches.length > 0 && searchMatchIndex !== null
       ? ((searchMatchIndex % searchMatches.length) + searchMatches.length) %
         searchMatches.length
-      : 0;
+      : null;
   const activeSearchMatch =
-    searchMatches.length > 0 ? searchMatches[clampedSearchIndex] : undefined;
+    clampedSearchIndex !== null ? searchMatches[clampedSearchIndex] : undefined;
 
   const jumpToSearchMatch = (nextIndex: number) => {
     if (searchMatches.length === 0) return;
@@ -474,16 +522,9 @@ export function TemporalExecutionDebugger(
       setHistoryTab("grouped");
       selectSpan(match.spanId);
     } else if (match.scope === "raw-event" && match.eventId !== undefined) {
-      setHistoryTab("raw");
-      setExpandedRawId(match.eventId);
-      requestAnimationFrame(() => {
-        document
-          .querySelector(`[data-temporal-event="${match.eventId}"]`)
-          ?.scrollIntoView({ block: "center" });
-      });
+      revealRawEvent(match.eventId);
     } else if (match.scope === "workflow") {
-      setIsInspectorOpen(true);
-      setInspectorTab("meta");
+      showInspectorTab("meta");
     }
   };
 
@@ -706,21 +747,26 @@ export function TemporalExecutionDebugger(
       target.focus();
     }
   };
-  const showInspectorTab = (tab: InspectorTab) => {
-    setIsInspectorOpen(true);
-    setInspectorTab(tab);
-    // On a narrow page the inspector is under the history, out of view.
-    requestAnimationFrame(() =>
-      document
-        .getElementById("temporal-inspector-panel")
-        ?.scrollIntoView({ block: "nearest" }),
-    );
-  };
+  const currentRunKey = `${workflowId}:${execution?.runId ?? runId ?? ""}`;
+  const dismissBanner = (key: string) =>
+    setDismissedBanners((prev) => (prev.includes(key) ? prev : [...prev, key]));
+  const isBannerDismissed = (key: string | null) =>
+    key !== null && dismissedBanners.includes(key);
   const pendingActivities = execution?.pendingActivities ?? [];
   const retryingActivities = pendingActivities.filter(
     (pa) => pa.lastFailure != null,
   );
-  const retryingActivity = retryingActivities[0] ?? null;
+  const retryKeyOf = (pa: TemporalPendingActivity) =>
+    `${currentRunKey}|retry|${pa.activityId}|${pa.attempt}|${pa.lastFailure?.message ?? ""}`;
+  const retryingActivityKeys = retryingActivities.map(retryKeyOf);
+  const undismissedRetryingActivities = retryingActivities.filter(
+    (pa) => !dismissedBanners.includes(retryKeyOf(pa)),
+  );
+  const isRetryBannerDismissed =
+    retryingActivityKeys.length > 0 &&
+    undismissedRetryingActivities.length === 0;
+  const retryingActivity =
+    undismissedRetryingActivities[0] ?? retryingActivities[0] ?? null;
   const extraRetryingCount = Math.max(0, retryingActivities.length - 1);
   const nextAttemptTime =
     retryingActivity?.nextAttemptScheduleTime &&
@@ -731,19 +777,11 @@ export function TemporalExecutionDebugger(
   const lastFailedSpan = failedSpans.at(-1) ?? null;
   const extraFailedSpanCount = Math.max(0, failedSpans.length - 1);
   const failedSpan = isRunning && !retryingActivity ? lastFailedSpan : null;
-  const currentRunKey = `${workflowId}:${execution?.runId ?? runId ?? ""}`;
-  const dismissBanner = (key: string) =>
-    setDismissedBanners((prev) => (prev.includes(key) ? prev : [...prev, key]));
-  const isBannerDismissed = (key: string | null) =>
-    key !== null && dismissedBanners.includes(key);
   const wftBannerKey = workflowTaskFailure
     ? `${currentRunKey}|wft|${workflowTaskFailure.eventId}|${workflowTaskFailure.cause}`
     : null;
   const failureBannerKey = data?.failure
     ? `${currentRunKey}|failure|${data.failure.type ?? ""}|${data.failure.message}`
-    : null;
-  const retryBannerKey = retryingActivity
-    ? `${currentRunKey}|retry|${retryingActivity.activityId}|${retryingActivity.attempt}|${retryingActivity.lastFailure?.message ?? ""}`
     : null;
   const failedSpanBannerKey = failedSpan
     ? `${currentRunKey}|span|${failedSpan.id}`
@@ -819,10 +857,29 @@ export function TemporalExecutionDebugger(
     }
   };
 
+  const canonicalInputArgs = useMemo<unknown[]>(
+    () =>
+      data?.inputArgs !== undefined
+        ? data.inputArgs
+        : data?.input === undefined
+          ? []
+          : Array.isArray(data.input)
+            ? (data.input as unknown[])
+            : [data.input],
+    [data?.input, data?.inputArgs],
+  );
+  const hasNonJsonInputArgs = useMemo(
+    () => containsPayloadMarker(canonicalInputArgs),
+    [canonicalInputArgs],
+  );
+  const startSnippetUnavailableReason = hasNonJsonInputArgs
+    ? "Original arguments contain binary or encoded payloads that could not be decoded."
+    : undefined;
+
   const handleCopyStartCli = async () => {
-    if (!execution || !data) return;
+    if (!execution || !data || hasNonJsonInputArgs) return;
     const cmd = buildTemporalCliStartCommand({
-      input: data.input,
+      input: canonicalInputArgs,
       memo: execution.memo,
       namespace,
       taskQueue: execution.taskQueue,
@@ -839,9 +896,9 @@ export function TemporalExecutionDebugger(
   };
 
   const handleCopyTsSdk = async () => {
-    if (!execution || !data) return;
+    if (!execution || !data || hasNonJsonInputArgs) return;
     const code = buildTsSdkStartSnippet({
-      input: data.input,
+      input: canonicalInputArgs,
       memo: execution.memo,
       namespace,
       taskQueue: execution.taskQueue,
@@ -874,22 +931,13 @@ export function TemporalExecutionDebugger(
 
   const handleClone = () => {
     if (!execution) return;
-    const rawArgs =
-      data?.inputArgs !== undefined
-        ? data.inputArgs
-        : data?.input === undefined
-          ? []
-          : Array.isArray(data.input)
-            ? data.input
-            : [data.input];
-    const hasNonJsonArgs = containsPayloadMarker(rawArgs);
-    if (hasNonJsonArgs) {
+    if (hasNonJsonInputArgs) {
       toast.info(
         "Original arguments contain binary or encoded payloads and were not pre-filled.",
       );
     }
     onClone({
-      args: hasNonJsonArgs ? [] : rawArgs,
+      args: hasNonJsonInputArgs ? [] : canonicalInputArgs,
       clonedFromWorkflowId: execution.workflowId,
       ...(Object.keys(execution.memo).length > 0
         ? { memo: execution.memo }
@@ -1016,18 +1064,34 @@ export function TemporalExecutionDebugger(
                   Copy Temporal CLI Command
                 </DropdownMenuItem>
                 <DropdownMenuItem
-                  disabled={!execution || !data}
+                  disabled={!execution || !data || hasNonJsonInputArgs}
+                  title={startSnippetUnavailableReason}
                   onClick={() => void handleCopyStartCli()}
                 >
                   <Terminal />
-                  Copy CLI Start Command
+                  <span className="flex flex-col">
+                    <span>Copy CLI Start Command</span>
+                    {hasNonJsonInputArgs ? (
+                      <span className="text-2xs text-muted-foreground">
+                        Unavailable for undecoded input
+                      </span>
+                    ) : null}
+                  </span>
                 </DropdownMenuItem>
                 <DropdownMenuItem
-                  disabled={!execution || !data}
+                  disabled={!execution || !data || hasNonJsonInputArgs}
+                  title={startSnippetUnavailableReason}
                   onClick={() => void handleCopyTsSdk()}
                 >
                   <Code2 />
-                  Copy TypeScript SDK Start
+                  <span className="flex flex-col">
+                    <span>Copy TypeScript SDK Start</span>
+                    {hasNonJsonInputArgs ? (
+                      <span className="text-2xs text-muted-foreground">
+                        Unavailable for undecoded input
+                      </span>
+                    ) : null}
+                  </span>
                 </DropdownMenuItem>
                 <DropdownMenuItem
                   disabled={!execution}
@@ -1319,19 +1383,12 @@ export function TemporalExecutionDebugger(
               attempt={execution.pendingWorkflowTask?.attempt}
               failure={workflowTaskFailure}
               isClosed={isClosed}
+              loadedEventIds={loadedEventIds}
               onCopyReplayTest={() => void handleCopyReplayTest()}
               onDismiss={() => {
                 if (wftBannerKey) dismissBanner(wftBannerKey);
               }}
-              onJumpToEvent={(eventId) => {
-                setHistoryTab("raw");
-                setExpandedRawId(eventId);
-                requestAnimationFrame(() => {
-                  document
-                    .querySelector(`[data-temporal-event="${eventId}"]`)
-                    ?.scrollIntoView({ block: "center" });
-                });
-              }}
+              onJumpToEvent={revealRawEvent}
             />
           ) : null}
 
@@ -1372,9 +1429,7 @@ export function TemporalExecutionDebugger(
                 </Button>
               </div>
             </div>
-          ) : !data.failure &&
-            retryingActivity &&
-            !isBannerDismissed(retryBannerKey) ? (
+          ) : !data.failure && retryingActivity && !isRetryBannerDismissed ? (
             <div
               className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-xs"
               data-testid="temporal-retry-callout"
@@ -1426,7 +1481,13 @@ export function TemporalExecutionDebugger(
                   className="size-7 text-muted-foreground hover:text-foreground"
                   aria-label="Dismiss retrying activity banner"
                   onClick={() => {
-                    if (retryBannerKey) dismissBanner(retryBannerKey);
+                    setDismissedBanners((prev) => {
+                      const next = new Set(prev);
+                      for (const key of retryingActivityKeys) {
+                        next.add(key);
+                      }
+                      return Array.from(next);
+                    });
                   }}
                 >
                   <X className="size-3.5" />
@@ -1618,15 +1679,19 @@ export function TemporalExecutionDebugger(
                           value={historySearch}
                           onChange={(e) => {
                             setHistorySearch(e.target.value);
-                            setSearchMatchIndex(0);
+                            setSearchMatchIndex(null);
                           }}
                           onKeyDown={(e) => {
                             if (e.key === "Enter" && searchMatches.length > 0) {
                               e.preventDefault();
                               jumpToSearchMatch(
-                                e.shiftKey
-                                  ? clampedSearchIndex - 1
-                                  : clampedSearchIndex + 1,
+                                clampedSearchIndex === null
+                                  ? e.shiftKey
+                                    ? searchMatches.length - 1
+                                    : 0
+                                  : e.shiftKey
+                                    ? clampedSearchIndex - 1
+                                    : clampedSearchIndex + 1,
                               );
                             }
                           }}
@@ -1634,17 +1699,19 @@ export function TemporalExecutionDebugger(
                           className="h-8 w-56 pl-7 pr-7 text-xs @max-lg:w-44"
                         />
                         {historySearch ? (
-                          <button
+                          <Button
                             type="button"
+                            variant="ghost"
+                            size="icon"
                             aria-label="Clear history search"
                             onClick={() => {
                               setHistorySearch("");
-                              setSearchMatchIndex(0);
+                              setSearchMatchIndex(null);
                             }}
-                            className="absolute right-1.5 rounded-sm p-0.5 text-muted-foreground hover:text-foreground"
+                            className="absolute right-1 size-6 text-muted-foreground hover:text-foreground"
                           >
                             <X className="size-3" />
-                          </button>
+                          </Button>
                         ) : null}
                       </div>
                       {historySearch.trim() ? (
@@ -1653,9 +1720,11 @@ export function TemporalExecutionDebugger(
                             className="font-mono text-2xs tabular-nums text-muted-foreground"
                             data-testid="temporal-history-search-count"
                           >
-                            {searchMatches.length > 0
-                              ? `${clampedSearchIndex + 1}/${searchMatches.length}`
-                              : "0 matches"}
+                            {searchMatches.length === 0
+                              ? "0 matches"
+                              : clampedSearchIndex === null
+                                ? `${searchMatches.length} ${searchMatches.length === 1 ? "match" : "matches"}`
+                                : `${clampedSearchIndex + 1}/${searchMatches.length}`}
                           </span>
                           <Button
                             variant="outline"
@@ -1664,7 +1733,11 @@ export function TemporalExecutionDebugger(
                             disabled={searchMatches.length === 0}
                             aria-label="Previous search match"
                             onClick={() =>
-                              jumpToSearchMatch(clampedSearchIndex - 1)
+                              jumpToSearchMatch(
+                                clampedSearchIndex === null
+                                  ? searchMatches.length - 1
+                                  : clampedSearchIndex - 1,
+                              )
                             }
                           >
                             <ArrowUp className="size-3" />
@@ -1676,7 +1749,11 @@ export function TemporalExecutionDebugger(
                             disabled={searchMatches.length === 0}
                             aria-label="Next search match"
                             onClick={() =>
-                              jumpToSearchMatch(clampedSearchIndex + 1)
+                              jumpToSearchMatch(
+                                clampedSearchIndex === null
+                                  ? 0
+                                  : clampedSearchIndex + 1,
+                              )
                             }
                           >
                             <ArrowDown className="size-3" />
@@ -2178,6 +2255,7 @@ export function TemporalExecutionDebugger(
                       correlatedEntities={correlatedEntities}
                       execution={execution}
                       onOpenExecution={onOpenExecution}
+                      searchStreamName={targetStream}
                       spans={spans}
                       streamsUrl={
                         typeof streamsUrl === "string" ? streamsUrl : undefined
@@ -2643,6 +2721,7 @@ function WorkflowTaskFailureCallout(props: {
   attempt?: number;
   failure: TemporalWorkflowTaskFailure;
   isClosed: boolean;
+  loadedEventIds: ReadonlySet<number>;
   onCopyReplayTest: () => void;
   onDismiss: () => void;
   onJumpToEvent: (eventId: number) => void;
@@ -2651,6 +2730,7 @@ function WorkflowTaskFailureCallout(props: {
     attempt,
     failure,
     isClosed,
+    loadedEventIds,
     onCopyReplayTest,
     onDismiss,
     onJumpToEvent,
@@ -2666,6 +2746,19 @@ function WorkflowTaskFailureCallout(props: {
     Boolean(failure.previousBuildId) &&
     Boolean(failure.workerBuildId) &&
     failure.previousBuildId !== failure.workerBuildId;
+  const isReferencedLoaded =
+    failure.referencedEventId !== undefined &&
+    loadedEventIds.has(failure.referencedEventId);
+  const isFailureEventLoaded =
+    failure.eventId !== undefined && loadedEventIds.has(failure.eventId);
+  const missingEventId =
+    failure.referencedEventId !== undefined && !isReferencedLoaded
+      ? failure.referencedEventId
+      : failure.referencedEventId === undefined &&
+          failure.eventId !== undefined &&
+          !isFailureEventLoaded
+        ? failure.eventId
+        : undefined;
 
   return (
     <div
@@ -2703,9 +2796,15 @@ function WorkflowTaskFailureCallout(props: {
             {failure.failure.message}
           </p>
         ) : null}
+        {missingEventId !== undefined ? (
+          <p className="text-2xs text-muted-foreground">
+            Event #{missingEventId} is not in the loaded history slice; download
+            the full history to inspect it.
+          </p>
+        ) : null}
       </div>
       <div className="flex items-center gap-1.5">
-        {failure.referencedEventId !== undefined ? (
+        {isReferencedLoaded && failure.referencedEventId !== undefined ? (
           <Button
             variant="outline"
             size="sm"
@@ -2713,7 +2812,7 @@ function WorkflowTaskFailureCallout(props: {
           >
             Jump to Event #{failure.referencedEventId}
           </Button>
-        ) : failure.eventId !== undefined ? (
+        ) : isFailureEventLoaded && failure.eventId !== undefined ? (
           <Button
             variant="outline"
             size="sm"

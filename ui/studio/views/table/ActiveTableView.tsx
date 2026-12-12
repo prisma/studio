@@ -148,6 +148,7 @@ export function ActiveTableView(_props: ViewProps) {
     searchParam,
     setPageIndexParam,
     setSearchParam,
+    temporalNsParam,
   } = useNavigation();
   const supportsFullTableSearch =
     adapter.capabilities?.fullTableSearch === true;
@@ -447,7 +448,7 @@ export function ActiveTableView(_props: ViewProps) {
       : `Open history for ${activeTable.schema}.${activeTable.name}`;
   }, [activeTable, hasPrismaWalStream, selectedRowHistoryClause]);
 
-  // Reverse jump from a selected Postgres row into Temporal Workflows matching its PK value.
+  // Reverse jump from a selected Postgres row into Temporal Workflows matching its single-column PK value.
   const selectedRowWorkflowUrl = useMemo(() => {
     if (!activeTable || !temporalUrl) {
       return null;
@@ -466,12 +467,13 @@ export function ActiveTableView(_props: ViewProps) {
     if (!row) {
       return null;
     }
-    const pkCol = Object.values(activeTable.columns)
-      .filter((col) => col.pkPosition !== null)
-      .sort((a, b) => (a.pkPosition ?? 0) - (b.pkPosition ?? 0))[0];
-    if (!pkCol) {
+    const pkCols = Object.values(activeTable.columns).filter(
+      (col) => col.pkPosition !== null,
+    );
+    if (pkCols.length !== 1) {
       return null;
     }
+    const pkCol = pkCols[0]!;
     const rawVal = row[pkCol.name];
     if (
       rawVal === null ||
@@ -482,10 +484,18 @@ export function ActiveTableView(_props: ViewProps) {
     }
     return createUrl({
       searchParam: String(rawVal).trim(),
+      ...(temporalNsParam ? { temporalNsParam } : {}),
       temporalSectionParam: "workflows",
       viewParam: "temporal",
     });
-  }, [activeTable, createUrl, rowSelectionState, rows, temporalUrl]);
+  }, [
+    activeTable,
+    createUrl,
+    rowSelectionState,
+    rows,
+    temporalNsParam,
+    temporalUrl,
+  ]);
   const cellSelectionRange = getCellSelectionRange(gridSelectionState);
   const hasSelectionExport = cellSelectionRange != null || selectedRowCount > 0;
   const deleteSelectionLabel = getDeleteSelectionLabel(selectedRowCount);

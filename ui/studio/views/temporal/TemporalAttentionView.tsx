@@ -258,6 +258,10 @@ export function TemporalAttentionView(props: {
   );
   const isPartialCheck = data ? data.checkedRunning < data.totalRunning : false;
 
+  const distinctRunCount = useMemo(
+    () => new Set(items.map(runKey)).size,
+    [items],
+  );
   // One run can have two problems; the summary counts runs.
   const openRunsByKey = useMemo(() => {
     const map = new Map<string, TemporalAttentionItem>();
@@ -368,7 +372,7 @@ export function TemporalAttentionView(props: {
   >(null);
   const clusters = useMemo(() => clusterAttentionItems(items), [items]);
   const hasDuplicateCluster = useMemo(
-    () => clusters.some((cluster) => cluster.count > 1),
+    () => clusters.some((cluster) => cluster.items.length > 1),
     [clusters],
   );
   const viewMode = chosenViewMode ?? (hasDuplicateCluster ? "grouped" : "flat");
@@ -503,17 +507,21 @@ export function TemporalAttentionView(props: {
                     </span>{" "}
                     distinct {clusters.length === 1 ? "issue" : "issues"} across{" "}
                     <span className="font-medium tabular-nums text-foreground">
-                      {items.length}
+                      {distinctRunCount}
                     </span>{" "}
-                    {items.length === 1 ? "run" : "runs"}
+                    {distinctRunCount === 1 ? "run" : "runs"}
                   </span>
                 </div>
                 {clusters.map((cluster: TemporalAttentionCluster) => {
                   const groupMeta = GROUPS.find((g) => g.kind === cluster.kind);
+                  const runCount = new Set(cluster.items.map(runKey)).size;
                   const isExpanded = expandedClusters.has(cluster.fingerprint);
                   const actionableItems = cluster.items.filter(
                     (i) => i.status === "Running" || i.status === "Paused",
                   );
+                  const selectableRunCount = new Set(
+                    actionableItems.map(runKey),
+                  ).size;
                   const workflowsHref = createUrl({
                     searchParam: `WorkflowType = "${cluster.workflowType.replaceAll('"', '\\"')}"`,
                     temporalNsParam: namespace,
@@ -542,8 +550,7 @@ export function TemporalAttentionView(props: {
                                 : ""}
                             </span>
                             <span className="rounded-sm bg-muted px-1.5 py-0.5 font-mono text-2xs tabular-nums text-foreground">
-                              {cluster.count}{" "}
-                              {cluster.count === 1 ? "run" : "runs"}
+                              {runCount} {runCount === 1 ? "run" : "runs"}
                             </span>
                             <span className="text-2xs text-muted-foreground">
                               {groupMeta?.title ?? cluster.kind}
@@ -576,13 +583,13 @@ export function TemporalAttentionView(props: {
                           >
                             Open Sample
                           </Button>
-                          {actionableItems.length > 0 ? (
+                          {selectableRunCount > 0 ? (
                             <Button
                               size="xs"
                               variant="outline"
                               onClick={() => toggleSelectGroup(actionableItems)}
                             >
-                              Select Cluster ({actionableItems.length})
+                              Select Cluster ({selectableRunCount})
                             </Button>
                           ) : null}
                           <Button size="xs" variant="ghost" asChild>
@@ -607,15 +614,19 @@ export function TemporalAttentionView(props: {
                                 key={`${runKey(item)}:${item.activityId ?? item.kind}`}
                                 className="flex items-center justify-between gap-2 text-2xs"
                               >
-                                <button
+                                <Button
                                   type="button"
-                                  className="truncate font-mono text-foreground hover:underline"
+                                  variant="link"
+                                  size="xs"
+                                  className="h-auto min-w-0 justify-start px-0 py-0 font-mono text-2xs font-normal text-foreground"
                                   onClick={() =>
                                     openFromList(item.workflowId, item.runId)
                                   }
                                 >
-                                  {item.workflowId}
-                                </button>
+                                  <span className="truncate">
+                                    {item.workflowId}
+                                  </span>
+                                </Button>
                                 <span className="shrink-0 text-muted-foreground">
                                   {item.attempt && item.attempt > 1
                                     ? `attempt ${item.attempt} · `

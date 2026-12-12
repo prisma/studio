@@ -13,9 +13,11 @@ import {
   TemporalStartSheet,
 } from "./TemporalStartSheet";
 
-const mutateAsync = vi.fn(() =>
-  Promise.resolve({ runId: "run-new", workflowId: "started" }),
-);
+const mutateAsync = vi.fn<
+  (
+    payload: Record<string, unknown>,
+  ) => Promise<{ runId: string; workflowId: string }>
+>(() => Promise.resolve({ runId: "run-new", workflowId: "started" }));
 const typeInputsArgs =
   vi.fn<(args: { enabled: boolean; workflowType: string }) => void>();
 
@@ -126,6 +128,7 @@ const facets: TemporalFacets = {
 
 describe("TemporalStartSheet", () => {
   let root: Root | undefined;
+  const onOpenChange = vi.fn();
   const onStarted = vi.fn();
 
   afterEach(() => {
@@ -151,7 +154,7 @@ describe("TemporalStartSheet", () => {
         <TemporalStartSheet
           facets={currentFacets}
           namespace="default"
-          onOpenChange={vi.fn()}
+          onOpenChange={onOpenChange}
           onStarted={onStarted}
           open={sheet.open ?? true}
           preset={sheet.preset}
@@ -459,5 +462,123 @@ describe("TemporalStartSheet", () => {
       "Could not start orderFulfillment: Workflow ID is already in use.",
     );
     expect(onStarted).not.toHaveBeenCalled();
+  });
+
+  it("ignores a slow start completion after the sheet closes and reopens", async () => {
+    let resolveStart!: (res: { runId: string; workflowId: string }) => void;
+    mutateAsync.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveStart = resolve;
+        }),
+    );
+
+    render();
+    type("temporal-start-type", "orderFulfillment");
+    type("temporal-start-id", "order-slow");
+
+    act(() => {
+      document
+        .querySelector<HTMLElement>('[data-testid="temporal-start-submit"]')!
+        .click();
+    });
+
+    render(facets, { open: false });
+    render(facets, { open: true });
+    onOpenChange.mockClear();
+
+    await act(async () => {
+      resolveStart({ runId: "run-old", workflowId: "order-slow" });
+      await Promise.resolve();
+    });
+
+    expect(onOpenChange).not.toHaveBeenCalledWith(false);
+    expect(onStarted).not.toHaveBeenCalled();
+  });
+
+  it("excludes Memo & Timeouts validation and payload fields when toggled off, preserving drafts", async () => {
+    render(facets, {
+      preset: {
+        args: [{ orderId: "ord_1" }],
+        clonedFromWorkflowId: "order-1",
+        memo: { source: "clone" },
+        taskQueue: "orders",
+        timeouts: { executionTimeoutSeconds: 600, runTimeoutSeconds: 120 },
+        workflowType: "orderFulfillment",
+      },
+    });
+
+    // Preset opens advanced options and populates draft values.
+    expect(field("temporal-start-exec-timeout").value).toBe("600");
+    expect(field("temporal-start-run-timeout").value).toBe("120");
+
+    // Make the memo invalid, then switch Memo & Timeouts off.
+    type("temporal-start-memo", "{bad json");
+    expect(
+      document.querySelector<HTMLButtonElement>(
+        '[data-testid="temporal-start-submit"]',
+      )!.disabled,
+    ).toBe(true);
+
+    act(() => {
+      document.getElementById("temporal-options-toggle")!.click();
+    });
+
+    // Turning the switch off clears the validation block and omits memo/timeouts from the request.
+    const submit = document.querySelector<HTMLButtonElement>(
+      '[data-testid="temporal-start-submit"]',
+    )!;
+    expect(submit.disabled).toBe(false);
+
+    await act(async () => {
+      submit.click();
+      await Promise.resolve();
+    });
+
+    expect(mutateAsync).toHaveBeenCalledTimes(1);
+    const payload = mutateAsync.mock.calls[0]![0];
+    expect(payload).not.toHaveProperty("memo");
+    expect(payload).not.toHaveProperty("workflowExecutionTimeoutSeconds");
+    expect(payload).not.toHaveProperty("workflowRunTimeoutSeconds");
+
+    // Switching back on restores the previous drafts.
+    act(() => {
+      document.getElementById("temporal-options-toggle")!.click();
+    });
+    expect(field("temporal-start-memo").value).toBe("{bad json");
+    expect(field("temporal-start-exec-timeout").value).toBe("600");
+    expect(field("temporal-start-run-timeout").value).toBe("120");
+  });
+
+  it("rejects fractional timeouts like 0.4 instead of submitting 0", () => {
+    render();
+    type("temporal-start-type", "orderFulfillment");
+    type("temporal-start-id", "order-timeout");
+
+    act(() => {
+      document.getElementById("temporal-options-toggle")!.click();
+    });
+
+    type("temporal-start-exec-timeout", "0.4");
+    expect(
+      document.querySelector<HTMLButtonElement>(
+        '[data-testid="temporal-start-submit"]',
+      )!.disabled,
+    ).toBe(true);
+
+    type("temporal-start-exec-timeout", "");
+    type("temporal-start-run-timeout", "0.4");
+    expect(
+      document.querySelector<HTMLButtonElement>(
+        '[data-testid="temporal-start-submit"]',
+      )!.disabled,
+    ).toBe(true);
+
+    type("temporal-start-run-timeout", "30");
+    expect(
+      document.querySelector<HTMLButtonElement>(
+        '[data-testid="temporal-start-submit"]',
+      )!.disabled,
+    ).toBe(false);
   });
 });

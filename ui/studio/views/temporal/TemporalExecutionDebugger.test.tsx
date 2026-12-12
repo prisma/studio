@@ -415,13 +415,7 @@ describe("TemporalExecutionDebugger", () => {
         .textContent,
     ).toContain("v1.0.0 → v2.0.0");
 
-    // Compare tab is unlocked for Completed runs too.
-    const compareBtn = [...container.querySelectorAll("button")].find(
-      (btn) => btn.textContent?.trim() === "Compare",
-    );
-    expect(compareBtn).toBeDefined();
-
-    // In-run search finds nested workflow payload values.
+    // In-run search finds nested workflow payload values and navigates to the first match on Enter.
     const searchInput = container.querySelector<HTMLInputElement>(
       'input[aria-label="Search run history and payloads"]',
     )!;
@@ -436,7 +430,31 @@ describe("TemporalExecutionDebugger", () => {
     expect(
       container.querySelector('[data-testid="temporal-history-search-count"]')!
         .textContent,
+    ).toBe("1 match");
+    act(() => {
+      searchInput.dispatchEvent(
+        new KeyboardEvent("keydown", { bubbles: true, key: "Enter" }),
+      );
+    });
+    expect(
+      container.querySelector('[data-testid="temporal-history-search-count"]')!
+        .textContent,
     ).toBe("1/1");
+
+    // Compare tab is unlocked and opens the comparison view on Completed runs too.
+    const compareBtn = [...container.querySelectorAll("button")].find(
+      (btn) => btn.textContent?.trim() === "Compare",
+    );
+    expect(compareBtn).toBeDefined();
+    expect(compareBtn!.disabled).toBe(false);
+    act(() => {
+      compareBtn!.click();
+    });
+    expect(
+      container.querySelector(
+        '[data-testid="temporal-compare-empty"], [data-testid="temporal-run-compare"]',
+      ),
+    ).not.toBeNull();
   });
 
   it("dismisses error banners per instance, reappears on new errors, and shows +N more for multiple retrying activities", () => {
@@ -523,25 +541,18 @@ describe("TemporalExecutionDebugger", () => {
       container.querySelector('[data-testid="temporal-retry-callout"]'),
     ).toBeNull();
 
-    // When a newer WFT failure or newer retry attempt arrives, the banners reappear.
-    const nextDetail = detailOf("order-multi", "run-multi");
-    nextDetail.workflowTaskFailure = {
+    // 1. Advance ONLY the Workflow Task failure: WFT banner reappears while dismissed retry banner stays hidden.
+    const wftUpdated = detailOf("order-multi", "run-multi");
+    wftUpdated.workflowTaskFailure = {
       cause: "NON_DETERMINISTIC_ERROR",
       eventId: 18,
       eventTime: "2026-11-22T10:01:00.000Z",
       failure: { message: "second mismatch", stackTrace: "" },
     };
-    nextDetail.execution.pendingActivities = [
-      {
-        activityId: "act-1",
-        activityType: "chargeCard",
-        attempt: 3,
-        lastFailure: { message: "gateway timeout", stackTrace: "" },
-        maximumAttempts: 5,
-        state: "Scheduled",
-      },
+    wftUpdated.execution.pendingActivities = [
+      ...detail.execution.pendingActivities,
     ];
-    detailMock.mockReturnValue({ data: nextDetail });
+    detailMock.mockReturnValue({ data: wftUpdated });
     rerender();
 
     expect(
@@ -549,8 +560,134 @@ describe("TemporalExecutionDebugger", () => {
     ).not.toBeNull();
     expect(
       container.querySelector('[data-testid="temporal-retry-callout"]'),
-    ).not.toBeNull();
+    ).toBeNull();
+
+    // 2. Advance the second retrying activity while the first stays unchanged: retry banner reappears.
+    const retryUpdated = detailOf("order-multi", "run-multi");
+    retryUpdated.workflowTaskFailure = wftUpdated.workflowTaskFailure;
+    retryUpdated.execution.pendingActivities = [
+      detail.execution.pendingActivities[0]!,
+      {
+        activityId: "act-2",
+        activityType: "syncErp",
+        attempt: 4,
+        lastFailure: { message: "503 unavailable", stackTrace: "" },
+        maximumAttempts: 5,
+        state: "Scheduled",
+      },
+    ];
+    detailMock.mockReturnValue({ data: retryUpdated });
+    rerender();
+
+    const reappearedRetryBanner = container.querySelector(
+      '[data-testid="temporal-retry-callout"]',
+    );
+    expect(reappearedRetryBanner).not.toBeNull();
+    expect(reappearedRetryBanner!.textContent).toContain("syncErp");
 
     act(() => root.unmount());
+  });
+
+  it("offers the loaded failure event and explains when a referenced event is omitted from truncated history", () => {
+    const detail = detailOf("order-trunc", "run-trunc");
+    detail.historyTruncated = true;
+    detail.workflowTaskFailure = {
+      cause: "NON_DETERMINISTIC_ERROR",
+      eventId: 3000,
+      eventTime: "2026-11-22T10:05:00.000Z",
+      failure: { message: "mismatch at event 1500", stackTrace: "" },
+      referencedEventId: 1500,
+    };
+    detail.rawEvents = [
+      {
+        attributes: {},
+        eventId: 3000,
+        eventTime: "2026-11-22T10:05:00.000Z",
+        eventType: "WorkflowTaskFailed",
+        offsetMs: 5000,
+      },
+    ];
+    detailMock.mockReturnValue({ data: detail });
+
+    const { container } = render("order-trunc");
+    const wftCallout = container.querySelector(
+      '[data-testid="temporal-wft-failure-callout"]',
+    )!;
+
+    expect(wftCallout.textContent).toContain("Event #1500");
+    expect(wftCallout.textContent).toContain("full history");
+    expect(wftCallout.textContent).not.toContain("Jump to Event #1500");
+    expect(wftCallout.textContent).toContain("Inspect Event #3000");
+  });
+
+  it("navigates to the first search match on first Enter and reveals raw matches hidden by raw text filter", () => {
+    const detail = detailOf("order-search", "run-search");
+    detail.rawEvents = [
+      {
+        attributes: { note: "needle-token-alpha" },
+        eventId: 10,
+        eventTime: "2026-11-22T10:00:01.000Z",
+        eventType: "MarkerRecorded",
+        offsetMs: 100,
+      },
+      {
+        attributes: { note: "needle-token-beta" },
+        eventId: 11,
+        eventTime: "2026-11-22T10:00:02.000Z",
+        eventType: "MarkerRecorded",
+        offsetMs: 200,
+      },
+    ];
+    detailMock.mockReturnValue({ data: detail });
+
+    const { container } = render("order-search");
+
+    // Switch to Raw Events and apply a raw filter that hides both matches.
+    act(() => {
+      [...container.querySelectorAll("button")]
+        .find((button) => button.textContent?.startsWith("Raw Events"))!
+        .click();
+    });
+    const rawFilterInput = container.querySelector<HTMLInputElement>(
+      'input[aria-label="Filter raw events"]',
+    )!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        window.HTMLInputElement.prototype,
+        "value",
+      )?.set?.call(rawFilterInput, "something-else");
+      rawFilterInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(container.querySelector('[data-temporal-event="10"]')).toBeNull();
+
+    // Type a query with 2 matches: counter shows "2 matches" until first navigation.
+    const searchInput = container.querySelector<HTMLInputElement>(
+      'input[aria-label="Search run history and payloads"]',
+    )!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        window.HTMLInputElement.prototype,
+        "value",
+      )?.set?.call(searchInput, "needle-token");
+      searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(
+      container.querySelector('[data-testid="temporal-history-search-count"]')!
+        .textContent,
+    ).toBe("2 matches");
+
+    // First Enter lands on match 1/2 (not 2/2) and clears the conflicting raw filter so event #10 renders.
+    act(() => {
+      searchInput.dispatchEvent(
+        new KeyboardEvent("keydown", { bubbles: true, key: "Enter" }),
+      );
+    });
+    expect(
+      container.querySelector('[data-testid="temporal-history-search-count"]')!
+        .textContent,
+    ).toBe("1/2");
+    expect(
+      container.querySelector('[data-temporal-event="10"]'),
+    ).not.toBeNull();
   });
 });

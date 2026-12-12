@@ -13,10 +13,13 @@ export interface FailureFingerprint {
 
 export interface TemporalAttentionCluster {
   activityType?: string;
+  /** Distinct workflow runs affected by this fingerprint cluster. */
   count: number;
   earliestTime: string;
   failure?: TemporalFailureInfo;
   fingerprint: string;
+  /** Total attention items grouped into this cluster (may exceed `count` when one run has multiple retrying activities). */
+  itemCount: number;
   items: TemporalAttentionItem[];
   kind: TemporalAttentionKind;
   label: string;
@@ -97,7 +100,10 @@ export function fingerprintFailure(args: {
 export function clusterAttentionItems(
   items: readonly TemporalAttentionItem[],
 ): TemporalAttentionCluster[] {
-  const byKey = new Map<string, TemporalAttentionCluster>();
+  const byKey = new Map<
+    string,
+    { cluster: TemporalAttentionCluster; runIds: Set<string> }
+  >();
 
   for (const item of items) {
     const computed =
@@ -116,27 +122,38 @@ export function clusterAttentionItems(
           });
 
     const itemTime = item.since ?? item.startTime;
-    const existing = byKey.get(computed.key);
-    if (!existing) {
+    const runKey = item.runId || item.workflowId;
+    const entry = byKey.get(computed.key);
+    if (!entry) {
+      const runIds = new Set<string>([runKey]);
       byKey.set(computed.key, {
-        ...(item.activityType ? { activityType: item.activityType } : {}),
-        count: 1,
-        earliestTime: itemTime,
-        ...(item.failure ? { failure: item.failure } : {}),
-        fingerprint: computed.key,
-        items: [item],
-        kind: item.kind,
-        label: computed.label,
-        latestTime: itemTime,
-        ...(computed.originFrame ? { originFrame: computed.originFrame } : {}),
-        sampleItem: item,
-        workflowType: item.workflowType,
+        cluster: {
+          ...(item.activityType ? { activityType: item.activityType } : {}),
+          count: runIds.size,
+          earliestTime: itemTime,
+          ...(item.failure ? { failure: item.failure } : {}),
+          fingerprint: computed.key,
+          itemCount: 1,
+          items: [item],
+          kind: item.kind,
+          label: computed.label,
+          latestTime: itemTime,
+          ...(computed.originFrame
+            ? { originFrame: computed.originFrame }
+            : {}),
+          sampleItem: item,
+          workflowType: item.workflowType,
+        },
+        runIds,
       });
       continue;
     }
 
+    const { cluster: existing, runIds } = entry;
     existing.items.push(item);
-    existing.count += 1;
+    existing.itemCount = existing.items.length;
+    runIds.add(runKey);
+    existing.count = runIds.size;
     if (Date.parse(itemTime) < Date.parse(existing.earliestTime)) {
       existing.earliestTime = itemTime;
     }
@@ -157,7 +174,7 @@ export function clusterAttentionItems(
     "long-running": 4,
   };
 
-  return Array.from(byKey.values()).sort((a, b) => {
+  return Array.from(byKey.values(), ({ cluster }) => cluster).sort((a, b) => {
     if (a.count !== b.count) {
       return b.count - a.count;
     }

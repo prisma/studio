@@ -303,4 +303,66 @@ describe("TemporalAttentionView", () => {
 
     act(() => root.unmount());
   });
+
+  it("counts distinct runs rather than items in grouped summary, cluster badge, and Select Cluster label", () => {
+    queries.attention = {
+      ...loaded,
+      data: {
+        ageMs: 0,
+        checkedRunning: 1,
+        items: [
+          {
+            activityId: "act-1",
+            activityType: "chargeCard",
+            attempt: 3,
+            detail: "timeout",
+            fingerprint: "fp-charge-timeout",
+            fingerprintLabel: "ChargeOrder · chargeCard · timeout",
+            kind: "retrying-activity",
+            runId: "run-same",
+            since: "2026-11-23T10:01:00.000Z",
+            startTime: "2026-11-23T10:00:00.000Z",
+            status: "Running",
+            taskQueue: "billing",
+            workflowId: "ord-same",
+            workflowType: "ChargeOrder",
+          },
+          {
+            activityId: "act-2",
+            activityType: "chargeCard",
+            attempt: 4,
+            detail: "timeout",
+            fingerprint: "fp-charge-timeout",
+            fingerprintLabel: "ChargeOrder · chargeCard · timeout",
+            kind: "retrying-activity",
+            runId: "run-same",
+            since: "2026-11-23T10:02:00.000Z",
+            startTime: "2026-11-23T10:00:00.000Z",
+            status: "Running",
+            taskQueue: "billing",
+            workflowId: "ord-same",
+            workflowType: "ChargeOrder",
+          },
+        ],
+        totalRunning: 1,
+      },
+    };
+
+    const { container, root } = render();
+    const clustersContainer = container.querySelector(
+      '[data-testid="temporal-attention-clusters"]',
+    )!;
+    expect(clustersContainer.textContent).toContain(
+      "1 distinct issue across 1 run",
+    );
+    expect(clustersContainer.textContent).not.toContain("2 runs");
+
+    const cluster = container.querySelector(
+      '[data-testid="temporal-attention-cluster"]',
+    )!;
+    expect(cluster.textContent).toContain("1 run");
+    expect(cluster.textContent).toContain("Select Cluster (1)");
+
+    act(() => root.unmount());
+  });
 });

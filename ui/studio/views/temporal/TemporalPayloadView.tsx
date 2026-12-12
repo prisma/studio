@@ -1,6 +1,7 @@
 import { ArrowUpRight, ChevronRight } from "lucide-react";
 import { Fragment, useEffect, useState } from "react";
 
+import { joinPayloadPath } from "@/data/temporal";
 import { cn } from "@/ui/lib/utils";
 
 /** Nested objects and arrays this deep start open; deeper ones start folded. */
@@ -17,10 +18,20 @@ function isContainer(value: unknown): value is Container {
   return typeof value === "object" && value !== null;
 }
 
-function entriesOf(value: Container): Array<[string, unknown]> {
+function entriesOf(
+  value: Container,
+): Array<{ displayName: string; segment: string | number; value: unknown }> {
   return Array.isArray(value)
-    ? value.map((item, index) => [String(index), item])
-    : Object.entries(value);
+    ? value.map((item, index) => ({
+        displayName: String(index),
+        segment: index,
+        value: item,
+      }))
+    : Object.entries(value).map(([key, item]) => ({
+        displayName: key,
+        segment: key,
+        value: item,
+      }));
 }
 
 /** "3 fields" or "2 items": what a folded object or array holds. */
@@ -32,6 +43,60 @@ export function payloadSizeText(value: Container): string {
     : `${count} ${count === 1 ? "field" : "fields"}`;
 }
 
+/**
+ * Finds case-insensitive ranges of `needle` mapped back to UTF-16 offsets in
+ * the original `text`, handling characters whose lowercase form changes length
+ * (such as `İ` -> `i\u0307`) as well as surrogate pairs.
+ */
+function findCaseInsensitiveRanges(
+  text: string,
+  needle: string,
+): Array<[number, number]> {
+  const needleLower = needle.toLowerCase();
+  if (!needleLower) {
+    return [];
+  }
+
+  let folded = "";
+  const startMap: number[] = [];
+  const endMap: number[] = [];
+  for (let i = 0; i < text.length; ) {
+    const cp = text.codePointAt(i)!;
+    const step = cp > 0xffff ? 2 : 1;
+    const lowerPart = text.slice(i, i + step).toLowerCase();
+    for (let k = 0; k < lowerPart.length; k++) {
+      startMap.push(i);
+      endMap.push(i + step);
+    }
+    folded += lowerPart;
+    i += step;
+  }
+
+  const ranges: Array<[number, number]> = [];
+  let foldedCursor = 0;
+  let origCursor = 0;
+  while (foldedCursor <= folded.length - needleLower.length) {
+    const matchIdx = folded.indexOf(needleLower, foldedCursor);
+    if (matchIdx === -1) {
+      break;
+    }
+    const matchEndIdx = matchIdx + needleLower.length - 1;
+    const origStart = startMap[matchIdx]!;
+    const origEnd = endMap[matchEndIdx]!;
+    if (origStart >= origCursor) {
+      ranges.push([origStart, origEnd]);
+      origCursor = origEnd;
+    }
+    let nextFolded = matchIdx + needleLower.length;
+    while (nextFolded < startMap.length && startMap[nextFolded]! < origEnd) {
+      nextFolded++;
+    }
+    foldedCursor = nextFolded;
+  }
+
+  return ranges;
+}
+
 /** Highlights case-insensitive occurrences of `query` inside `text`. */
 function highlightMatches(
   text: string,
@@ -41,18 +106,19 @@ function highlightMatches(
   if (!needle) {
     return withBreakPoints(text);
   }
-  const lower = text.toLowerCase();
-  const needleLower = needle.toLowerCase();
+  const ranges = findCaseInsensitiveRanges(text, needle);
+  if (ranges.length === 0) {
+    return withBreakPoints(text);
+  }
   const parts: React.ReactNode[] = [];
   let cursor = 0;
-  let matchIdx = lower.indexOf(needleLower, cursor);
   let key = 0;
 
-  while (matchIdx !== -1) {
-    if (matchIdx > cursor) {
+  for (const [start, end] of ranges) {
+    if (start > cursor) {
       parts.push(
         <Fragment key={key++}>
-          {withBreakPoints(text.slice(cursor, matchIdx))}
+          {withBreakPoints(text.slice(cursor, start))}
         </Fragment>,
       );
     }
@@ -61,11 +127,10 @@ function highlightMatches(
         key={key++}
         className="rounded-xs bg-amber-500/25 px-0.5 text-foreground"
       >
-        {text.slice(matchIdx, matchIdx + needle.length)}
+        {text.slice(start, end)}
       </mark>,
     );
-    cursor = matchIdx + needle.length;
-    matchIdx = lower.indexOf(needleLower, cursor);
+    cursor = end;
   }
 
   if (cursor < text.length) {
@@ -74,7 +139,7 @@ function highlightMatches(
     );
   }
 
-  return parts.length > 0 ? parts : withBreakPoints(text);
+  return parts;
 }
 
 /** Lets a long ID such as `inv_demo_2992660` wrap after `_`, `-`, `.`, `/`, `:` or `@` rather than mid-word. */
@@ -142,17 +207,6 @@ function ScalarValue(props: {
   );
 }
 
-function joinFieldPath(
-  parentPath: string,
-  name: string,
-  isArrayParent: boolean,
-): string {
-  if (isArrayParent) {
-    return `${parentPath}[${name}]`;
-  }
-  return parentPath ? `${parentPath}.${name}` : name;
-}
-
 function Fields(props: {
   depth: number;
   entityLinksByPath?: ReadonlyMap<string, PayloadEntityLink>;
@@ -174,17 +228,17 @@ function Fields(props: {
 
   return (
     <dl className="grid grid-cols-[minmax(6ch,max-content)_minmax(min(18ch,50%),1fr)] items-baseline gap-x-3 gap-y-1">
-      {entries.map(([name, value]) => {
-        const fieldPath = joinFieldPath(props.path, name, isArrayParent);
+      {entries.map(({ displayName, segment, value }) => {
+        const fieldPath = joinPayloadPath(props.path, segment);
         return (
           <Field
-            key={name}
+            key={fieldPath}
             depth={props.depth}
             entityLinksByPath={props.entityLinksByPath}
             fieldPath={fieldPath}
             forceOpenPaths={props.forceOpenPaths}
             highlightQuery={props.highlightQuery}
-            name={name}
+            name={displayName}
             value={value}
           />
         );
@@ -212,13 +266,14 @@ function Field(props: {
     value,
   } = props;
   const shouldForceOpen = forceOpenPaths?.has(fieldPath) ?? false;
+  const searchKey = highlightQuery ?? forceOpenPaths;
   const [isOpen, setIsOpen] = useState(depth < OPEN_DEPTH || shouldForceOpen);
 
   useEffect(() => {
     if (shouldForceOpen) {
       setIsOpen(true);
     }
-  }, [shouldForceOpen]);
+  }, [searchKey, shouldForceOpen]);
 
   if (!isContainer(value) || entriesOf(value).length === 0) {
     return (

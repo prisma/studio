@@ -289,18 +289,7 @@ function raceWithSignal<T>(
 
 const MAX_CODEC_BATCH_ITEMS = 250;
 const MAX_CODEC_BATCH_BYTES = 4 * 1024 * 1024;
-
-function estimateWirePayloadBytes(item: WirePayload): number {
-  let bytes = (item.data?.length ?? 0) + 128;
-
-  if (item.metadata) {
-    for (const [key, value] of Object.entries(item.metadata)) {
-      bytes += key.length + value.length + 8;
-    }
-  }
-
-  return bytes;
-}
+const CODEC_ENVELOPE_BYTES = Buffer.byteLength('{"payloads":[]}', "utf8");
 
 async function callCodecChunk(
   config: TemporalCodecConfig,
@@ -308,9 +297,18 @@ async function callCodecChunk(
   namespace: string,
   wirePayloads: WirePayload[],
   options?: CallCodecOptions,
+  serializedBody?: string,
 ): Promise<RawTemporalPayload[]> {
   if (options?.signal?.aborted) {
     throw abortReason(options.signal);
+  }
+
+  const bodyText = serializedBody ?? JSON.stringify({ payloads: wirePayloads });
+  const bodyBytes = Buffer.byteLength(bodyText, "utf8");
+  if (bodyBytes > MAX_CODEC_BATCH_BYTES) {
+    throw new Error(
+      `The codec ${direction} request body (${bodyBytes.toLocaleString("en-US")} bytes) exceeds the ${MAX_CODEC_BATCH_BYTES.toLocaleString("en-US")}-byte Codec Server limit`,
+    );
   }
 
   const requestUrl = `${config.endpoint.replace(/\/+$/, "")}/${direction}`;
@@ -319,7 +317,7 @@ async function callCodecChunk(
     ? AbortSignal.any([options.signal, timeoutSignal])
     : timeoutSignal;
   const response = await fetch(requestUrl, {
-    body: JSON.stringify({ payloads: wirePayloads }),
+    body: bodyText,
     headers: {
       "content-type": "application/json",
       "x-namespace": namespace,
@@ -391,10 +389,23 @@ export async function callCodec(
     return [];
   }
 
-  const wire = payloads.map(toWire);
+  const wireEntries = payloads.map((raw) => {
+    const item = toWire(raw);
+    const json = JSON.stringify(item);
+    const bytes = Buffer.byteLength(json, "utf8");
+    const singleRequestBytes = CODEC_ENVELOPE_BYTES + bytes;
+    if (singleRequestBytes > MAX_CODEC_BATCH_BYTES) {
+      throw new Error(
+        `A single ${direction} payload (${singleRequestBytes.toLocaleString("en-US")} bytes serialized) exceeds the ${MAX_CODEC_BATCH_BYTES.toLocaleString("en-US")}-byte Codec Server limit`,
+      );
+    }
+    return { bytes, item, json };
+  });
+
   const results: RawTemporalPayload[] = [];
   let batch: WirePayload[] = [];
-  let batchBytes = 0;
+  let batchJson: string[] = [];
+  let batchBytes = CODEC_ENVELOPE_BYTES;
 
   const flush = async () => {
     if (batch.length === 0) {
@@ -407,6 +418,7 @@ export async function callCodec(
       namespace,
       batch,
       options,
+      `{"payloads":[${batchJson.join(",")}]}`,
     );
 
     for (const decodedPayload of chunk) {
@@ -414,20 +426,22 @@ export async function callCodec(
     }
 
     batch = [];
-    batchBytes = 0;
+    batchJson = [];
+    batchBytes = CODEC_ENVELOPE_BYTES;
   };
 
-  for (const item of wire) {
-    const itemBytes = estimateWirePayloadBytes(item);
+  for (const entry of wireEntries) {
+    const addedBytes = batch.length === 0 ? entry.bytes : entry.bytes + 1;
     if (
       batch.length > 0 &&
       (batch.length >= MAX_CODEC_BATCH_ITEMS ||
-        batchBytes + itemBytes > MAX_CODEC_BATCH_BYTES)
+        batchBytes + addedBytes > MAX_CODEC_BATCH_BYTES)
     ) {
       await flush();
     }
-    batch.push(item);
-    batchBytes += itemBytes;
+    batch.push(entry.item);
+    batchJson.push(entry.json);
+    batchBytes += batch.length === 1 ? entry.bytes : entry.bytes + 1;
   }
 
   await flush();

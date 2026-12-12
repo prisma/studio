@@ -73,6 +73,7 @@ export function computeRunMetering(
     if (n <= 0) return;
     counts[kind] = (counts[kind] ?? 0) + n;
   };
+  const localActivityTasks = new Set<string>();
 
   for (const evt of detail.rawEvents) {
     switch (evt.eventType) {
@@ -109,7 +110,19 @@ export function computeRunMetering(
           markerName === "core_local_activity" ||
           markerName === "LocalActivity"
         ) {
-          add("local_activity", 1);
+          // Temporal Cloud bills one action per Workflow Task completion that
+          // records one or more local activity markers.
+          const wftCompletedId = evt.attributes.workflowTaskCompletedEventId;
+          const taskKey =
+            wftCompletedId !== undefined &&
+            wftCompletedId !== null &&
+            String(wftCompletedId).trim() !== ""
+              ? `wft:${String(wftCompletedId).trim()}`
+              : `evt:${evt.eventId}`;
+          if (!localActivityTasks.has(taskKey)) {
+            localActivityTasks.add(taskKey);
+            add("local_activity", 1);
+          }
         }
         break;
       }

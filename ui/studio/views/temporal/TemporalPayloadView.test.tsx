@@ -2,6 +2,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { joinPayloadPath } from "@/data/temporal";
+
 import { payloadSizeText, TemporalPayloadView } from "./TemporalPayloadView";
 
 (
@@ -93,6 +95,12 @@ describe("TemporalPayloadView", () => {
     const container = document.createElement("div");
     document.body.appendChild(container);
     const root = createRoot(container);
+    mountedRoots.push(root);
+
+    const pathA = joinPayloadPath("", "a");
+    const pathAB = joinPayloadPath(pathA, "b");
+    const pathABC = joinPayloadPath(pathAB, "c");
+    const pathOrderId = joinPayloadPath(pathABC, "orderId");
 
     act(() => {
       root.render(
@@ -100,12 +108,12 @@ describe("TemporalPayloadView", () => {
           entityLinksByPath={
             new Map([
               [
-                "a.b.c.orderId",
+                pathOrderId,
                 { href: "#view=table&table=orders", label: "orders.id" },
               ],
             ])
           }
-          forceOpenPaths={new Set(["a", "a.b", "a.b.c"])}
+          forceOpenPaths={new Set([pathA, pathAB, pathABC])}
           highlightQuery="ord_99"
           value={{ a: { b: { c: { orderId: "ord_9912" } } } }}
         />,
@@ -118,7 +126,123 @@ describe("TemporalPayloadView", () => {
     );
     expect(chip).not.toBeNull();
     expect(chip!.textContent).toContain("orders.id");
+  });
 
-    act(() => root.unmount());
+  it("maps case-insensitive highlights back to original offsets when lowercasing changes length", () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mountedRoots.push(root);
+
+    act(() => {
+      root.render(<TemporalPayloadView highlightQuery="x" value="İx" />);
+    });
+
+    expect(container.querySelector("mark")?.textContent).toBe("x");
+    expect(container.textContent).toBe("İx");
+
+    act(() => {
+      root.render(<TemporalPayloadView highlightQuery="İ" value="İx" />);
+    });
+
+    expect(container.querySelector("mark")?.textContent).toBe("İ");
+    expect(container.textContent).toBe("İx");
+  });
+
+  it("keeps literal JSON keys with dots distinct from nested paths", () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mountedRoots.push(root);
+
+    const nestedOrderPath = joinPayloadPath(
+      joinPayloadPath("", "a"),
+      "orderId",
+    );
+
+    act(() => {
+      root.render(
+        <TemporalPayloadView
+          entityLinksByPath={
+            new Map([
+              [
+                nestedOrderPath,
+                {
+                  href: "#view=table&table=orders&id=ord_99",
+                  label: "orders.id",
+                },
+              ],
+            ])
+          }
+          value={{ a: { orderId: "ord_99" }, "a.orderId": "other" }}
+        />,
+      );
+    });
+
+    const chips = container.querySelectorAll(
+      '[data-testid="temporal-entity-chip"]',
+    );
+    expect(chips).toHaveLength(1);
+    expect(chips[0]!.parentElement?.textContent).toContain("ord_99");
+    expect(chips[0]!.parentElement?.textContent).not.toContain("other");
+  });
+
+  it("reopens a collapsed forced branch when the search changes while preserving manual collapse during the same search", () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mountedRoots.push(root);
+
+    const pathA = joinPayloadPath("", "a");
+    const pathAB = joinPayloadPath(pathA, "b");
+    const pathABC = joinPayloadPath(pathAB, "c");
+    const payload = { a: { b: { c: { first: "alpha", second: "beta" } } } };
+
+    act(() => {
+      root.render(
+        <TemporalPayloadView
+          forceOpenPaths={new Set([pathA, pathAB, pathABC])}
+          highlightQuery="alpha"
+          value={payload}
+        />,
+      );
+    });
+
+    expect(container.textContent).toContain("alpha");
+
+    // Collapse branch `c` during the current search.
+    const cToggle = [...container.querySelectorAll("button")].find((btn) =>
+      btn.textContent?.startsWith("c"),
+    )!;
+    act(() => {
+      cToggle.click();
+    });
+    expect(cToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(container.textContent).not.toContain("alpha");
+
+    // Re-rendering with the same search query (e.g. live poll) keeps it collapsed.
+    act(() => {
+      root.render(
+        <TemporalPayloadView
+          forceOpenPaths={new Set([pathA, pathAB, pathABC])}
+          highlightQuery="alpha"
+          value={payload}
+        />,
+      );
+    });
+    expect(cToggle.getAttribute("aria-expanded")).toBe("false");
+
+    // Searching for another leaf under the same branch reopens it.
+    act(() => {
+      root.render(
+        <TemporalPayloadView
+          forceOpenPaths={new Set([pathA, pathAB, pathABC])}
+          highlightQuery="beta"
+          value={payload}
+        />,
+      );
+    });
+    expect(cToggle.getAttribute("aria-expanded")).toBe("true");
+    expect(container.textContent).toContain("beta");
   });
 });

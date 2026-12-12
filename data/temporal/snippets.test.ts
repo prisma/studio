@@ -36,18 +36,33 @@ describe("snippets", () => {
       input: { id: 1 },
       namespace: "prod",
       taskQueue: "orders",
-      timeouts: { runTimeoutSeconds: 120 },
+      timeouts: { runTimeoutSeconds: 120, taskTimeoutSeconds: 30 },
       workflowId: "order-1",
       workflowType: "OrderWorkflow",
     });
     expect(tsStart).toContain('client.workflow.start("OrderWorkflow"');
     expect(tsStart).toContain('"workflowRunTimeout": "120s"');
+    expect(tsStart).toContain('"workflowTaskTimeout": "30s"');
+
+    const tsStartNoTaskTimeout = buildTsSdkStartSnippet({
+      input: { id: 1 },
+      namespace: "prod",
+      taskQueue: "orders",
+      timeouts: { runTimeoutSeconds: 120 },
+      workflowId: "order-1",
+      workflowType: "OrderWorkflow",
+    });
+    expect(tsStartNoTaskTimeout).not.toContain("workflowTaskTimeout");
 
     const replay = buildTsReplayTestSnippet({
       runId: "12345678-aaaa-bbbb-cccc-1234567890ab",
       workflowId: "order-1",
       workflowType: "OrderWorkflow",
     });
+    expect(replay).toContain('import { createRequire } from "node:module";');
+    expect(replay).toContain(
+      'createRequire(import.meta.url).resolve("./workflows")',
+    );
     expect(replay).toContain("Worker.runReplayHistory");
     expect(replay).toContain("order-1-12345678.history.json");
   });

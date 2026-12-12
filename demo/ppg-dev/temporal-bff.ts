@@ -792,8 +792,53 @@ const CLOSED_QUERY =
   'ExecutionStatus IN ("Completed", "Failed", "Canceled", "Terminated", "ContinuedAsNew", "TimedOut")';
 const SORTED_OFFSET_TOKEN = /^offset:(\d+)$/;
 const SORTED_SNAPSHOT_TOKEN = /^sorted:([^:]+):(\d+)$/;
+const PROMOTED_SEARCH_TOKEN = /^promoted:([^:]+)$/;
 const SORTED_SNAPSHOT_MAX_KEPT = 16;
+const PROMOTED_SEARCH_MAX_KEPT = 32;
 const SORTED_SNAPSHOT_TTL_MS = 5 * 60_000;
+const FULL_HISTORY_MAX_PAGES = 60;
+const PLAIN_SEARCH_FILTER =
+  /^(?:WorkflowId\s+STARTS_WITH\s+"((?:[^"\\]|\\.)+)"\s+OR\s+WorkflowType\s+STARTS_WITH\s+"\1"\s+OR\s+RunId\s+STARTS_WITH\s+"\1"|\(\s*WorkflowId\s+STARTS_WITH\s+"((?:[^"\\]|\\.)+)"\s+OR\s+WorkflowType\s+STARTS_WITH\s+"\2"\s+OR\s+RunId\s+STARTS_WITH\s+"\2"\s*\))$/;
+
+function stripFilterStringLiterals(query: string): string {
+  let out = "";
+  let i = 0;
+  while (i < query.length) {
+    const ch = query[i]!;
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      i++;
+      while (i < query.length) {
+        const cur = query[i]!;
+        if (cur === "\\" && i + 1 < query.length) {
+          i += 2;
+          continue;
+        }
+        if (cur === quote) {
+          if (query[i + 1] === quote) {
+            i += 2;
+            continue;
+          }
+          i++;
+          break;
+        }
+        i++;
+      }
+      out += '""';
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
+function hasExecutionStatusPredicate(query: string): boolean {
+  const stripped = stripFilterStringLiterals(query);
+  return /(?:^|[^A-Za-z0-9_`])(?:`ExecutionStatus`|ExecutionStatus)\s*(?:=|!=|<>|(?:[Nn][Oo][Tt]\s+)?[Ii][Nn]\b|[Ii][Ss]\s+(?:[Nn][Oo][Tt]\s+)?[Nn][Uu][Ll][Ll]\b)/.test(
+    stripped,
+  );
+}
 const MATCHING_RUNS_MAX_PAGES = 50;
 const MATCHING_RUNS_DEADLINE_MS = 20_000;
 const ATTENTION_DESCRIBE_BUDGET_MS = 20_000;
@@ -862,6 +907,7 @@ interface Remembered<T> {
 }
 
 interface RememberedEntry {
+  backgroundRefresh?: Promise<Remembered<unknown>>;
   lastError?: unknown;
   lastFailedAt?: number;
   latest?: Remembered<unknown>;
@@ -1053,11 +1099,22 @@ export class TemporalGrpcBffClient {
       takenAt: number;
     }
   >();
+  #promotedSearchCursors = new Map<
+    string,
+    {
+      nativePageToken?: Uint8Array;
+      overflow: TemporalWorkflowExecution[];
+      promotedKeys: Set<string>;
+      takenAt: number;
+    }
+  >();
   #historyCache = new Map<string, CachedRunHistory>();
   /** Permanent cache of immutable close-event failure info by `${namespace}\n${runId}`. */
   #closedFailureCache = new Map<string, TemporalFailureInfo | null>();
   /** Static Schedule metadata `(taskQueue, overlapPolicy)` lazily filled and invalidated on write. */
   #scheduleMetaCache = new Map<string, CachedScheduleMeta>();
+  /** Monotonic counter bumped on schedule mutations so pre-edit DescribeSchedule results are never cached. */
+  #scheduleMetaGeneration = 0;
   /** Cluster sparkline history keyed by server_id so multi-server load-balanced polls never mix counters. */
   #clusterHistoryByServer = new Map<string, TemporalClusterHistorySample[]>();
   #shardProgressHistory = new Map<string, Array<{ at: number; ms: number }>>();
@@ -1736,19 +1793,23 @@ export class TemporalGrpcBffClient {
                 }
               : {}),
             state: String(res.namespaceInfo?.state ?? "Registered"),
-            ...(caps?.eagerWorkflowStart !== undefined
-              ? { supportsUpdate: true }
+            ...(typeof caps?.syncUpdate === "boolean"
+              ? { supportsUpdate: caps.syncUpdate }
               : {}),
           };
-        } catch {
-          const all = await this.listNamespaces().catch(() => []);
-          return (
-            all.find((ns) => ns.name === namespace) ?? {
-              id: namespace,
-              name: namespace,
-              state: "Registered",
+        } catch (err) {
+          const code = (err as { code?: number } | null)?.code;
+          if (
+            code === grpc.status.UNIMPLEMENTED ||
+            code === grpc.status.PERMISSION_DENIED
+          ) {
+            const all = await this.listNamespaces().catch(() => []);
+            const listed = all.find((ns) => ns.name === namespace);
+            if (listed) {
+              return listed;
             }
-          );
+          }
+          throw err;
         }
       },
       { backgroundRefresh: false },
@@ -1779,6 +1840,7 @@ export class TemporalGrpcBffClient {
   }
 
   #invalidateNamespaceSchedules(namespace: string): void {
+    this.#scheduleMetaGeneration += 1;
     for (const key of this.#scheduleMetaCache.keys()) {
       if (key.startsWith(`${namespace}\n`)) {
         this.#scheduleMetaCache.delete(key);
@@ -1797,7 +1859,10 @@ export class TemporalGrpcBffClient {
         break;
       }
 
-      if (oldEntry.refresh !== undefined) {
+      if (
+        oldEntry.refresh !== undefined ||
+        oldEntry.backgroundRefresh !== undefined
+      ) {
         // Keep an entry whose read is in flight, so a repeat request joins it.
         continue;
       }
@@ -1817,10 +1882,17 @@ export class TemporalGrpcBffClient {
     key: string,
     minAgeMs: number,
     read: () => Promise<T>,
-    options: { adaptiveFloor?: boolean; backgroundRefresh?: boolean } = {},
+    options: {
+      adaptiveFloor?: boolean;
+      backgroundRefresh?: boolean;
+      errorBackoff?: boolean;
+      lane?: "background" | "interactive";
+    } = {},
   ): Promise<Remembered<T>> {
     const backgroundRefresh = options.backgroundRefresh ?? true;
     const adaptiveFloor = options.adaptiveFloor ?? true;
+    const errorBackoff = options.errorBackoff ?? true;
+    const lane = options.lane ?? "interactive";
     let entry = this.#remembered.get(key);
 
     // Re-insert, so the map keeps the keys used most recently.
@@ -1839,8 +1911,15 @@ export class TemporalGrpcBffClient {
       return latest;
     }
 
+    const existingInFlight = (
+      lane === "background"
+        ? (entry.refresh ?? entry.backgroundRefresh)
+        : entry.refresh
+    ) as Promise<Remembered<T>> | undefined;
+
     if (
-      entry.refresh === undefined &&
+      errorBackoff &&
+      existingInFlight === undefined &&
       entry.lastFailedAt !== undefined &&
       now - entry.lastFailedAt < Math.max(minAgeMs, REMEMBER_ERROR_BACKOFF_MS)
     ) {
@@ -1856,35 +1935,57 @@ export class TemporalGrpcBffClient {
 
     const target = entry;
     const startedAt = now;
+    const startedNewRefresh = existingInFlight === undefined;
     const refresh =
-      (target.refresh as Promise<Remembered<T>> | undefined) ??
+      existingInFlight ??
       read()
         .then((value) => {
+          const finishedAt = Date.now();
           const result: Remembered<T> = {
-            fetchMs: Date.now() - startedAt,
+            fetchMs: finishedAt - startedAt,
             snapshotId: crypto.randomUUID().slice(0, 8),
             startedAt,
-            takenAt: Date.now(),
+            takenAt: finishedAt,
             value,
           };
 
           target.lastError = undefined;
           target.lastFailedAt = undefined;
-          target.latest = result;
+          if (
+            lane === "interactive" ||
+            !target.latest ||
+            (target.latest.startedAt ?? 0) <= startedAt
+          ) {
+            target.latest = result;
+          }
           this.#evictRememberedRunsIfNeeded(key);
           return result;
         })
         .catch((err) => {
-          target.lastError = err;
-          target.lastFailedAt = Date.now();
+          if (errorBackoff) {
+            target.lastError = err;
+            target.lastFailedAt = Date.now();
+          }
           throw err;
         })
         .finally(() => {
-          target.refresh = undefined;
+          if (lane === "background") {
+            if (target.backgroundRefresh === refresh) {
+              target.backgroundRefresh = undefined;
+            }
+          } else if (target.refresh === refresh) {
+            target.refresh = undefined;
+          }
           this.#evictRemembered();
         });
 
-    target.refresh = refresh;
+    if (startedNewRefresh) {
+      if (lane === "background") {
+        target.backgroundRefresh = refresh;
+      } else {
+        target.refresh = refresh;
+      }
+    }
     if (backgroundRefresh && latest) {
       // A background refresh that fails keeps the copy the BFF holds.
       refresh.catch(() => undefined);
@@ -2097,6 +2198,7 @@ export class TemporalGrpcBffClient {
           lane: background ? "backgroundList" : "list",
         });
       },
+      { lane: background ? "background" : "interactive" },
     );
     return {
       fetchMs: remembered.fetchMs,
@@ -3050,8 +3152,6 @@ export class TemporalGrpcBffClient {
           waitingForWorker: boolean;
           workflowId: string;
         }> = [];
-        const now = Date.now();
-        const deadline = now + ATTENTION_DESCRIBE_BUDGET_MS;
         const checkedRunKeys = new Set<string>();
         const checkedRunWindows = new Map<
           string,
@@ -3085,11 +3185,16 @@ export class TemporalGrpcBffClient {
                 includeCounts: false,
                 namespace,
                 pageSize: 500,
-                query: `CloseTime >= "${new Date(now - 24 * 60 * 60_000).toISOString()}" AND ExecutionStatus = "Completed"`,
+                query: `CloseTime >= "${new Date(Date.now() - 24 * 60 * 60_000).toISOString()}" AND ExecutionStatus = "Completed"`,
               }).catch(() => ({
                 executions: [] as TemporalWorkflowExecution[],
               }))
             ).executions;
+
+        // Start the Describe budget after the optional baseline read so a slow
+        // baseline page never starves checking running executions.
+        const now = Date.now();
+        const deadline = now + ATTENTION_DESCRIBE_BUDGET_MS;
 
         const closedDurations = new Map<string, number[]>();
 
@@ -3328,15 +3433,28 @@ export class TemporalGrpcBffClient {
             }
 
             const usual = usualMs.get(run.workflowType);
+            const describedStatus = described.workflowExecutionInfo?.status
+              ? normalizeWorkflowStatus(described.workflowExecutionInfo.status)
+              : undefined;
+            const isStillRunning =
+              !described.workflowExecutionInfo?.closeTime &&
+              (describedStatus === undefined ||
+                describedStatus === "Running" ||
+                describedStatus === "Paused");
+            const startTimeMs = Date.parse(run.startTime);
+            const elapsedMs =
+              isStillRunning && Number.isFinite(startTimeMs)
+                ? Math.max(0, now - startTimeMs)
+                : run.durationMs;
 
             if (
+              isStillRunning &&
               usual &&
-              run.durationMs >
-                Math.max(usual * LONG_RUNNING_FACTOR, usual + 60_000)
+              elapsedMs > Math.max(usual * LONG_RUNNING_FACTOR, usual + 60_000)
             ) {
               pushItem({
                 ...base(run),
-                detail: `Running for ${formatSpan(run.durationMs)}. 95% of ${run.workflowType} runs finish within ${formatSpan(usual)}.`,
+                detail: `Running for ${formatSpan(elapsedMs)}. 95% of ${run.workflowType} runs finish within ${formatSpan(usual)}.`,
                 kind: "long-running",
                 since: run.startTime,
               });
@@ -3645,20 +3763,118 @@ export class TemporalGrpcBffClient {
       };
     }
 
-    // Detect Studio's plain-text search OR filter so we can also run an O(1) exact
-    // `WorkflowId = "<term>"` lookup via `vis_run` and merge exact hits at the top
-    // even when >50k runs exist in the namespace.
+    // Detect Studio's complete plain-text search OR filter so we can also run an
+    // O(1) exact `WorkflowId = "<term>"` lookup via `vis_run` and merge exact hits
+    // at the top even when >50k runs exist in the namespace.
     const plainSearchMatch =
       includeList && !args.nextPageToken
-        ? query
-            .trim()
-            .match(
-              /WorkflowId\s+STARTS_WITH\s+"((?:[^"\\]|\\.)+)"\s+OR\s+WorkflowType\s+STARTS_WITH\s+"\1"\s+OR\s+RunId\s+STARTS_WITH\s+"\1"/,
-            )
+        ? query.trim().match(PLAIN_SEARCH_FILTER)
         : null;
-    const exactTerm = plainSearchMatch?.[1];
+    const exactTerm = plainSearchMatch?.[1] ?? plainSearchMatch?.[2];
+    const promotedCursorMatch = args.nextPageToken?.match(
+      PROMOTED_SEARCH_TOKEN,
+    );
 
-    const runListPages = async () => {
+    const runListPages = async (): Promise<{
+      executions: TemporalWorkflowExecution[];
+      nextPageToken?: string;
+    }> => {
+      if (promotedCursorMatch) {
+        const cursorId = promotedCursorMatch[1]!;
+        const cursorKey = `${namespace}\n${query}\n${cursorId}`;
+        const cursor = this.#promotedSearchCursors.get(cursorKey);
+        if (!cursor || Date.now() - cursor.takenAt > SORTED_SNAPSHOT_TTL_MS) {
+          this.#promotedSearchCursors.delete(cursorKey);
+          throw Object.assign(
+            new Error("Pagination snapshot expired; restart from page 1"),
+            { httpStatus: 409 },
+          );
+        }
+        // Refresh LRU position while paging through this cursor.
+        this.#promotedSearchCursors.delete(cursorKey);
+        this.#promotedSearchCursors.set(cursorKey, cursor);
+
+        const executions: TemporalWorkflowExecution[] = includeList
+          ? cursor.overflow.slice(0, pageSize)
+          : [];
+        const nextOverflow = includeList
+          ? cursor.overflow.slice(pageSize)
+          : [...cursor.overflow];
+        const remainingPromoted = new Set(cursor.promotedKeys);
+        let pageToken = cursor.nativePageToken;
+
+        for (
+          let page = 0;
+          includeList &&
+          pageToken &&
+          executions.length < pageSize &&
+          page < MAX_LIST_PAGES_PER_REQUEST;
+          page++
+        ) {
+          const listRes = await this.#withVisibilitySlot(listLane, () =>
+            this.unary(
+              "ListWorkflowExecutions",
+              ws.ListWorkflowExecutionsRequest,
+              ws.ListWorkflowExecutionsResponse,
+              {
+                namespace,
+                nextPageToken: pageToken,
+                pageSize: pageSize - executions.length,
+                query,
+              },
+            ),
+          );
+
+          for (const info of listRes.executions ?? []) {
+            const normalized = normalizeExecutionInfo(namespace, info);
+            const runIdentity = `${normalized.workflowId}\n${normalized.runId}`;
+            if (remainingPromoted.has(runIdentity)) {
+              remainingPromoted.delete(runIdentity);
+              continue;
+            }
+            if (executions.length < pageSize) {
+              executions.push(normalized);
+            } else {
+              nextOverflow.push(normalized);
+            }
+          }
+
+          pageToken =
+            listRes.nextPageToken && listRes.nextPageToken.length > 0
+              ? listRes.nextPageToken
+              : undefined;
+        }
+
+        if (
+          nextOverflow.length > 0 ||
+          (pageToken && remainingPromoted.size > 0)
+        ) {
+          const nextCursorId = crypto.randomUUID().slice(0, 8);
+          setBoundedMap(
+            this.#promotedSearchCursors,
+            `${namespace}\n${query}\n${nextCursorId}`,
+            {
+              nativePageToken: pageToken,
+              overflow: nextOverflow,
+              promotedKeys: remainingPromoted,
+              takenAt: cursor.takenAt,
+            },
+            PROMOTED_SEARCH_MAX_KEPT,
+          );
+          return {
+            executions,
+            nextPageToken: `promoted:${nextCursorId}`,
+          };
+        }
+
+        return {
+          executions,
+          ...(pageToken
+            ? { nextPageToken: Buffer.from(pageToken).toString("base64") }
+            : {}),
+        };
+      }
+
       const executions: TemporalWorkflowExecution[] = [];
       let pageToken: Uint8Array | undefined = args.nextPageToken
         ? Buffer.from(args.nextPageToken, "base64")
@@ -3720,28 +3936,73 @@ export class TemporalGrpcBffClient {
 
       const exactHits = await exactPromise;
       if (exactHits.length > 0) {
-        const seen = new Set(
+        const nativeKeys = new Set(
+          executions.map((r) => `${r.workflowId}\n${r.runId}`),
+        );
+        const promotedKeys = new Set(
           exactHits.map((r) => `${r.workflowId}\n${r.runId}`),
         );
-        const merged = [
+        const combined = [
           ...exactHits,
-          ...executions.filter((r) => !seen.has(`${r.workflowId}\n${r.runId}`)),
-        ].slice(0, pageSize);
-        return { executions: merged, pageToken };
+          ...executions.filter(
+            (r) => !promotedKeys.has(`${r.workflowId}\n${r.runId}`),
+          ),
+        ];
+        const merged = combined.slice(0, pageSize);
+        const overflow = combined.slice(pageSize);
+        const unseenPromotedKeys = new Set(
+          [...promotedKeys].filter((k) => !nativeKeys.has(k)),
+        );
+
+        if (overflow.length > 0 || (pageToken && unseenPromotedKeys.size > 0)) {
+          const cursorId = crypto.randomUUID().slice(0, 8);
+          setBoundedMap(
+            this.#promotedSearchCursors,
+            `${namespace}\n${query}\n${cursorId}`,
+            {
+              nativePageToken: pageToken,
+              overflow,
+              promotedKeys: unseenPromotedKeys,
+              takenAt: Date.now(),
+            },
+            PROMOTED_SEARCH_MAX_KEPT,
+          );
+          return {
+            executions: merged,
+            nextPageToken: `promoted:${cursorId}`,
+          };
+        }
+
+        return {
+          executions: merged,
+          ...(pageToken
+            ? { nextPageToken: Buffer.from(pageToken).toString("base64") }
+            : {}),
+        };
       }
 
-      return { executions, pageToken };
+      return {
+        executions,
+        ...(pageToken
+          ? { nextPageToken: Buffer.from(pageToken).toString("base64") }
+          : {}),
+      };
     };
 
     const listPages = async () => {
-      // Coalesce identical first-page requests across browser tabs for 1.5s.
+      // Coalesce identical first-page requests across browser tabs for a fixed 1.5s
+      // without blocking interactive retries behind the 10s error backoff.
       if (includeList && !args.nextPageToken && !effectiveSort && !background) {
         return (
           await this.#remember(
             `list-page\n${namespace}\n${pageSize}\n${query}`,
             LIST_PAGE_COALESCE_MS,
             runListPages,
-            { backgroundRefresh: false },
+            {
+              adaptiveFloor: false,
+              backgroundRefresh: false,
+              errorBackoff: false,
+            },
           )
         ).value;
       }
@@ -3800,7 +4061,7 @@ export class TemporalGrpcBffClient {
       : Promise.resolve(null);
 
     let exceededScanLimit = false;
-    const [{ executions, pageToken }, countRes] = await Promise.all([
+    const [{ executions, nextPageToken }, countRes] = await Promise.all([
       listPages(),
       countPromise.catch((err) => {
         const code = (err as { code?: number } | null)?.code;
@@ -3855,29 +4116,35 @@ export class TemporalGrpcBffClient {
         ? { exceededScanLimit: true, totalLowerBound: 100_000 }
         : {}),
       executions,
-      ...(pageToken
-        ? { nextPageToken: Buffer.from(pageToken).toString("base64") }
-        : {}),
+      ...(nextPageToken ? { nextPageToken } : {}),
       ...(sortSkippedReason ? { sortSkippedReason } : {}),
       totalCount,
     };
   }
 
   /**
-   * Streams the complete, contiguous history of a run in proto3 JSON form
-   * suitable for `temporal workflow replay` / `Worker.runReplayHistory`, even
-   * when the run exceeds the debugger's 2,000-event preview cap.
+   * Streams pages of a run's complete, contiguous history in proto3 JSON form
+   * suitable for `temporal workflow replay` / `Worker.runReplayHistory`.
+   * Rejects incomplete exports if the safety page ceiling is reached while
+   * `nextPageToken` still remains.
    */
-  async getFullWorkflowHistoryJson(args: {
+  async *iterateFullWorkflowHistoryJsonPages(args: {
     namespace: string;
     runId?: string;
+    signal?: AbortSignal;
     workflowId: string;
-  }): Promise<{ events: unknown[] }> {
-    const { namespace, workflowId, runId } = args;
-    const events: unknown[] = [];
+  }): AsyncGenerator<unknown[]> {
+    const { namespace, workflowId, runId, signal } = args;
+    const seenTokens = new Set<string>();
     let nextPageToken: Uint8Array | undefined;
-    // Hard ceiling of 60 pages × 1,000 = 60,000 events (> Temporal's 51,200 cap).
-    for (let page = 0; page < 60; page += 1) {
+    let completed = false;
+
+    for (let page = 0; page < FULL_HISTORY_MAX_PAGES; page += 1) {
+      if (signal?.aborted) {
+        throw Object.assign(new Error("Workflow history export was aborted."), {
+          httpStatus: 499,
+        });
+      }
       const histRes = await this.unary(
         "GetWorkflowExecutionHistory",
         ws.GetWorkflowExecutionHistoryRequest,
@@ -3893,9 +4160,10 @@ export class TemporalGrpcBffClient {
         },
         30_000,
       );
+      const pageEvents: unknown[] = [];
       for (const evt of histRes.history?.events ?? []) {
         const message = proto.temporal.api.history.v1.HistoryEvent.create(evt);
-        events.push(
+        pageEvents.push(
           toProto3Json(
             proto.temporal.api.history.v1.HistoryEvent.toObject(message, {
               bytes: String,
@@ -3906,12 +4174,55 @@ export class TemporalGrpcBffClient {
           ),
         );
       }
+      if (pageEvents.length > 0) {
+        yield pageEvents;
+      }
       nextPageToken =
         histRes.nextPageToken && histRes.nextPageToken.length > 0
           ? histRes.nextPageToken
           : undefined;
       if (!nextPageToken) {
+        completed = true;
         break;
+      }
+      const tokenKey = Buffer.from(nextPageToken).toString("base64");
+      if (seenTokens.has(tokenKey)) {
+        throw Object.assign(
+          new Error(
+            "Workflow history export did not complete: server repeated a pagination token.",
+          ),
+          { httpStatus: 503 },
+        );
+      }
+      seenTokens.add(tokenKey);
+    }
+
+    if (!completed) {
+      throw Object.assign(
+        new Error(
+          `Workflow history exceeds the ${FULL_HISTORY_MAX_PAGES}-page replay export limit and cannot be exported completely.`,
+        ),
+        { httpStatus: 413 },
+      );
+    }
+  }
+
+  /**
+   * Collects the complete, contiguous history of a run in proto3 JSON form
+   * suitable for `temporal workflow replay` / `Worker.runReplayHistory`, even
+   * when the run exceeds the debugger's 2,000-event preview cap.
+   */
+  async getFullWorkflowHistoryJson(args: {
+    namespace: string;
+    runId?: string;
+    workflowId: string;
+  }): Promise<{ events: unknown[] }> {
+    const events: unknown[] = [];
+    for await (const pageEvents of this.iterateFullWorkflowHistoryJsonPages(
+      args,
+    )) {
+      for (const event of pageEvents) {
+        events.push(event);
       }
     }
     return { events };
@@ -4010,6 +4321,10 @@ export class TemporalGrpcBffClient {
     ) {
       const deltaRaw: Record<string, unknown>[] = [];
       const deltaProto3: unknown[] = [];
+      let lastSeenEventId = cached.rawEvents.reduce(
+        (maxId, evt) => Math.max(maxId, toNumber(evt.eventId)),
+        0,
+      );
       let nextToken: Uint8Array | undefined = cached.headNextPageToken;
       let deltaTruncated = false;
       for (let page = 0; page < 2 && nextToken; page += 1) {
@@ -4026,6 +4341,13 @@ export class TemporalGrpcBffClient {
             },
           );
         for (const evt of histRes.history?.events ?? []) {
+          const eventId = toNumber(evt.eventId);
+          if (eventId > 0 && eventId <= lastSeenEventId) {
+            continue;
+          }
+          if (eventId > lastSeenEventId) {
+            lastSeenEventId = eventId;
+          }
           const message =
             proto.temporal.api.history.v1.HistoryEvent.create(evt);
           deltaProto3.push(
@@ -4975,7 +5297,7 @@ export class TemporalGrpcBffClient {
     } else {
       const trimmedQuery = (req.query ?? "").trim();
       const openFilterQuery = trimmedQuery
-        ? trimmedQuery.includes("ExecutionStatus")
+        ? hasExecutionStatusPredicate(trimmedQuery)
           ? trimmedQuery
           : `(${trimmedQuery}) AND ${OPEN_STATUS_QUERY}`
         : OPEN_STATUS_QUERY;
@@ -5214,6 +5536,7 @@ export class TemporalGrpcBffClient {
       // eliminating the 100-200 DescribeSchedule N+1 storm on every 15s poll!
       let partialDetails = uncachedIds.length > SCHEDULE_LAZY_DESCRIBE_PER_PAGE;
       const toHydrate = uncachedIds.slice(0, SCHEDULE_LAZY_DESCRIBE_PER_PAGE);
+      const describedById = new Map<string, TemporalScheduleSummary>();
       await forEachConcurrently(
         toHydrate,
         SCHEDULES_CONCURRENCY,
@@ -5223,6 +5546,7 @@ export class TemporalGrpcBffClient {
             partialDetails = true;
             return;
           }
+          const describeGen = this.#scheduleMetaGeneration;
           try {
             const desc = await this.unary(
               "DescribeSchedule",
@@ -5232,22 +5556,27 @@ export class TemporalGrpcBffClient {
               Math.min(10_000, Math.max(1, remainingMs)),
             );
             const mapped = mapScheduleSummary(scheduleId, desc);
-            setBoundedMap(
-              this.#scheduleMetaCache,
-              `${namespace}\n${scheduleId}`,
-              {
-                overlapPolicy: mapped.overlapPolicy,
-                takenAt: Date.now(),
-                taskQueue: mapped.taskQueue,
-                ...(mapped.workflowArgs !== undefined
-                  ? { workflowArgs: mapped.workflowArgs }
-                  : {}),
-                ...(mapped.workflowIdPrefix
-                  ? { workflowIdPrefix: mapped.workflowIdPrefix }
-                  : {}),
-              },
-              SCHEDULE_META_MAX_KEPT,
-            );
+            if (this.#scheduleMetaGeneration === describeGen) {
+              describedById.set(scheduleId, mapped);
+              setBoundedMap(
+                this.#scheduleMetaCache,
+                `${namespace}\n${scheduleId}`,
+                {
+                  overlapPolicy: mapped.overlapPolicy,
+                  takenAt: Date.now(),
+                  taskQueue: mapped.taskQueue,
+                  ...(mapped.workflowArgs !== undefined
+                    ? { workflowArgs: mapped.workflowArgs }
+                    : {}),
+                  ...(mapped.workflowIdPrefix
+                    ? { workflowIdPrefix: mapped.workflowIdPrefix }
+                    : {}),
+                },
+                SCHEDULE_META_MAX_KEPT,
+              );
+            } else {
+              partialDetails = true;
+            }
           } catch {
             partialDetails = true;
             // Leave uncached; entry still renders cleanly from ListSchedules info.
@@ -5256,49 +5585,87 @@ export class TemporalGrpcBffClient {
       );
 
       const summaries: Array<
-        TemporalScheduleSummary & { detailPartial?: boolean }
+        Omit<
+          TemporalScheduleSummary,
+          "actionCount" | "missedCatchupWindow" | "overlapSkipped"
+        > & {
+          actionCount?: number;
+          detailPartial?: boolean;
+          missedCatchupWindow?: number;
+          overlapSkipped?: number;
+          recentActionCount: number;
+        }
       > = entries.map((entry) => {
         const scheduleId = entry.scheduleId!;
         const info = entry.info;
+        const described = describedById.get(scheduleId);
         const meta = this.#scheduleMetaCache.get(`${namespace}\n${scheduleId}`);
-        const recentActions = (info?.recentActions ?? []).map((a) => ({
+        const listRecentActions = (info?.recentActions ?? []).map((a) => ({
           actualTime: decodeTimestampIso(a.actualTime as never) || undefined,
           runId: a.startWorkflowResult?.runId || undefined,
           scheduleTime:
             decodeTimestampIso(a.scheduleTime as never) || undefined,
           workflowId: a.startWorkflowResult?.workflowId || undefined,
         }));
+        const recentActions =
+          described && described.recentActions.length > 0
+            ? described.recentActions
+            : listRecentActions;
         const nextActionTimes = (info?.futureActionTimes ?? [])
           .map((t) => decodeTimestampIso(t as never))
           .filter((s): s is string => typeof s === "string" && s.length > 0);
-        if (!meta) {
+        if (!meta && !described) {
           partialDetails = true;
         }
         return {
-          actionCount: recentActions.length,
-          cadenceSummary: formatScheduleSpecSummary(info?.spec),
-          ...(meta ? {} : { detailPartial: true }),
+          ...(described !== undefined
+            ? {
+                actionCount: described.actionCount,
+                missedCatchupWindow: described.missedCatchupWindow,
+                overlapSkipped: described.overlapSkipped,
+              }
+            : {}),
+          cadenceSummary:
+            described?.cadenceSummary ?? formatScheduleSpecSummary(info?.spec),
+          ...(described?.cronExpression
+            ? { cronExpression: described.cronExpression }
+            : {}),
+          ...(meta || described ? {} : { detailPartial: true }),
+          ...(described?.intervalSeconds !== undefined
+            ? { intervalSeconds: described.intervalSeconds }
+            : {}),
           ...(recentActions.length > 0
             ? { lastAction: recentActions[recentActions.length - 1] }
             : {}),
-          missedCatchupWindow: 0,
-          nextActionTimes,
-          notes: info?.notes || undefined,
-          overlapPolicy: meta?.overlapPolicy ?? "SKIP",
-          overlapSkipped: 0,
-          paused: Boolean(info?.paused),
+          nextActionTimes:
+            described && described.nextActionTimes.length > 0
+              ? described.nextActionTimes
+              : nextActionTimes,
+          notes: described?.notes ?? (info?.notes || undefined),
+          overlapPolicy:
+            described?.overlapPolicy ?? meta?.overlapPolicy ?? "SKIP",
+          paused: described?.paused ?? Boolean(info?.paused),
+          recentActionCount: recentActions.length,
           recentActions,
-          runningWorkflows: [],
+          ...(described?.remainingActions !== undefined
+            ? { remainingActions: described.remainingActions }
+            : {}),
+          runningWorkflows: described?.runningWorkflows ?? [],
           scheduleId,
           // Keep Task Queue unknown when uncached/failed rather than attributing to "default".
-          taskQueue: meta?.taskQueue ?? "",
-          ...(meta?.workflowArgs !== undefined
-            ? { workflowArgs: meta.workflowArgs }
+          taskQueue: described?.taskQueue ?? meta?.taskQueue ?? "",
+          ...(described?.timezone ? { timezone: described.timezone } : {}),
+          ...((described?.workflowArgs ?? meta?.workflowArgs) !== undefined
+            ? { workflowArgs: described?.workflowArgs ?? meta?.workflowArgs }
             : {}),
-          ...(meta?.workflowIdPrefix
-            ? { workflowIdPrefix: meta.workflowIdPrefix }
+          ...((described?.workflowIdPrefix ?? meta?.workflowIdPrefix)
+            ? {
+                workflowIdPrefix:
+                  described?.workflowIdPrefix ?? meta?.workflowIdPrefix,
+              }
             : {}),
-          workflowType: info?.workflowType?.name || "Unknown",
+          workflowType:
+            described?.workflowType ?? (info?.workflowType?.name || "Unknown"),
         };
       });
 
@@ -5310,8 +5677,8 @@ export class TemporalGrpcBffClient {
         ...(partialDetails ? { partialDetails: true } : {}),
         schedules: summaries.sort((a, b) =>
           a.scheduleId.localeCompare(b.scheduleId),
-        ),
-      } as TemporalListSchedulesResponse;
+        ) as unknown as TemporalScheduleSummary[],
+      };
     };
 
     if (
@@ -6789,7 +7156,7 @@ export class TemporalGrpcBffClient {
 
   async adminFetch<T>(
     adminPath: string,
-    init?: { body?: unknown; method?: string },
+    init?: { allowStatuses?: number[]; body?: unknown; method?: string },
   ): Promise<T> {
     if (!this.#config.adminUrl) {
       throw Object.assign(
@@ -6866,6 +7233,13 @@ export class TemporalGrpcBffClient {
     }
 
     if (!res.ok) {
+      if (init?.allowStatuses?.includes(res.status)) {
+        const obj =
+          parsed && typeof parsed === "object" && !Array.isArray(parsed)
+            ? (parsed as Record<string, unknown>)
+            : {};
+        return (adminPath === "/readyz" ? { ...obj, ready: false } : obj) as T;
+      }
       if (res.status === 401 || res.status === 403) {
         this.#adminAuthDenied = true;
         if (this.#capabilitiesCache) {
@@ -6910,7 +7284,7 @@ export class TemporalGrpcBffClient {
           phase?: string;
           ready?: boolean;
           subsystems?: Record<string, string>;
-        }>("/readyz"),
+        }>("/readyz", { allowStatuses: [503] }),
         this.#remember(
           "admin:/v1/info",
           ADMIN_INFO_MIN_AGE_MS,

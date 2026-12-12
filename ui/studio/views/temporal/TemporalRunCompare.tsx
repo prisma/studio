@@ -19,6 +19,14 @@ import {
 } from "@/ui/components/ui/select";
 import { Skeleton } from "@/ui/components/ui/skeleton";
 import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/ui/components/ui/table";
+import {
   useTemporalWorkflowDetail,
   useTemporalWorkflows,
 } from "@/ui/hooks/use-temporal";
@@ -31,8 +39,23 @@ import {
   TemporalRefreshError,
   TemporalSectionLabel,
   TemporalStatusBadge,
+  temporalTableHeadClass,
 } from "./TemporalPrimitives";
 import { compactRunId, quoteFilterValue } from "./TemporalRunBreadcrumb";
+
+/**
+ * Compares decoded workflow results as-is without unwrapping singleton arrays
+ * such as `[42]` vs `42`, keeping argument-list normalization separate.
+ */
+function diffWorkflowResults(
+  currentResult: unknown,
+  baselineResult: unknown,
+): RunInputDiffRow[] {
+  return diffJsonPayloads(currentResult, baselineResult, {
+    includeSame: false,
+    rootKey: "result",
+  });
+}
 
 /**
  * Compares any Workflow run against a chosen baseline: previous run in chain,
@@ -139,9 +162,21 @@ export function TemporalRunCompare(props: {
     typeCandidatesQuery.data?.executions,
   ]);
 
-  const [chosenKey, setChosenKey] = useState<string | null>(() =>
-    initialBaseline
+  const executionKey = `${execution.workflowId}\n${execution.runId}`;
+  const [prevExecutionKey, setPrevExecutionKey] = useState(executionKey);
+  const initialBaselineKey =
+    initialBaseline && initialBaseline.runId !== execution.runId
       ? `${initialBaseline.workflowId}\n${initialBaseline.runId}`
+      : null;
+  const [prevInitialBaselineKey, setPrevInitialBaselineKey] =
+    useState(initialBaselineKey);
+
+  const [lockedBaseline, setLockedBaseline] = useState<{
+    runId: string;
+    workflowId: string;
+  } | null>(() =>
+    initialBaseline && initialBaseline.runId !== execution.runId
+      ? initialBaseline
       : null,
   );
   const [customWorkflowId, setCustomWorkflowId] = useState(
@@ -152,17 +187,73 @@ export function TemporalRunCompare(props: {
     runId: string;
     workflowId: string;
   } | null>(null);
+  const [showCustomForm, setShowCustomForm] = useState(false);
   const [expandedRows, setExpandedRows] = useState<Set<number>>(
     () => new Set(),
   );
 
-  const selectedCandidate =
-    customBaseline ??
-    (chosenKey
-      ? candidates.find((c) => `${c.workflowId}\n${c.runId}` === chosenKey)
-      : undefined) ??
-    candidates[0] ??
-    null;
+  if (prevExecutionKey !== executionKey) {
+    setPrevExecutionKey(executionKey);
+    setPrevInitialBaselineKey(initialBaselineKey);
+    setLockedBaseline(
+      initialBaseline && initialBaseline.runId !== execution.runId
+        ? initialBaseline
+        : null,
+    );
+    setCustomBaseline(null);
+    setCustomWorkflowId(execution.workflowId);
+    setCustomRunId("");
+    setShowCustomForm(false);
+    setExpandedRows(new Set());
+  } else if (prevInitialBaselineKey !== initialBaselineKey) {
+    setPrevInitialBaselineKey(initialBaselineKey);
+    if (initialBaseline && initialBaseline.runId !== execution.runId) {
+      setLockedBaseline(initialBaseline);
+      setCustomBaseline(null);
+      setShowCustomForm(false);
+      setExpandedRows(new Set());
+    }
+  }
+
+  // Lock the first automatic baseline once chosen so later candidate responses
+  // never swap out a comparison the user is already inspecting.
+  const autoCandidate =
+    !customBaseline && !lockedBaseline && candidates.length > 0
+      ? {
+          runId: candidates[0]!.runId,
+          workflowId: candidates[0]!.workflowId,
+        }
+      : null;
+  if (autoCandidate) {
+    setLockedBaseline(autoCandidate);
+  }
+
+  const selectedCandidate = customBaseline ?? lockedBaseline ?? autoCandidate;
+
+  const pickerCandidates = useMemo(() => {
+    const items = [...candidates];
+    const ensurePresent = (
+      entry: { runId: string; workflowId: string } | null,
+      group: string,
+    ) => {
+      if (!entry) return;
+      if (
+        !items.some(
+          (c) => c.workflowId === entry.workflowId && c.runId === entry.runId,
+        )
+      ) {
+        items.unshift({
+          group,
+          label: `${entry.workflowId} · ${compactRunId(entry.runId)}`,
+          runId: entry.runId,
+          workflowId: entry.workflowId,
+        });
+      }
+    };
+    ensurePresent(lockedBaseline, "Selected");
+    ensurePresent(customBaseline, "Custom");
+    return items;
+  }, [candidates, customBaseline, lockedBaseline]);
 
   const baselineDetail = useTemporalWorkflowDetail({
     enabled: selectedCandidate !== null,
@@ -223,6 +314,18 @@ export function TemporalRunCompare(props: {
     });
   };
 
+  const handleSubmitCustomBaseline = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (customWorkflowId.trim() && customRunId.trim()) {
+      setCustomBaseline({
+        runId: customRunId.trim(),
+        workflowId: customWorkflowId.trim(),
+      });
+      setShowCustomForm(false);
+      setExpandedRows(new Set());
+    }
+  };
+
   if (!selectedCandidate) {
     return (
       <div
@@ -238,15 +341,7 @@ export function TemporalRunCompare(props: {
         </p>
         <form
           className="flex flex-wrap items-center justify-center gap-2"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (customWorkflowId.trim() && customRunId.trim()) {
-              setCustomBaseline({
-                runId: customRunId.trim(),
-                workflowId: customWorkflowId.trim(),
-              });
-            }
-          }}
+          onSubmit={handleSubmitCustomBaseline}
         >
           <Input
             aria-label="Baseline Workflow ID"
@@ -274,52 +369,32 @@ export function TemporalRunCompare(props: {
     );
   }
 
-  if (baselineDetail.isError && !baselineDetail.data) {
-    return (
-      <TemporalLoadError
-        error={baselineDetail.error}
-        onRetry={() => void baselineDetail.refetch()}
-        title={`Could not load baseline run ${selectedCandidate.workflowId}.`}
-      />
-    );
-  }
-
-  if (baselineDetail.isLoading || !baselineDetail.data) {
-    return (
-      <div className="flex flex-col gap-3 p-4">
-        <Skeleton className="h-8 w-80" />
-        <Skeleton className="h-32 w-full" />
-      </div>
-    );
-  }
-
   const refreshError = siblingsQuery.isError
     ? siblingsQuery.error
     : typeCandidatesQuery.isError
       ? typeCandidatesQuery.error
-      : baselineDetail.isError
+      : baselineDetail.isError && baselineDetail.data
         ? baselineDetail.error
         : undefined;
   const base = baselineDetail.data;
-  const inputDiffs = diffRunInputs(detail.input, base.input);
+  const inputDiffs = base ? diffRunInputs(detail.input, base.input) : [];
   const changedInputs = inputDiffs.filter((row) => row.kind !== "same");
-  const resultDiffs = diffJsonPayloads(detail.result, base.result, {
-    includeSame: false,
-    rootKey: "result",
-  });
-  const memoDiffs = diffJsonPayloads(
-    detail.execution.memo,
-    base.execution.memo,
-    {
-      includeSame: false,
-      rootKey: "memo",
-    },
-  );
-  const alignedSpans = alignRunSpans(detail.spans, base.spans);
-  const buildIdDiff =
+  const resultDiffs = base
+    ? diffWorkflowResults(detail.result, base.result)
+    : [];
+  const memoDiffs = base
+    ? diffJsonPayloads(detail.execution.memo, base.execution.memo, {
+        includeSame: false,
+        rootKey: "memo",
+      })
+    : [];
+  const alignedSpans = base ? alignRunSpans(detail.spans, base.spans) : [];
+  const buildIdDiff = Boolean(
+    base &&
     detail.workerBuildId &&
     base.workerBuildId &&
-    detail.workerBuildId !== base.workerBuildId;
+    detail.workerBuildId !== base.workerBuildId,
+  );
 
   return (
     <div
@@ -343,224 +418,289 @@ export function TemporalRunCompare(props: {
           }}
         />
       ) : null}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-border bg-muted/20 px-3 py-2">
-        <div className="flex flex-wrap items-center gap-2 text-muted-foreground">
-          <span>Baseline</span>
-          {candidates.length > 0 ? (
-            <Select
-              value={`${selectedCandidate.workflowId}\n${selectedCandidate.runId}`}
-              onValueChange={(value) => {
-                setCustomBaseline(null);
-                setChosenKey(value);
-              }}
-            >
-              <SelectTrigger
-                aria-label="Baseline run"
-                className="h-7 w-auto min-w-52 font-mono text-xs text-foreground"
+      <div className="flex flex-col gap-2.5 rounded-md border border-border bg-muted/20 px-3 py-2">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2 text-muted-foreground">
+            <span>Baseline</span>
+            {pickerCandidates.length > 0 ? (
+              <Select
+                value={`${selectedCandidate.workflowId}\n${selectedCandidate.runId}`}
+                onValueChange={(value) => {
+                  const [wfId = "", rId = ""] = value.split("\n");
+                  setCustomBaseline(null);
+                  setLockedBaseline({ runId: rId, workflowId: wfId });
+                  setShowCustomForm(false);
+                  setExpandedRows(new Set());
+                }}
               >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {candidates.map((c) => {
-                  const val = `${c.workflowId}\n${c.runId}`;
-                  return (
-                    <SelectItem
-                      key={val}
-                      value={val}
-                      className="font-mono text-xs"
-                    >
-                      [{c.group}] {c.label}
-                    </SelectItem>
-                  );
-                })}
-              </SelectContent>
-            </Select>
-          ) : (
-            <span className="font-mono font-medium text-foreground">
-              {selectedCandidate.workflowId} (
-              {compactRunId(selectedCandidate.runId)})
-            </span>
-          )}
-          <span>
-            took{" "}
-            <span className="font-mono tabular-nums text-foreground">
-              {formatDuration(base.execution.durationMs)}
-            </span>{" "}
-            vs{" "}
-            <span className="font-mono tabular-nums text-foreground">
-              {formatDuration(execution.durationMs)}
-            </span>
-          </span>
-          {buildIdDiff ? (
-            <span className="rounded-sm bg-amber-500/15 px-1.5 py-0.5 font-mono text-2xs text-amber-700 dark:text-amber-300">
-              Build ID: {base.workerBuildId} → {detail.workerBuildId}
-            </span>
-          ) : null}
+                <SelectTrigger
+                  aria-label="Baseline run"
+                  className="h-7 w-auto min-w-52 font-mono text-xs text-foreground"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {pickerCandidates.map((c) => {
+                    const val = `${c.workflowId}\n${c.runId}`;
+                    return (
+                      <SelectItem
+                        key={val}
+                        value={val}
+                        className="font-mono text-xs"
+                      >
+                        [{c.group}] {c.label}
+                      </SelectItem>
+                    );
+                  })}
+                </SelectContent>
+              </Select>
+            ) : (
+              <span className="font-mono font-medium text-foreground">
+                {selectedCandidate.workflowId} (
+                {compactRunId(selectedCandidate.runId)})
+              </span>
+            )}
+            <Button
+              variant="outline"
+              size="xs"
+              type="button"
+              onClick={() => setShowCustomForm((open) => !open)}
+            >
+              {showCustomForm ? "Cancel" : "Enter run IDs"}
+            </Button>
+            {base ? (
+              <span>
+                took{" "}
+                <span className="font-mono tabular-nums text-foreground">
+                  {formatDuration(base.execution.durationMs)}
+                </span>{" "}
+                vs{" "}
+                <span className="font-mono tabular-nums text-foreground">
+                  {formatDuration(execution.durationMs)}
+                </span>
+              </span>
+            ) : null}
+            {buildIdDiff && base ? (
+              <span className="rounded-sm bg-amber-500/15 px-1.5 py-0.5 font-mono text-2xs text-amber-700 dark:text-amber-300">
+                Build ID: {base.workerBuildId} → {detail.workerBuildId}
+              </span>
+            ) : null}
+          </div>
+          <Button
+            variant="outline"
+            size="xs"
+            onClick={() =>
+              onOpenExecution(
+                selectedCandidate.workflowId,
+                selectedCandidate.runId,
+              )
+            }
+          >
+            Open Baseline
+          </Button>
         </div>
-        <Button
-          variant="outline"
-          size="xs"
-          onClick={() =>
-            onOpenExecution(
-              selectedCandidate.workflowId,
-              selectedCandidate.runId,
-            )
-          }
-        >
-          Open Baseline
-        </Button>
+        {showCustomForm ? (
+          <form
+            className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-2"
+            onSubmit={handleSubmitCustomBaseline}
+          >
+            <Input
+              aria-label="Baseline Workflow ID"
+              className="h-7 w-44 font-mono text-xs"
+              placeholder="Workflow ID"
+              value={customWorkflowId}
+              onChange={(e) => setCustomWorkflowId(e.target.value)}
+            />
+            <Input
+              aria-label="Baseline Run ID"
+              className="h-7 w-56 font-mono text-xs"
+              placeholder="Run ID"
+              value={customRunId}
+              onChange={(e) => setCustomRunId(e.target.value)}
+            />
+            <Button
+              size="xs"
+              type="submit"
+              disabled={!customWorkflowId.trim() || !customRunId.trim()}
+            >
+              Compare
+            </Button>
+          </form>
+        ) : null}
       </div>
 
-      <DiffTableSection
-        currentLabel={`This Run (${execution.status})`}
-        baselineLabel={`Baseline (${base.execution.status})`}
-        emptyText="Both runs received the same input."
-        rows={changedInputs}
-        title={`Input Differences (${changedInputs.length})`}
-      />
-
-      {resultDiffs.length > 0 ? (
-        <DiffTableSection
-          currentLabel={`This Run (${execution.status})`}
-          baselineLabel={`Baseline (${base.execution.status})`}
-          emptyText="Both runs returned the same result."
-          rows={resultDiffs}
-          title={`Result Differences (${resultDiffs.length})`}
+      {baselineDetail.isError && !base ? (
+        <TemporalLoadError
+          error={baselineDetail.error}
+          onRetry={() => void baselineDetail.refetch()}
+          title={`Could not load baseline run ${selectedCandidate.workflowId}.`}
         />
-      ) : null}
+      ) : baselineDetail.isLoading || !base ? (
+        <div className="flex flex-col gap-3">
+          <Skeleton className="h-8 w-80" />
+          <Skeleton className="h-32 w-full" />
+        </div>
+      ) : (
+        <>
+          <DiffTableSection
+            currentLabel={`This Run (${execution.status})`}
+            baselineLabel={`Baseline (${base.execution.status})`}
+            emptyText="Both runs received the same input."
+            rows={changedInputs}
+            title={`Input Differences (${changedInputs.length})`}
+          />
 
-      {memoDiffs.length > 0 ? (
-        <DiffTableSection
-          currentLabel="This Run"
-          baselineLabel="Baseline"
-          emptyText="Memos match."
-          rows={memoDiffs}
-          title={`Memo Differences (${memoDiffs.length})`}
-        />
-      ) : null}
+          {resultDiffs.length > 0 ? (
+            <DiffTableSection
+              currentLabel={`This Run (${execution.status})`}
+              baselineLabel={`Baseline (${base.execution.status})`}
+              emptyText="Both runs returned the same result."
+              rows={resultDiffs}
+              title={`Result Differences (${resultDiffs.length})`}
+            />
+          ) : null}
 
-      <section className="flex flex-col gap-2">
-        <TemporalSectionLabel>
-          Aligned Step-by-Step Comparison ({alignedSpans.length})
-        </TemporalSectionLabel>
-        <div className="overflow-hidden rounded-md border border-border [&>*+*]:border-t [&>*+*]:border-border/60">
-          <div className="grid grid-cols-[44px_minmax(0,1fr)_minmax(0,1fr)] gap-3 bg-muted/30 px-3 py-1.5 font-medium text-muted-foreground">
-            <span>#</span>
-            <span>This Run</span>
-            <span>Baseline</span>
-          </div>
-          {alignedSpans.map((row) => {
-            const isDiff = row.kind !== "match";
-            const hasStepDiffs =
-              Boolean(row.inputDiffs?.length) ||
-              Boolean(row.outputDiffs?.length) ||
-              Boolean(row.errorChanged);
-            const isExpanded = expandedRows.has(row.index);
-            const isSlow =
-              row.durationRatio !== undefined &&
-              row.durationRatio >= 2 &&
-              (row.durationDeltaMs ?? 0) >= 250;
+          {memoDiffs.length > 0 ? (
+            <DiffTableSection
+              currentLabel="This Run"
+              baselineLabel="Baseline"
+              emptyText="Memos match."
+              rows={memoDiffs}
+              title={`Memo Differences (${memoDiffs.length})`}
+            />
+          ) : null}
 
-            return (
-              <div
-                key={row.index}
-                className={cn("flex flex-col", isDiff && "bg-destructive/5")}
-              >
-                <div className="grid grid-cols-[44px_minmax(0,1fr)_minmax(0,1fr)] items-center gap-3 px-3 py-2">
-                  <div className="flex items-center gap-1">
-                    {hasStepDiffs ? (
-                      <button
-                        type="button"
-                        aria-expanded={isExpanded}
-                        aria-label={`Inspect step ${row.index + 1} payload diffs`}
-                        className="rounded-sm p-0.5 text-muted-foreground hover:text-foreground"
-                        onClick={() => toggleRow(row.index)}
-                      >
-                        <ChevronRight
-                          className={cn(
-                            "size-3 transition-transform",
-                            isExpanded && "rotate-90",
-                          )}
-                        />
-                      </button>
-                    ) : (
-                      <span className="inline-block w-4" />
+          <section className="flex flex-col gap-2">
+            <TemporalSectionLabel>
+              Aligned Step-by-Step Comparison ({alignedSpans.length})
+            </TemporalSectionLabel>
+            <div className="overflow-hidden rounded-md border border-border [&>*+*]:border-t [&>*+*]:border-border/60">
+              <div className="grid grid-cols-[44px_minmax(0,1fr)_minmax(0,1fr)] gap-3 bg-muted/30 px-3 py-1.5 font-medium text-muted-foreground">
+                <span>#</span>
+                <span>This Run</span>
+                <span>Baseline</span>
+              </div>
+              {alignedSpans.map((row) => {
+                const isDiff = row.kind !== "match";
+                const hasStepDiffs =
+                  Boolean(row.inputDiffs?.length) ||
+                  Boolean(row.outputDiffs?.length) ||
+                  Boolean(row.errorChanged);
+                const isExpanded = expandedRows.has(row.index);
+                const isSlow =
+                  row.durationRatio !== undefined &&
+                  row.durationRatio >= 2 &&
+                  (row.durationDeltaMs ?? 0) >= 250;
+
+                return (
+                  <div
+                    key={row.index}
+                    className={cn(
+                      "flex flex-col",
+                      isDiff && "bg-destructive/5",
                     )}
-                    <span className="font-mono text-2xs tabular-nums text-muted-foreground">
-                      {row.index + 1}
-                    </span>
-                  </div>
-                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                    <SpanCell span={row.current} />
-                    {isSlow && row.durationDeltaMs !== undefined ? (
-                      <span className="rounded-sm bg-amber-500/15 px-1 py-0 font-mono text-2xs tabular-nums text-amber-700 dark:text-amber-300">
-                        +{formatDuration(row.durationDeltaMs)} ·{" "}
-                        {row.durationRatio}×
-                      </span>
-                    ) : null}
-                    {hasStepDiffs ? (
-                      <button
-                        type="button"
-                        className="rounded-sm border border-border px-1 py-0 font-mono text-2xs text-muted-foreground hover:text-foreground"
-                        onClick={() => toggleRow(row.index)}
-                      >
-                        {(row.inputDiffs?.length ?? 0) +
-                          (row.outputDiffs?.length ?? 0) +
-                          (row.errorChanged ? 1 : 0)}{" "}
-                        diff
-                      </button>
-                    ) : null}
-                  </div>
-                  <SpanCell span={row.baseline} />
-                </div>
+                  >
+                    <div className="grid grid-cols-[44px_minmax(0,1fr)_minmax(0,1fr)] items-center gap-3 px-3 py-2">
+                      <div className="flex items-center gap-1">
+                        {hasStepDiffs ? (
+                          <button
+                            type="button"
+                            aria-expanded={isExpanded}
+                            aria-label={`Inspect step ${row.index + 1} payload diffs`}
+                            className="rounded-sm p-0.5 text-muted-foreground hover:text-foreground"
+                            onClick={() => toggleRow(row.index)}
+                          >
+                            <ChevronRight
+                              className={cn(
+                                "size-3 transition-transform",
+                                isExpanded && "rotate-90",
+                              )}
+                            />
+                          </button>
+                        ) : (
+                          <span className="inline-block w-4" />
+                        )}
+                        <span className="font-mono text-2xs tabular-nums text-muted-foreground">
+                          {row.index + 1}
+                        </span>
+                      </div>
+                      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                        <SpanCell span={row.current} />
+                        {isSlow && row.durationDeltaMs !== undefined ? (
+                          <span className="rounded-sm bg-amber-500/15 px-1 py-0 font-mono text-2xs tabular-nums text-amber-700 dark:text-amber-300">
+                            +{formatDuration(row.durationDeltaMs)} ·{" "}
+                            {row.durationRatio}×
+                          </span>
+                        ) : null}
+                        {hasStepDiffs ? (
+                          <button
+                            type="button"
+                            className="rounded-sm border border-border px-1 py-0 font-mono text-2xs text-muted-foreground hover:text-foreground"
+                            onClick={() => toggleRow(row.index)}
+                          >
+                            {(row.inputDiffs?.length ?? 0) +
+                              (row.outputDiffs?.length ?? 0) +
+                              (row.errorChanged ? 1 : 0)}{" "}
+                            diff
+                          </button>
+                        ) : null}
+                      </div>
+                      <SpanCell span={row.baseline} />
+                    </div>
 
-                {isExpanded && hasStepDiffs ? (
-                  <div className="flex flex-col gap-2 border-t border-border/50 bg-muted/20 px-4 py-2.5 text-2xs">
-                    {row.inputDiffs && row.inputDiffs.length > 0 ? (
-                      <DiffTableSection
-                        baselineLabel="Baseline input"
-                        currentLabel="This run input"
-                        emptyText=""
-                        rows={row.inputDiffs}
-                        title="Step Input Diff"
-                      />
-                    ) : null}
-                    {row.outputDiffs && row.outputDiffs.length > 0 ? (
-                      <DiffTableSection
-                        baselineLabel="Baseline output"
-                        currentLabel="This run output"
-                        emptyText=""
-                        rows={row.outputDiffs}
-                        title="Step Output Diff"
-                      />
-                    ) : null}
-                    {row.errorChanged ? (
-                      <div className="grid grid-cols-2 gap-3 font-mono">
-                        <div className="flex flex-col gap-0.5">
-                          <span className="text-muted-foreground">
-                            This run error
-                          </span>
-                          <span className="break-words text-destructive">
-                            {row.current?.error?.message ?? "None"}
-                          </span>
-                        </div>
-                        <div className="flex flex-col gap-0.5">
-                          <span className="text-muted-foreground">
-                            Baseline error
-                          </span>
-                          <span className="break-words text-foreground">
-                            {row.baseline?.error?.message ?? "None"}
-                          </span>
-                        </div>
+                    {isExpanded && hasStepDiffs ? (
+                      <div className="flex flex-col gap-2 border-t border-border/50 bg-muted/20 px-4 py-2.5 text-2xs">
+                        {row.inputDiffs && row.inputDiffs.length > 0 ? (
+                          <DiffTableSection
+                            baselineLabel="Baseline input"
+                            currentLabel="This run input"
+                            emptyText=""
+                            rows={row.inputDiffs}
+                            title="Step Input Diff"
+                          />
+                        ) : null}
+                        {row.outputDiffs && row.outputDiffs.length > 0 ? (
+                          <DiffTableSection
+                            baselineLabel="Baseline output"
+                            currentLabel="This run output"
+                            emptyText=""
+                            rows={row.outputDiffs}
+                            title="Step Output Diff"
+                          />
+                        ) : null}
+                        {row.errorChanged ? (
+                          <div className="grid grid-cols-2 gap-3 font-mono">
+                            <div className="flex flex-col gap-0.5">
+                              <span className="text-muted-foreground">
+                                This run error
+                              </span>
+                              <span className="break-words text-destructive">
+                                {row.errorDiff?.currentMessage ??
+                                  row.current?.error?.message ??
+                                  "None"}
+                              </span>
+                            </div>
+                            <div className="flex flex-col gap-0.5">
+                              <span className="text-muted-foreground">
+                                Baseline error
+                              </span>
+                              <span className="break-words text-foreground">
+                                {row.errorDiff?.baselineMessage ??
+                                  row.baseline?.error?.message ??
+                                  "None"}
+                              </span>
+                            </div>
+                          </div>
+                        ) : null}
                       </div>
                     ) : null}
                   </div>
-                ) : null}
-              </div>
-            );
-          })}
-        </div>
-      </section>
+                );
+              })}
+            </div>
+          </section>
+        </>
+      )}
     </div>
   );
 }
@@ -580,60 +720,76 @@ function DiffTableSection(props: {
       {rows.length === 0 ? (
         <p className="text-muted-foreground">{emptyText}</p>
       ) : (
-        <div className="overflow-hidden rounded-md border border-border [&>*+*]:border-t [&>*+*]:border-border/60">
-          <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)] gap-3 bg-muted/30 px-3 py-1.5 font-medium text-muted-foreground">
-            <span>Path</span>
-            <span>{currentLabel}</span>
-            <span>{baselineLabel}</span>
-          </div>
-          {rows.map((row) => (
-            <div
-              key={row.key}
-              className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)] gap-3 px-3 py-1.5 font-mono"
-            >
-              <span className="truncate font-medium text-foreground">
-                {row.key}
-              </span>
-              <span
-                className={cn(
-                  "truncate",
-                  row.kind === "only-baseline" || row.kind === "not-comparable"
-                    ? "text-muted-foreground"
-                    : "text-destructive",
-                )}
-                title={
-                  row.kind === "only-baseline" || row.kind === "not-comparable"
-                    ? undefined
-                    : JSON.stringify(row.current)
-                }
-              >
-                {row.kind === "only-baseline"
-                  ? "—"
-                  : row.kind === "not-comparable"
-                    ? "Encoded (not comparable)"
-                    : JSON.stringify(row.current)}
-              </span>
-              <span
-                className={cn(
-                  "truncate",
-                  row.kind === "only-current" || row.kind === "not-comparable"
-                    ? "text-muted-foreground"
-                    : "text-foreground",
-                )}
-                title={
-                  row.kind === "only-current" || row.kind === "not-comparable"
-                    ? undefined
-                    : JSON.stringify(row.baseline)
-                }
-              >
-                {row.kind === "only-current"
-                  ? "—"
-                  : row.kind === "not-comparable"
-                    ? "Encoded (not comparable)"
-                    : JSON.stringify(row.baseline)}
-              </span>
-            </div>
-          ))}
+        <div className="overflow-hidden rounded-md border border-border">
+          <Table className="table-fixed text-xs">
+            <TableHeader>
+              <TableRow className="border-border/70 bg-muted/30 hover:bg-muted/30">
+                <TableHead className={cn(temporalTableHeadClass, "w-1/3 px-3")}>
+                  Path
+                </TableHead>
+                <TableHead className={cn(temporalTableHeadClass, "w-1/3 px-3")}>
+                  {currentLabel}
+                </TableHead>
+                <TableHead className={cn(temporalTableHeadClass, "w-1/3 px-3")}>
+                  {baselineLabel}
+                </TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {rows.map((row) => (
+                <TableRow
+                  key={row.key}
+                  className="border-border/60 font-mono hover:bg-muted/20"
+                >
+                  <TableCell className="truncate px-3 py-1.5 font-medium text-foreground">
+                    {row.key}
+                  </TableCell>
+                  <TableCell
+                    className={cn(
+                      "truncate px-3 py-1.5",
+                      row.kind === "only-baseline" ||
+                        row.kind === "not-comparable"
+                        ? "text-muted-foreground"
+                        : "text-destructive",
+                    )}
+                    title={
+                      row.kind === "only-baseline" ||
+                      row.kind === "not-comparable"
+                        ? undefined
+                        : JSON.stringify(row.current)
+                    }
+                  >
+                    {row.kind === "only-baseline"
+                      ? "—"
+                      : row.kind === "not-comparable"
+                        ? "Encoded (not comparable)"
+                        : JSON.stringify(row.current)}
+                  </TableCell>
+                  <TableCell
+                    className={cn(
+                      "truncate px-3 py-1.5",
+                      row.kind === "only-current" ||
+                        row.kind === "not-comparable"
+                        ? "text-muted-foreground"
+                        : "text-foreground",
+                    )}
+                    title={
+                      row.kind === "only-current" ||
+                      row.kind === "not-comparable"
+                        ? undefined
+                        : JSON.stringify(row.baseline)
+                    }
+                  >
+                    {row.kind === "only-current"
+                      ? "—"
+                      : row.kind === "not-comparable"
+                        ? "Encoded (not comparable)"
+                        : JSON.stringify(row.baseline)}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
         </div>
       )}
     </section>

@@ -1,9 +1,10 @@
 import { ArrowUpRight, ChevronRight, Database, Waves } from "lucide-react";
 
-import type {
-  CorrelatedDatabaseEntity,
-  TemporalGroupedSpan,
-  TemporalWorkflowExecution,
+import {
+  type CorrelatedDatabaseEntity,
+  formatPayloadPath,
+  type TemporalGroupedSpan,
+  type TemporalWorkflowExecution,
 } from "@/data/temporal";
 import { createUrl } from "@/ui/hooks/use-navigation";
 import { cn } from "@/ui/lib/utils";
@@ -167,6 +168,7 @@ export function TemporalRelatedPanel(props: {
   correlatedEntities?: readonly CorrelatedDatabaseEntity[];
   execution: TemporalWorkflowExecution;
   onOpenExecution: (workflowId: string, runId?: string) => void;
+  searchStreamName?: string;
   spans: TemporalGroupedSpan[];
   streamsUrl?: string;
 }) {
@@ -174,6 +176,7 @@ export function TemporalRelatedPanel(props: {
     correlatedEntities = [],
     execution,
     onOpenExecution,
+    searchStreamName,
     spans,
     streamsUrl,
   } = props;
@@ -274,6 +277,14 @@ export function TemporalRelatedPanel(props: {
                 tableParam: entity.table,
                 viewParam: "table",
               });
+              const formattedPath = entity.jsonPath
+                ? formatPayloadPath(entity.jsonPath)
+                : undefined;
+              const matchedFromLabel = formattedPath
+                ? formattedPath.startsWith("[")
+                  ? `${entity.source}${formattedPath}`
+                  : `${entity.source}.${formattedPath}`
+                : entity.source;
               return (
                 <li
                   key={`${entity.schema}.${entity.table}.${entity.column}=${entity.value}`}
@@ -292,10 +303,7 @@ export function TemporalRelatedPanel(props: {
                         {entity.value}
                       </span>
                       <span className="text-2xs text-muted-foreground">
-                        Matched from{" "}
-                        {entity.jsonPath
-                          ? `${entity.source}.${entity.jsonPath}`
-                          : entity.source}
+                        Matched from {matchedFromLabel}
                       </span>
                     </span>
                     <ArrowUpRight
@@ -311,6 +319,9 @@ export function TemporalRelatedPanel(props: {
                 <a
                   href={createUrl({
                     searchParam: execution.workflowId,
+                    ...(searchStreamName
+                      ? { streamParam: searchStreamName }
+                      : {}),
                     viewParam: "stream",
                   })}
                   className="flex items-center gap-2 rounded-md border border-border/70 px-2.5 py-2 hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"

@@ -354,6 +354,12 @@ function StartForm(props: TemporalStartSheetProps) {
     ? parseJsonArgsText(signalArgsText)
     : { args: [] };
   const parsedMemo = useMemo(() => {
+    if (!showAdvancedOptions) {
+      return {
+        error: null as string | null,
+        memo: undefined as Record<string, unknown> | undefined,
+      };
+    }
     const trimmed = memoText.trim();
     if (!trimmed || trimmed === "{}") {
       return {
@@ -376,20 +382,31 @@ function StartForm(props: TemporalStartSheetProps) {
     } catch {
       return { error: "Fix the memo JSON.", memo: undefined };
     }
-  }, [memoText]);
-  const parsedExecutionTimeout =
-    executionTimeoutText.trim() === ""
-      ? undefined
-      : Number(executionTimeoutText.trim());
-  const parsedRunTimeout =
-    runTimeoutText.trim() === "" ? undefined : Number(runTimeoutText.trim());
+  }, [memoText, showAdvancedOptions]);
+  const parseTimeoutSeconds = (text: string) => {
+    if (!showAdvancedOptions) {
+      return { error: false, seconds: undefined as number | undefined };
+    }
+    const trimmed = text.trim();
+    if (trimmed === "") {
+      return { error: false, seconds: undefined as number | undefined };
+    }
+    const numeric = Number(trimmed);
+    if (
+      !Number.isFinite(numeric) ||
+      !Number.isInteger(numeric) ||
+      numeric <= 0
+    ) {
+      return { error: true, seconds: undefined as number | undefined };
+    }
+    return { error: false, seconds: numeric };
+  };
+  const parsedExecutionTimeout = parseTimeoutSeconds(executionTimeoutText);
+  const parsedRunTimeout = parseTimeoutSeconds(runTimeoutText);
   const timeoutError =
-    (parsedExecutionTimeout !== undefined &&
-      (!Number.isFinite(parsedExecutionTimeout) ||
-        parsedExecutionTimeout <= 0)) ||
-    (parsedRunTimeout !== undefined &&
-      (!Number.isFinite(parsedRunTimeout) || parsedRunTimeout <= 0))
-      ? "Timeouts must be positive numbers of seconds."
+    showAdvancedOptions &&
+    (parsedExecutionTimeout.error || parsedRunTimeout.error)
+      ? "Timeouts must be positive whole numbers of seconds."
       : null;
   const differences =
     parsedArgs.args && samples.length >= 2
@@ -431,7 +448,9 @@ function StartForm(props: TemporalStartSheetProps) {
       const res = await startWorkflow.mutateAsync({
         args: parsedArgs.args ?? [],
         idReusePolicy,
-        ...(parsedMemo.memo ? { memo: parsedMemo.memo } : {}),
+        ...(showAdvancedOptions && parsedMemo.memo
+          ? { memo: parsedMemo.memo }
+          : {}),
         ...(useSignalWithStart
           ? {
               signalArgs: parsedSignalArgs.args ?? [],
@@ -439,16 +458,14 @@ function StartForm(props: TemporalStartSheetProps) {
             }
           : {}),
         taskQueue: taskQueue.trim(),
-        ...(parsedExecutionTimeout
+        ...(showAdvancedOptions && parsedExecutionTimeout.seconds !== undefined
           ? {
-              workflowExecutionTimeoutSeconds: Math.round(
-                parsedExecutionTimeout,
-              ),
+              workflowExecutionTimeoutSeconds: parsedExecutionTimeout.seconds,
             }
           : {}),
         workflowId: workflowId.trim(),
-        ...(parsedRunTimeout
-          ? { workflowRunTimeoutSeconds: Math.round(parsedRunTimeout) }
+        ...(showAdvancedOptions && parsedRunTimeout.seconds !== undefined
+          ? { workflowRunTimeoutSeconds: parsedRunTimeout.seconds }
           : {}),
         workflowType: typeName,
       });

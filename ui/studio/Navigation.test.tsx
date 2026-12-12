@@ -23,6 +23,7 @@ interface NavigationMockValue {
   setSchemaParam: () => Promise<URLSearchParams>;
   setTableParam: () => Promise<URLSearchParams>;
   searchParam?: string;
+  sortParam?: string | null;
   streamParam: string | null;
   temporalSectionParam?: string | null;
   temporalRunParam?: string | null;
@@ -127,12 +128,20 @@ vi.mock("../hooks/use-streams", () => ({
   useStreams: () => useStreamsMock(),
 }));
 
+const useTemporalAttentionMock = vi.fn<() => Record<string, unknown>>(
+  () => ({}),
+);
+
 vi.mock("../hooks/use-temporal", () => ({
-  useTemporalAttention: () => ({}),
+  useTemporalAttention: () => useTemporalAttentionMock(),
   useTemporalCapabilities: () => ({
-    data: { supportsAdminApi: true, supportsSchedules: true },
+    data: {
+      nativeListOrder: "newest-first",
+      supportsAdminApi: true,
+      supportsSchedules: true,
+    },
   }),
-  useTemporalNamespaceDetail: () => ({ data: undefined }),
+  useTemporalNamespaceDetail: () => ({ data: undefined, isLoading: false }),
   useTemporalNamespaces: () => ({ data: [{ name: "default" }] }),
   useTemporalWorkflowCounts: () => useTemporalWorkflowsMock(),
 }));
@@ -1562,6 +1571,81 @@ describe("Navigation", () => {
 
     expect(activeLabels(list.container)).toEqual(["Needs Attention"]);
     list.unmount();
+  });
+
+  it("matches saved view sort as well as query and normalizes omitted sort to grid default", () => {
+    mockStudio({ temporalUrl: "/api/temporal" });
+    useTemporalWorkflowsMock.mockReturnValue({
+      data: { countsByStatus: {}, executions: [] },
+    });
+    const activeLabels = (container: HTMLElement) =>
+      Array.from(container.querySelectorAll('[data-active="true"]')).map(
+        (link) => link.textContent,
+      );
+
+    // Changing sort away from the saved view's default sort unmarks the saved view.
+    mockNavigation({
+      searchParam: 'ExecutionStatus = "Running"',
+      sortParam: "WorkflowType:asc",
+      viewParam: "temporal",
+    });
+    const sorted = renderNavigation();
+    expect(activeLabels(sorted.container)).toEqual(["Workflows"]);
+    sorted.unmount();
+
+    // Explicit StartTime:desc matches the grid's default sort for newest-first servers.
+    mockNavigation({
+      searchParam: 'ExecutionStatus = "Running"',
+      sortParam: "StartTime:desc",
+      viewParam: "temporal",
+    });
+    const defaultSorted = renderNavigation();
+    expect(activeLabels(defaultSorted.container)).toEqual(["Running"]);
+    defaultSorted.unmount();
+  });
+
+  it("hides the cached Needs Attention badge outside the Attention view", () => {
+    mockStudio({ temporalUrl: "/api/temporal" });
+    useTemporalWorkflowsMock.mockReturnValue({
+      data: { countsByStatus: {}, executions: [] },
+    });
+    useTemporalAttentionMock.mockReturnValue({
+      data: {
+        items: [
+          {
+            kind: "retrying-activity",
+            runId: "run-1",
+            workflowId: "wf-1",
+          },
+        ],
+      },
+    });
+
+    mockNavigation({
+      temporalSectionParam: "attention",
+      viewParam: "temporal",
+    });
+    const onAttention = renderNavigation();
+    expect(
+      onAttention.container.querySelector(
+        '[data-testid="navigation-temporal-attention"]',
+      )!.textContent,
+    ).toContain("1");
+    onAttention.unmount();
+
+    mockNavigation({
+      temporalSectionParam: "workflows",
+      viewParam: "temporal",
+    });
+    const onWorkflows = renderNavigation();
+    expect(
+      onWorkflows.container.querySelector(
+        '[data-testid="navigation-temporal-attention"]',
+      )!.textContent,
+    ).toBe("Needs Attention");
+    onWorkflows.unmount();
+
+    useTemporalAttentionMock.mockReturnValue({});
   });
 
   it("hides the Streams section when Studio has no streams server configured", () => {

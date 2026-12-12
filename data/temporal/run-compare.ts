@@ -1,5 +1,5 @@
 import { summaryOf } from "./type-map";
-import type { TemporalGroupedSpan } from "./types";
+import type { TemporalFailureInfo, TemporalGroupedSpan } from "./types";
 
 export interface RunInputDiffRow {
   baseline?: unknown;
@@ -19,6 +19,7 @@ export interface AlignedSpanRow {
   durationDeltaMs?: number;
   durationRatio?: number;
   errorChanged?: boolean;
+  errorDiff?: { baselineMessage?: string; currentMessage?: string };
   index: number;
   inputDiffs?: RunInputDiffRow[];
   kind: "diverged" | "match" | "only-baseline" | "only-current" | "status-diff";
@@ -89,16 +90,30 @@ export function stableJson(value: unknown): string {
 export function diffJsonPayloads(
   currentValue: unknown,
   baselineValue: unknown,
-  options: { includeSame?: boolean; maxDepth?: number; rootKey?: string } = {},
+  options: {
+    includeSame?: boolean;
+    maxDepth?: number;
+    rootKey?: string;
+    unwrapSingletonArray?: boolean;
+  } = {},
 ): RunInputDiffRow[] {
-  const { includeSame = false, maxDepth = 6, rootKey = "value" } = options;
+  const {
+    includeSame = false,
+    maxDepth = 6,
+    rootKey = "value",
+    unwrapSingletonArray = false,
+  } = options;
 
   const currentNorm: unknown =
-    Array.isArray(currentValue) && currentValue.length === 1
+    unwrapSingletonArray &&
+    Array.isArray(currentValue) &&
+    currentValue.length === 1
       ? (currentValue as unknown[])[0]
       : currentValue;
   const baselineNorm: unknown =
-    Array.isArray(baselineValue) && baselineValue.length === 1
+    unwrapSingletonArray &&
+    Array.isArray(baselineValue) &&
+    baselineValue.length === 1
       ? (baselineValue as unknown[])[0]
       : baselineValue;
 
@@ -337,6 +352,52 @@ function stepKey(span: TemporalGroupedSpan): string {
   return JSON.stringify([span.kind, summary ?? span.label]);
 }
 
+function compareFailureChains(
+  current: TemporalFailureInfo | undefined,
+  baseline: TemporalFailureInfo | undefined,
+): {
+  changed: boolean;
+  diff?: { baselineMessage?: string; currentMessage?: string };
+} {
+  let cur = current;
+  let base = baseline;
+  const seenCur = new Set<TemporalFailureInfo>();
+  const seenBase = new Set<TemporalFailureInfo>();
+
+  while (cur || base) {
+    const curMsg = cur?.message;
+    const baseMsg = base?.message;
+    const curType = cur?.type;
+    const baseType = base?.type;
+
+    if (
+      stableJson(curMsg ?? null) !== stableJson(baseMsg ?? null) ||
+      stableJson(curType ?? null) !== stableJson(baseType ?? null)
+    ) {
+      return {
+        changed: true,
+        diff: {
+          ...(baseMsg !== undefined ? { baselineMessage: baseMsg } : {}),
+          ...(curMsg !== undefined ? { currentMessage: curMsg } : {}),
+        },
+      };
+    }
+
+    if (cur) {
+      if (seenCur.has(cur)) break;
+      seenCur.add(cur);
+      cur = cur.cause;
+    }
+    if (base) {
+      if (seenBase.has(base)) break;
+      seenBase.add(base);
+      base = base.cause;
+    }
+  }
+
+  return { changed: false };
+}
+
 function enrichAlignedPair(
   current: TemporalGroupedSpan,
   baseline: TemporalGroupedSpan,
@@ -364,18 +425,15 @@ function enrichAlignedPair(
           rootKey: "output",
         })
       : [];
-  const errorChanged =
-    stableJson(current.error?.message ?? null) !==
-      stableJson(baseline.error?.message ?? null) ||
-    stableJson(current.error?.type ?? null) !==
-      stableJson(baseline.error?.type ?? null);
+  const errorComparison = compareFailureChains(current.error, baseline.error);
 
   return {
     baseline,
     current,
     durationDeltaMs,
     ...(durationRatio !== undefined ? { durationRatio } : {}),
-    ...(errorChanged ? { errorChanged: true } : {}),
+    ...(errorComparison.changed ? { errorChanged: true } : {}),
+    ...(errorComparison.diff ? { errorDiff: errorComparison.diff } : {}),
     index,
     ...(inputDiffs.length > 0 ? { inputDiffs } : {}),
     kind,
@@ -384,14 +442,37 @@ function enrichAlignedPair(
 }
 
 const MAX_LCS_SPANS = 300;
+const BOUNDED_ALIGNMENT_WINDOW = 64;
+
+function firstIndexAtOrAfter(
+  sortedIndices: readonly number[],
+  minIndex: number,
+): number | undefined {
+  let lo = 0;
+  let hi = sortedIndices.length - 1;
+  let ans: number | undefined;
+
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const val = sortedIndices[mid]!;
+    if (val >= minIndex) {
+      ans = val;
+      hi = mid - 1;
+    } else {
+      lo = mid + 1;
+    }
+  }
+
+  return ans;
+}
 
 /**
  * Aligns the ordered steps of two runs using Longest Common Subsequence (LCS)
  * keyed by normalized step identity (`stepKey`: timer summary/duration or
  * `kind` + `userSummary ?? label`), so an inserted Timer, Signal, or retry does
  * not shift every subsequent step into a false "diverged" state. Trims common
- * prefix/suffix first and falls back to O(N) positional alignment when the
- * differing middle exceeds 300 steps.
+ * prefix/suffix first and falls back to bounded resynchronizing alignment when
+ * the differing middle exceeds 300 steps.
  */
 export function alignRunSpans(
   currentSpans: readonly TemporalGroupedSpan[],
@@ -474,26 +555,107 @@ export function alignRunSpans(
   };
 
   if (m > MAX_LCS_SPANS || n > MAX_LCS_SPANS) {
-    // Above MAX_LCS_SPANS in the differing middle, fall back to O(N) positional alignment.
-    const count = Math.max(m, n);
-
-    for (let k = 0; k < count; k++) {
-      const c = k < m ? current[prefix + k] : undefined;
-      const b = k < n ? baseline[prefix + k] : undefined;
-
-      if (c && !b) {
-        rows.push({ current: c, index: rows.length, kind: "only-current" });
-      } else if (!c && b) {
-        rows.push({ baseline: b, index: rows.length, kind: "only-baseline" });
-      } else if (c && b) {
-        const sameStep = currentKeys[prefix + k] === baselineKeys[prefix + k];
-        const kind: AlignedSpanRow["kind"] = !sameStep
-          ? "diverged"
-          : c.status === b.status
-            ? "match"
-            : "status-diff";
-        rows.push(enrichAlignedPair(c, b, rows.length, kind));
+    // Above MAX_LCS_SPANS in the differing middle, use bounded lookahead
+    // alignment to resynchronize after insertions/deletions. Unmatched steps
+    // are emitted as unaligned rather than paired with unrelated steps.
+    const baselinePositions = new Map<string, number[]>();
+    for (let idx = 0; idx < n; idx++) {
+      const key = baselineKeys[prefix + idx]!;
+      let list = baselinePositions.get(key);
+      if (!list) {
+        list = [];
+        baselinePositions.set(key, list);
       }
+      list.push(idx);
+    }
+
+    let i = 0;
+    let j = 0;
+
+    while (i < m && j < n) {
+      if (currentKeys[prefix + i] === baselineKeys[prefix + j]) {
+        const c = current[prefix + i]!;
+        const b = baseline[prefix + j]!;
+        rows.push(
+          enrichAlignedPair(
+            c,
+            b,
+            rows.length,
+            c.status === b.status ? "match" : "status-diff",
+          ),
+        );
+        i++;
+        j++;
+        continue;
+      }
+
+      let bestCost = Number.POSITIVE_INFINITY;
+      let bestDi = -1;
+      let bestDj = -1;
+      const maxDi = Math.min(BOUNDED_ALIGNMENT_WINDOW, m - 1 - i);
+
+      for (let di = 0; di <= maxDi && di < bestCost; di++) {
+        const positions = baselinePositions.get(currentKeys[prefix + i + di]!);
+        if (!positions) continue;
+        const bIdx = firstIndexAtOrAfter(positions, j);
+        if (bIdx === undefined) continue;
+        const dj = bIdx - j;
+        if (dj <= BOUNDED_ALIGNMENT_WINDOW && di + dj < bestCost) {
+          bestCost = di + dj;
+          bestDi = di;
+          bestDj = dj;
+        }
+      }
+
+      if (bestDi >= 0 && bestDj >= 0) {
+        for (let k = 0; k < bestDi; k++) {
+          rows.push({
+            current: current[prefix + i + k]!,
+            index: rows.length,
+            kind: "only-current",
+          });
+        }
+        for (let k = 0; k < bestDj; k++) {
+          rows.push({
+            baseline: baseline[prefix + j + k]!,
+            index: rows.length,
+            kind: "only-baseline",
+          });
+        }
+        i += bestDi;
+        j += bestDj;
+      } else {
+        rows.push({
+          current: current[prefix + i]!,
+          index: rows.length,
+          kind: "only-current",
+        });
+        rows.push({
+          baseline: baseline[prefix + j]!,
+          index: rows.length,
+          kind: "only-baseline",
+        });
+        i++;
+        j++;
+      }
+    }
+
+    while (i < m) {
+      rows.push({
+        current: current[prefix + i]!,
+        index: rows.length,
+        kind: "only-current",
+      });
+      i++;
+    }
+
+    while (j < n) {
+      rows.push({
+        baseline: baseline[prefix + j]!,
+        index: rows.length,
+        kind: "only-baseline",
+      });
+      j++;
     }
   } else if (m > 0 && n > 0) {
     const cols = n + 1;

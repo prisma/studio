@@ -75,6 +75,9 @@ export function buildTsSdkStartSnippet(args: {
     ...(args.timeouts?.runTimeoutSeconds
       ? { workflowRunTimeout: `${args.timeouts.runTimeoutSeconds}s` }
       : {}),
+    ...(args.timeouts?.taskTimeoutSeconds
+      ? { workflowTaskTimeout: `${args.timeouts.taskTimeoutSeconds}s` }
+      : {}),
   };
 
   return [
@@ -96,6 +99,7 @@ export function buildTsReplayTestSnippet(args: {
   const filename = `${args.workflowId}-${args.runId.slice(0, 8)}.history.json`;
   return [
     `import { readFile } from "node:fs/promises";`,
+    `import { createRequire } from "node:module";`,
     `import { Worker } from "@temporalio/worker";`,
     `import { describe, it } from "vitest";`,
     ``,
@@ -103,7 +107,7 @@ export function buildTsReplayTestSnippet(args: {
     `  it(${JSON.stringify(`replays ${args.workflowId} without non-determinism`)}, async () => {`,
     `    const history = JSON.parse(await readFile(${JSON.stringify(`./${filename}`)}, "utf8"));`,
     `    await Worker.runReplayHistory(`,
-    `      { workflowsPath: require.resolve("./workflows") },`,
+    `      { workflowsPath: createRequire(import.meta.url).resolve("./workflows") },`,
     `      history,`,
     `    );`,
     `  });`,

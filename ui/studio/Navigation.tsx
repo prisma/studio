@@ -1551,19 +1551,21 @@ const TemporalSection = (props: {
       ? temporalSectionParam
       : "workflows";
   const savedViews = [...TEMPORAL_BUILT_IN_VIEWS, ...userViews];
+  const isAttentionActive =
+    isTemporalOpen && !isWorkflowPage && activeSection === "attention";
   // Only poll /attention on the Attention view itself so navigating other views
   // never triggers a background 150-run DescribeWorkflowExecution loop every 30s.
   const { data: attention } = useTemporalAttention({
-    enabled:
-      isTemporalOpen && hasResolvedNamespace && activeSection === "attention",
+    enabled: hasResolvedNamespace && isAttentionActive,
     followMode: temporalFollowParam === "paused" ? "paused" : "live",
     namespace: activeNamespace,
   });
   const [namespaceInfoOpen, setNamespaceInfoOpen] = useState(false);
-  const { data: namespaceDetail } = useTemporalNamespaceDetail({
-    enabled: isTemporalOpen && hasResolvedNamespace && namespaceInfoOpen,
-    namespace: activeNamespace,
-  });
+  const { data: namespaceDetail, isLoading: isNamespaceDetailLoading } =
+    useTemporalNamespaceDetail({
+      enabled: isTemporalOpen && hasResolvedNamespace && namespaceInfoOpen,
+      namespace: activeNamespace,
+    });
   const activeNamespaceMeta =
     namespaceDetail ?? namespaces.find((ns) => ns.name === activeNamespace);
   const formatRetention = (seconds: number | undefined, days?: number) => {
@@ -1576,26 +1578,52 @@ const TemporalSection = (props: {
     if (typeof days === "number" && days > 0) return `${days}d`;
     return "Default";
   };
+  const formatByteLimit = (bytes: number | undefined) => {
+    if (typeof bytes === "number" && bytes > 0) {
+      if (bytes >= 1024 * 1024) {
+        const mib = bytes / (1024 * 1024);
+        return `${Number.isInteger(mib) ? mib : mib.toFixed(1)} MiB`;
+      }
+      if (bytes >= 1024) {
+        return `${Math.round(bytes / 1024)} KiB`;
+      }
+      return `${bytes} B`;
+    }
+    return isNamespaceDetailLoading ? "Loading…" : "Unavailable";
+  };
   // One run can have several problems, and the Needs Attention page counts runs.
-  const attentionCount = new Set(
-    attention?.items
-      .filter((item) => item.kind !== "failed")
-      .map((item) => `${item.workflowId}\n${item.runId}`),
-  ).size;
+  // Only show the badge while on Needs Attention, because polling is disabled on
+  // other views and cached counts would stay stale after runs recover.
+  const attentionCount = isAttentionActive
+    ? new Set(
+        attention?.items
+          .filter((item) => item.kind !== "failed")
+          .map((item) => `${item.workflowId}\n${item.runId}`),
+      ).size
+    : 0;
   const failedCount = workflowList?.countsByStatus.Failed ?? 0;
   const runningCount = workflowList?.countsByStatus.Running ?? 0;
   const namespaceOptions =
     namespaces.length > 0
       ? namespaces.map((namespace) => namespace.name)
       : [activeNamespace];
+  const defaultSort =
+    capabilities?.nativeListOrder === "newest-first" ||
+    capabilities?.nativeListOrder === "workflow-id"
+      ? "StartTime:desc"
+      : "";
+  const normalizeSort = (raw: string | null | undefined) => {
+    const trimmed = (raw ?? "").trim();
+    return trimmed.length > 0 ? trimmed : defaultSort;
+  };
   const normalizedSearch = (searchParam ?? "").trim();
-  const normalizedSort = (sortParam ?? "").trim();
+  const normalizedSort = normalizeSort(sortParam);
   const openSavedViewId =
     isTemporalOpen && activeSection === "workflows" && !temporalWfParam
       ? savedViews.find(
           (view) =>
             view.query.trim() === normalizedSearch &&
-            (view.sort ?? "").trim() === normalizedSort,
+            normalizeSort(view.sort) === normalizedSort,
         )?.id
       : undefined;
   // Every link is a full URL, so it also works from another service.
@@ -1676,15 +1704,11 @@ const TemporalSection = (props: {
                 </dd>
                 <dt className="text-muted-foreground">Blob limit</dt>
                 <dd className="text-right font-mono tabular-nums text-foreground">
-                  {activeNamespaceMeta?.maxBlobSizeBytes
-                    ? `${Math.round(activeNamespaceMeta.maxBlobSizeBytes / (1024 * 1024))} MiB`
-                    : "2 MiB"}
+                  {formatByteLimit(activeNamespaceMeta?.maxBlobSizeBytes)}
                 </dd>
                 <dt className="text-muted-foreground">Memo limit</dt>
                 <dd className="text-right font-mono tabular-nums text-foreground">
-                  {activeNamespaceMeta?.maxMemoSizeBytes
-                    ? `${Math.round(activeNamespaceMeta.maxMemoSizeBytes / (1024 * 1024))} MiB`
-                    : "2 MiB"}
+                  {formatByteLimit(activeNamespaceMeta?.maxMemoSizeBytes)}
                 </dd>
                 {activeNamespaceMeta?.supportsUpdate !== undefined ? (
                   <>

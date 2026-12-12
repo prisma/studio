@@ -1,4 +1,8 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { createReadStream } from "node:fs";
+import { type FileHandle, mkdtemp, open, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import * as grpc from "@grpc/grpc-js";
 
@@ -50,6 +54,136 @@ export interface TemporalBffRouterOptions {
   sessionSecret?: string;
   /** Trust `X-Forwarded-Proto`/`X-Forwarded-Host`/`Forwarded` headers from a reverse proxy. */
   trustProxy?: boolean;
+}
+
+const HISTORY_EXPORT_FLUSH_BYTES = 64 * 1024;
+
+async function writeAllUtf8(handle: FileHandle, text: string): Promise<void> {
+  const buf = Buffer.from(text, "utf8");
+  let offset = 0;
+  while (offset < buf.length) {
+    const { bytesWritten } = await handle.write(
+      buf,
+      offset,
+      buf.length - offset,
+    );
+    if (bytesWritten <= 0) {
+      throw new Error("Failed to write workflow history export chunk");
+    }
+    offset += bytesWritten;
+  }
+}
+
+async function stageWorkflowHistoryExport(
+  client: TemporalGrpcBffClient,
+  args: {
+    namespace: string;
+    runId: string;
+    signal?: AbortSignal;
+    workflowId: string;
+  },
+): Promise<{ size: number; stream: ReadableStream<Uint8Array> }> {
+  const tempDir = await mkdtemp(join(tmpdir(), "studio-temporal-history-"));
+  const tempFile = join(tempDir, "history.json");
+  let handle: FileHandle | undefined;
+  try {
+    handle = await open(tempFile, "wx", 0o600);
+    await writeAllUtf8(handle, '{\n  "events": [');
+    let eventCount = 0;
+    let chunk = "";
+
+    const flushChunk = async () => {
+      if (chunk.length === 0) {
+        return;
+      }
+      await writeAllUtf8(handle!, chunk);
+      chunk = "";
+    };
+
+    for await (const pageEvents of client.iterateFullWorkflowHistoryJsonPages(
+      args,
+    )) {
+      for (const event of pageEvents) {
+        chunk += `${eventCount === 0 ? "\n" : ",\n"}    ${JSON.stringify(event)}`;
+        eventCount += 1;
+        if (chunk.length >= HISTORY_EXPORT_FLUSH_BYTES) {
+          await flushChunk();
+        }
+      }
+      await flushChunk();
+    }
+
+    await writeAllUtf8(handle, eventCount > 0 ? "\n  ]\n}\n" : "]\n}\n");
+    const { size } = await handle.stat();
+    await handle.close();
+    handle = undefined;
+
+    let cleanedUp = false;
+    const cleanup = () => {
+      if (cleanedUp) {
+        return;
+      }
+      cleanedUp = true;
+      void rm(tempDir, { force: true, recursive: true }).catch(() => {});
+    };
+
+    const nodeStream = createReadStream(tempFile, {
+      highWaterMark: HISTORY_EXPORT_FLUSH_BYTES,
+    });
+    let closed = false;
+    const stream = new ReadableStream<Uint8Array>({
+      cancel() {
+        closed = true;
+        nodeStream.destroy();
+        cleanup();
+      },
+      pull() {
+        if (!closed) {
+          nodeStream.resume();
+        }
+      },
+      start(controller) {
+        nodeStream.on("data", (data: Buffer | string) => {
+          if (closed) {
+            return;
+          }
+          const bytes =
+            typeof data === "string"
+              ? Buffer.from(data, "utf8")
+              : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+          controller.enqueue(bytes);
+          if (controller.desiredSize !== null && controller.desiredSize <= 0) {
+            nodeStream.pause();
+          }
+        });
+        nodeStream.on("end", () => {
+          if (!closed) {
+            closed = true;
+            controller.close();
+          }
+          cleanup();
+        });
+        nodeStream.on("error", (err) => {
+          if (!closed) {
+            closed = true;
+            controller.error(err);
+          }
+          cleanup();
+        });
+        nodeStream.on("close", () => {
+          cleanup();
+        });
+      },
+    });
+
+    return { size, stream };
+  } catch (err) {
+    if (handle) {
+      await handle.close().catch(() => {});
+    }
+    await rm(tempDir, { force: true, recursive: true }).catch(() => {});
+    throw err;
+  }
 }
 
 function badRequest(message: string): Error {
@@ -660,9 +794,8 @@ export async function handleTemporalBffRequest(
 
     const nsDetailMatch = subPath.match(/^\/v1\/namespaces\/([^/]+)\/detail$/);
     if (nsDetailMatch && request.method === "GET") {
-      return Response.json(
-        await client.getNamespaceDetail(decodeURIComponent(nsDetailMatch[1]!)),
-      );
+      const namespace = decodePathParam(nsDetailMatch[1]!, "namespace");
+      return Response.json(await client.getNamespaceDetail(namespace));
     }
 
     const nsWorkflowsMatch = subPath.match(
@@ -1052,12 +1185,13 @@ export async function handleTemporalBffRequest(
       /^\/v1\/namespaces\/([^/]+)\/workflows\/([^/]+)\/runs\/([^/]+)\/history\.json$/,
     );
     if (fullHistoryMatch && request.method === "GET") {
-      const namespace = decodeURIComponent(fullHistoryMatch[1]!);
-      const workflowId = decodeURIComponent(fullHistoryMatch[2]!);
-      const runId = decodeURIComponent(fullHistoryMatch[3]!);
-      const historyJson = await client.getFullWorkflowHistoryJson({
+      const namespace = decodePathParam(fullHistoryMatch[1]!, "namespace");
+      const workflowId = decodePathParam(fullHistoryMatch[2]!, "workflowId");
+      const runId = decodePathParam(fullHistoryMatch[3]!, "runId");
+      const { size, stream } = await stageWorkflowHistoryExport(client, {
         namespace,
         runId,
+        signal: request.signal,
         workflowId,
       });
       const safeName =
@@ -1065,9 +1199,10 @@ export async function handleTemporalBffRequest(
           /[^a-zA-Z0-9._-]/g,
           "_",
         );
-      return new Response(JSON.stringify(historyJson, null, 2), {
+      return new Response(stream, {
         headers: {
           "content-disposition": `attachment; filename="${safeName}"`,
+          "content-length": String(size),
           "content-type": "application/json; charset=utf-8",
         },
         status: 200,

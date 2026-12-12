@@ -125,4 +125,86 @@ describe("metering", () => {
     expect(usage.namespaces).toHaveLength(1);
     expect(usage.namespaces[0]!.actions.activity).toBe(800_000);
   });
+
+  it("bills one local_activity action per Workflow Task completion recording local activity markers", () => {
+    const exec: TemporalWorkflowExecution = {
+      durationMs: 200,
+      historyLength: 8,
+      historySizeBytes: 1024,
+      memo: {},
+      namespace: "default",
+      runId: "run-la",
+      searchAttributes: {},
+      startTime: "2026-12-01T00:00:00.000Z",
+      status: "Completed",
+      taskQueue: "default",
+      workflowId: "wf-la",
+      workflowType: "LocalActivityDemo",
+    };
+
+    const detail = buildExecutionDetail({
+      execution: exec,
+      rawEvents: [
+        {
+          eventId: 1,
+          eventTime: "2026-12-01T00:00:00.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_EXECUTION_STARTED",
+          workflowExecutionStartedEventAttributes: {},
+        },
+        {
+          eventId: 5,
+          eventTime: "2026-12-01T00:00:00.050Z",
+          eventType: "EVENT_TYPE_MARKER_RECORDED",
+          markerRecordedEventAttributes: {
+            markerName: "core_local_activity",
+            workflowTaskCompletedEventId: 4,
+          },
+        },
+        {
+          eventId: 6,
+          eventTime: "2026-12-01T00:00:00.060Z",
+          eventType: "EVENT_TYPE_MARKER_RECORDED",
+          markerRecordedEventAttributes: {
+            markerName: "core_local_activity",
+            workflowTaskCompletedEventId: 4,
+          },
+        },
+        {
+          eventId: 7,
+          eventTime: "2026-12-01T00:00:00.070Z",
+          eventType: "EVENT_TYPE_MARKER_RECORDED",
+          markerRecordedEventAttributes: {
+            markerName: "LocalActivity",
+            workflowTaskCompletedEventId: "4",
+          },
+        },
+        {
+          eventId: 10,
+          eventTime: "2026-12-01T00:00:00.120Z",
+          eventType: "EVENT_TYPE_MARKER_RECORDED",
+          markerRecordedEventAttributes: {
+            markerName: "LocalActivity",
+            workflowTaskCompletedEventId: 9,
+          },
+        },
+        {
+          eventId: 11,
+          eventTime: "2026-12-01T00:00:00.130Z",
+          eventType: "EVENT_TYPE_MARKER_RECORDED",
+          markerRecordedEventAttributes: {
+            markerName: "Version",
+            workflowTaskCompletedEventId: 9,
+          },
+        },
+      ],
+    });
+
+    const summary = computeRunMetering(detail);
+    const localActivityRow = summary.actionBreakdown.find(
+      (r) => r.kind === "local_activity",
+    );
+    expect(localActivityRow?.count).toBe(2);
+    // 1 workflow_start + 2 local_activity groups (wft 4 and wft 9) = 3
+    expect(summary.totalActions).toBe(3);
+  });
 });

@@ -1,3 +1,5 @@
+import { useMemo, useState } from "react";
+
 import {
   computeRunMetering,
   type TemporalExecutionDetail,
@@ -37,6 +39,63 @@ export type TemporalRunOutcomeDetail = Partial<
 >;
 
 type Fact = [label: string, value: React.ReactNode];
+
+const runMeteringCache = new WeakMap<
+  NonNullable<TemporalRunOutcomeDetail["rawEvents"]>,
+  {
+    chain: TemporalRunOutcomeDetail["chain"];
+    historyTruncated: TemporalRunOutcomeDetail["historyTruncated"];
+    result: ReturnType<typeof computeRunMetering>;
+    run: TemporalWorkflowExecution;
+    spans: NonNullable<TemporalRunOutcomeDetail["spans"]>;
+  }
+>();
+
+function getCachedRunMetering(args: {
+  chain: TemporalRunOutcomeDetail["chain"];
+  historyTruncated: TemporalRunOutcomeDetail["historyTruncated"];
+  rawEvents: TemporalRunOutcomeDetail["rawEvents"];
+  run: TemporalWorkflowExecution;
+  spans: TemporalRunOutcomeDetail["spans"];
+}): ReturnType<typeof computeRunMetering> | null {
+  const { chain, historyTruncated, rawEvents, run, spans } = args;
+
+  if (!rawEvents || !spans) {
+    return null;
+  }
+
+  const cached = runMeteringCache.get(rawEvents);
+
+  if (
+    cached &&
+    cached.spans === spans &&
+    cached.run === run &&
+    cached.chain === chain &&
+    cached.historyTruncated === historyTruncated
+  ) {
+    return cached.result;
+  }
+
+  const result = computeRunMetering({
+    chain: chain ?? {},
+    execution: run,
+    historyTruncated,
+    rawEvents,
+    rawHistoryJson: { events: [] },
+    spans,
+    totalDurationMs: run.durationMs,
+  });
+
+  runMeteringCache.set(rawEvents, {
+    chain,
+    historyTruncated,
+    result,
+    run,
+    spans,
+  });
+
+  return result;
+}
 
 /** What a closed run ended with, in one line: its failure, its next run, or the start of its result. */
 export function runOutcome(
@@ -91,19 +150,27 @@ export function TemporalRunStatus(props: {
     onOpenChange,
     run,
   } = props;
+  const [isOpen, setIsOpen] = useState(false);
+  const handleOpenChange = (nextOpen: boolean) => {
+    setIsOpen(nextOpen);
+    onOpenChange?.(nextOpen);
+  };
   const outcome = runOutcome(run, detail);
-  const metering =
-    detail.rawEvents && detail.spans
-      ? computeRunMetering({
-          chain: detail.chain ?? {},
-          execution: run,
-          historyTruncated: detail.historyTruncated,
-          rawEvents: detail.rawEvents,
-          rawHistoryJson: { events: [] },
-          spans: detail.spans,
-          totalDurationMs: run.durationMs,
-        })
-      : null;
+  const { chain, historyTruncated, rawEvents, spans } = detail;
+  // Defer metering until the card opens and share results across responsive cards.
+  const metering = useMemo(
+    () =>
+      isOpen
+        ? getCachedRunMetering({
+            chain,
+            historyTruncated,
+            rawEvents,
+            run,
+            spans,
+          })
+        : null,
+    [chain, historyTruncated, isOpen, rawEvents, run, spans],
+  );
   const topHotspot = metering?.payloadHotspots[0];
   const facts: Fact[] = [
     ["Type", run.workflowType],
@@ -137,7 +204,7 @@ export function TemporalRunStatus(props: {
       ? ([
           [
             "Largest",
-            `${topHotspot.label} ${topHotspot.field} · ${formatBytes(topHotspot.bytes)} (${topHotspot.sharePct}%)`,
+            `${topHotspot.label} ${topHotspot.field} · est. ${formatBytes(topHotspot.bytes)} decoded JSON`,
           ],
         ] as Fact[])
       : []),
@@ -153,7 +220,7 @@ export function TemporalRunStatus(props: {
 
   return (
     <TooltipProvider delayDuration={200}>
-      <Tooltip onOpenChange={onOpenChange}>
+      <Tooltip onOpenChange={handleOpenChange}>
         <TooltipTrigger asChild>
           <button
             type="button"

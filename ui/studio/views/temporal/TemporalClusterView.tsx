@@ -270,7 +270,14 @@ export function TemporalClusterView(props: TemporalClusterViewProps) {
     isLoading: isTracesLoading,
     refetch: refetchTraces,
   } = useTemporalClusterTraces({ followMode });
-  const { data: usageData } = useTemporalClusterUsage({ followMode });
+  const {
+    data: usageData,
+    dataUpdatedAt: usageDataUpdatedAt,
+    error: usageError,
+    isError: isUsageError,
+    isFetching: isUsageFetching,
+    refetch: refetchUsage,
+  } = useTemporalClusterUsage({ followMode });
   const { drainTraces, handoffShard, liftAdmission, setAdmission } =
     useTemporalClusterActions();
 
@@ -368,10 +375,13 @@ export function TemporalClusterView(props: TemporalClusterViewProps) {
               onClick={() => {
                 void refetch();
                 void refetchTraces();
+                void refetchUsage();
               }}
             >
               <RefreshCw
-                className={cn(isFetching && "motion-safe:animate-spin")}
+                className={cn(
+                  (isFetching || isUsageFetching) && "motion-safe:animate-spin",
+                )}
               />
             </Button>
           </>
@@ -415,6 +425,7 @@ export function TemporalClusterView(props: TemporalClusterViewProps) {
           onRetry={() => {
             void refetch();
             void refetchTraces();
+            void refetchUsage();
           }}
         />
       ) : null}
@@ -793,7 +804,7 @@ export function TemporalClusterView(props: TemporalClusterViewProps) {
             </div>
           </section>
 
-          {usageData ? (
+          {usageData || isUsageError ? (
             <section
               className="flex flex-col gap-3"
               data-testid="temporal-cluster-usage"
@@ -802,89 +813,131 @@ export function TemporalClusterView(props: TemporalClusterViewProps) {
                 <TemporalSectionLabel>
                   Usage &amp; Action Economics
                 </TemporalSectionLabel>
-                <span className="font-mono text-2xs tabular-nums text-muted-foreground">
-                  {usageData.totalActions.toLocaleString("en-US")} Actions ·{" "}
-                  {usageData.totalActiveGbHours.toFixed(3)} Active GB-h ·{" "}
-                  {usageData.totalRetainedGbHours.toFixed(3)} Retained GB-h ·{" "}
-                  Temporal Cloud list equiv. $
-                  {usageData.totalEstimatedTemporalCloudCostUsd.toFixed(4)}
-                </span>
+                {usageData ? (
+                  <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 font-mono text-2xs tabular-nums text-muted-foreground">
+                    <span>
+                      {usageData.totalActions.toLocaleString("en-US")} Actions ·{" "}
+                      {usageData.totalActiveGbHours.toFixed(3)} Active GB-h ·{" "}
+                      {usageData.totalRetainedGbHours.toFixed(3)} Retained GB-h
+                      · Temporal Cloud list equiv. $
+                      {usageData.totalEstimatedTemporalCloudCostUsd.toFixed(4)}
+                    </span>
+                    {usageDataUpdatedAt ? (
+                      <span data-testid="temporal-cluster-usage-as-of">
+                        As of{" "}
+                        <TemporalTime
+                          iso={new Date(usageDataUpdatedAt).toISOString()}
+                        />
+                        {followMode === "paused" ? " · Paused" : ""}
+                      </span>
+                    ) : null}
+                  </div>
+                ) : null}
               </div>
-              {usageData.namespaces.length > 0 ? (
-                <div className="overflow-hidden rounded-lg border border-border bg-card">
-                  <Table className="text-xs">
-                    <TableHeader>
-                      <TableRow className="border-border/70 bg-muted/20 hover:bg-muted/20">
-                        <TableHead
-                          className={cn(temporalTableHeadClass, "pl-4")}
-                        >
-                          Namespace
-                        </TableHead>
-                        <TableHead
-                          className={cn(temporalTableHeadClass, "text-right")}
-                        >
-                          Actions
-                        </TableHead>
-                        <TableHead className={temporalTableHeadClass}>
-                          Top Action Kinds
-                        </TableHead>
-                        <TableHead
-                          className={cn(temporalTableHeadClass, "text-right")}
-                        >
-                          Active GB-h
-                        </TableHead>
-                        <TableHead
-                          className={cn(temporalTableHeadClass, "text-right")}
-                        >
-                          Retained GB-h
-                        </TableHead>
-                        <TableHead
-                          className={cn(
-                            temporalTableHeadClass,
-                            "pr-4 text-right",
-                          )}
-                        >
-                          Cloud List Equiv.
-                        </TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {usageData.namespaces.map((ns) => {
-                        const topKinds = Object.entries(ns.actions)
-                          .sort((a, b) => b[1] - a[1])
-                          .slice(0, 3)
-                          .map(([k, v]) => `${k}: ${v.toLocaleString("en-US")}`)
-                          .join(" · ");
-                        return (
-                          <TableRow
-                            key={`${ns.projectId}:${ns.namespace}`}
-                            className="border-border/60"
-                          >
-                            <TableCell className="px-2 pl-4 font-mono font-medium text-foreground">
-                              {ns.namespace}
-                            </TableCell>
-                            <TableCell className="px-2 text-right font-mono tabular-nums text-foreground">
-                              {ns.totalActions.toLocaleString("en-US")}
-                            </TableCell>
-                            <TableCell className="px-2 font-mono text-2xs text-muted-foreground">
-                              {topKinds || "—"}
-                            </TableCell>
-                            <TableCell className="px-2 text-right font-mono tabular-nums text-muted-foreground">
-                              {ns.activeGbHours.toFixed(4)}
-                            </TableCell>
-                            <TableCell className="px-2 text-right font-mono tabular-nums text-muted-foreground">
-                              {ns.retainedGbHours.toFixed(4)}
-                            </TableCell>
-                            <TableCell className="px-2 pr-4 text-right font-mono tabular-nums text-foreground">
-                              ${ns.estimatedTemporalCloudCostUsd.toFixed(4)}
-                            </TableCell>
+              {!usageData ? (
+                <TemporalLoadError
+                  error={usageError}
+                  onRetry={() => void refetchUsage()}
+                  title="Could not load cluster usage."
+                />
+              ) : (
+                <>
+                  {isUsageError ? (
+                    <TemporalRefreshError
+                      className="rounded-md border border-border"
+                      error={usageError}
+                      onRetry={() => void refetchUsage()}
+                    />
+                  ) : null}
+                  {usageData.namespaces.length > 0 ? (
+                    <div className="overflow-hidden rounded-lg border border-border bg-card">
+                      <Table className="text-xs">
+                        <TableHeader>
+                          <TableRow className="border-border/70 bg-muted/20 hover:bg-muted/20">
+                            <TableHead
+                              className={cn(temporalTableHeadClass, "pl-4")}
+                            >
+                              Namespace
+                            </TableHead>
+                            <TableHead
+                              className={cn(
+                                temporalTableHeadClass,
+                                "text-right",
+                              )}
+                            >
+                              Actions
+                            </TableHead>
+                            <TableHead className={temporalTableHeadClass}>
+                              Top Action Kinds
+                            </TableHead>
+                            <TableHead
+                              className={cn(
+                                temporalTableHeadClass,
+                                "text-right",
+                              )}
+                            >
+                              Active GB-h
+                            </TableHead>
+                            <TableHead
+                              className={cn(
+                                temporalTableHeadClass,
+                                "text-right",
+                              )}
+                            >
+                              Retained GB-h
+                            </TableHead>
+                            <TableHead
+                              className={cn(
+                                temporalTableHeadClass,
+                                "pr-4 text-right",
+                              )}
+                            >
+                              Cloud List Equiv.
+                            </TableHead>
                           </TableRow>
-                        );
-                      })}
-                    </TableBody>
-                  </Table>
-                </div>
-              ) : null}
+                        </TableHeader>
+                        <TableBody>
+                          {usageData.namespaces.map((ns) => {
+                            const topKinds = Object.entries(ns.actions)
+                              .sort((a, b) => b[1] - a[1])
+                              .slice(0, 3)
+                              .map(
+                                ([k, v]) =>
+                                  `${k}: ${v.toLocaleString("en-US")}`,
+                              )
+                              .join(" · ");
+                            return (
+                              <TableRow
+                                key={`${ns.projectId}:${ns.namespace}`}
+                                className="border-border/60"
+                              >
+                                <TableCell className="px-2 pl-4 font-mono font-medium text-foreground">
+                                  {ns.namespace}
+                                </TableCell>
+                                <TableCell className="px-2 text-right font-mono tabular-nums text-foreground">
+                                  {ns.totalActions.toLocaleString("en-US")}
+                                </TableCell>
+                                <TableCell className="px-2 font-mono text-2xs text-muted-foreground">
+                                  {topKinds || "—"}
+                                </TableCell>
+                                <TableCell className="px-2 text-right font-mono tabular-nums text-muted-foreground">
+                                  {ns.activeGbHours.toFixed(4)}
+                                </TableCell>
+                                <TableCell className="px-2 text-right font-mono tabular-nums text-muted-foreground">
+                                  {ns.retainedGbHours.toFixed(4)}
+                                </TableCell>
+                                <TableCell className="px-2 pr-4 text-right font-mono tabular-nums text-foreground">
+                                  ${ns.estimatedTemporalCloudCostUsd.toFixed(4)}
+                                </TableCell>
+                              </TableRow>
+                            );
+                          })}
+                        </TableBody>
+                      </Table>
+                    </div>
+                  ) : null}
+                </>
+              )}
             </section>
           ) : null}
 

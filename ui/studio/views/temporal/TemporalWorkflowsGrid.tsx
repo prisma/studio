@@ -914,7 +914,7 @@ export function TemporalWorkflowsGrid(props: TemporalWorkflowsGridProps) {
           />
         ) : executions.length === 0 && hasNextPage ? (
           <div
-            className="flex flex-col items-center justify-center gap-3 p-10 text-center text-sm text-muted-foreground"
+            className="flex flex-col items-center justify-center gap-3 p-10 text-center text-xs text-muted-foreground"
             data-testid="temporal-scan-more-empty"
           >
             <p className="font-medium text-foreground">
@@ -928,7 +928,7 @@ export function TemporalWorkflowsGrid(props: TemporalWorkflowsGridProps) {
               <code className="font-mono text-foreground">WorkflowId</code>.
             </p>
             <div className="flex gap-2">
-              <Button variant="default" size="sm" onClick={goToNextPage}>
+              <Button variant="outline" size="sm" onClick={goToNextPage}>
                 Scan Older Runs
               </Button>
               {query ? (

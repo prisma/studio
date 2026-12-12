@@ -9,7 +9,7 @@ export interface HistorySearchMatch {
   eventId?: number;
   field: string;
   id: string;
-  /** Dot/bracket path inside a JSON payload, when matched inside a payload tree. */
+  /** Canonical payload path encoded with `joinPayloadPath`, when matched inside a payload tree. */
   jsonPath?: string;
   preview: string;
   scope: "workflow" | "span" | "raw-event";
@@ -20,8 +20,78 @@ export interface HistorySearchResult {
   matches: HistorySearchMatch[];
   matchingEventIds: Set<number>;
   matchingSpanIds: Set<string>;
-  /** For each spanId (or `"workflow:input"`, `"workflow:result"`, `"workflow:memo"`), the ancestor JSON paths to auto-expand. */
+  /** For each spanId (or `"workflow:input"`, `"workflow:result"`, `"workflow:memo"`), the canonical ancestor payload paths to auto-expand. */
   pathsByTarget: Map<string, Set<string>>;
+}
+
+const IDENTIFIER_SEGMENT_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+
+/** Encodes a single object key or array index segment unambiguously. */
+export function encodePayloadPathSegment(segment: string | number): string {
+  return typeof segment === "number" ? `[${segment}]` : JSON.stringify(segment);
+}
+
+/** Appends an encoded object key or array index segment to a canonical payload path. */
+export function joinPayloadPath(
+  parent: string,
+  segment: string | number,
+): string {
+  const encoded = encodePayloadPathSegment(segment);
+  return parent ? `${parent}\0${encoded}` : encoded;
+}
+
+/** Returns every non-empty ancestor prefix (including `path` itself) of a canonical payload path. */
+export function ancestorsOfPayloadPath(path: string): string[] {
+  if (!path) {
+    return [];
+  }
+  const parts = path.split("\0");
+  const ancestors: string[] = [];
+  let acc = "";
+  for (const part of parts) {
+    acc = acc ? `${acc}\0${part}` : part;
+    ancestors.push(acc);
+  }
+  return ancestors;
+}
+
+/** Converts a canonical `"\0"`-separated payload path into readable dot/bracket notation. */
+export function formatPayloadPath(path: string): string {
+  if (!path) {
+    return "";
+  }
+  let out = "";
+  for (const part of path.split("\0")) {
+    if (part.startsWith("[") && part.endsWith("]")) {
+      out += part;
+      continue;
+    }
+    let key = part;
+    try {
+      const parsed: unknown = JSON.parse(part);
+      if (typeof parsed === "string") {
+        key = parsed;
+      }
+    } catch {
+      // Keep raw segment if not JSON-encoded.
+    }
+    if (IDENTIFIER_SEGMENT_RE.test(key)) {
+      out = out ? `${out}.${key}` : key;
+    } else {
+      out += `[${JSON.stringify(key)}]`;
+    }
+  }
+  return out;
+}
+
+function appendFormattedPath(base: string, canonicalPath: string): string {
+  const formatted = formatPayloadPath(canonicalPath);
+  if (!formatted) {
+    return base;
+  }
+  return formatted.startsWith("[")
+    ? `${base}${formatted}`
+    : `${base}.${formatted}`;
 }
 
 function snippetAround(text: string, needleLower: string, maxLen = 96): string {
@@ -40,17 +110,18 @@ function snippetAround(text: string, needleLower: string, maxLen = 96): string {
 function recordAncestors(
   map: Map<string, Set<string>>,
   target: string,
-  segments: string[],
+  canonicalPath: string,
 ): void {
+  if (!canonicalPath) {
+    return;
+  }
   let set = map.get(target);
   if (!set) {
     set = new Set<string>();
     map.set(target, set);
   }
-  let acc = "";
-  for (const seg of segments) {
-    acc = acc ? (seg.startsWith("[") ? `${acc}${seg}` : `${acc}.${seg}`) : seg;
-    set.add(acc);
+  for (const ancestor of ancestorsOfPayloadPath(canonicalPath)) {
+    set.add(ancestor);
   }
 }
 
@@ -58,13 +129,13 @@ function searchValueTree(args: {
   maxDepth?: number;
   maxMatches: number;
   needleLower: string;
-  onMatch: (path: string, segments: string[], text: string) => void;
+  onMatch: (canonicalPath: string, text: string) => void;
   value: unknown;
 }): void {
   const { value, needleLower, onMatch, maxDepth = 8, maxMatches } = args;
   let found = 0;
 
-  const walk = (node: unknown, segments: string[], depth: number): void => {
+  const walk = (node: unknown, path: string, depth: number): void => {
     if (found >= maxMatches || node === undefined) {
       return;
     }
@@ -72,7 +143,7 @@ function searchValueTree(args: {
       const text = String(node);
       if (text.toLowerCase().includes(needleLower)) {
         found++;
-        onMatch(formatSegments(segments), segments, text);
+        onMatch(path, text);
       }
       return;
     }
@@ -81,7 +152,7 @@ function searchValueTree(args: {
         const text = JSON.stringify(node);
         if (text && text.toLowerCase().includes(needleLower)) {
           found++;
-          onMatch(formatSegments(segments), segments, text);
+          onMatch(path, text);
         }
       } catch {
         // Ignore unserializable objects.
@@ -90,7 +161,7 @@ function searchValueTree(args: {
     }
     if (Array.isArray(node)) {
       for (let i = 0; i < node.length && found < maxMatches; i++) {
-        walk(node[i], [...segments, `[${i}]`], depth + 1);
+        walk(node[i], joinPayloadPath(path, i), depth + 1);
       }
       return;
     }
@@ -100,28 +171,20 @@ function searchValueTree(args: {
       if (found >= maxMatches) {
         break;
       }
-      const nextSegments = [...segments, key];
+      const nextPath = joinPayloadPath(path, key);
       if (key.toLowerCase().includes(needleLower)) {
         found++;
         const preview =
           child !== null && typeof child === "object"
             ? `${key}: {…}`
             : `${key}: ${String(child)}`;
-        onMatch(formatSegments(nextSegments), nextSegments, preview);
+        onMatch(nextPath, preview);
       }
-      walk(child, nextSegments, depth + 1);
+      walk(child, nextPath, depth + 1);
     }
   };
 
-  walk(value, [], 0);
-}
-
-function formatSegments(segments: string[]): string {
-  let out = "";
-  for (const seg of segments) {
-    out = out ? (seg.startsWith("[") ? `${out}${seg}` : `${out}.${seg}`) : seg;
-  }
-  return out;
+  walk(value, "", 0);
 }
 
 function failureTexts(failure: TemporalFailureInfo | undefined): string[] {
@@ -167,16 +230,35 @@ export function searchExecutionHistory(
     matches.push({ ...match, id: `m-${matches.length}` });
   };
 
+  // 0. Prioritize an exact event ID hit so earlier text matches cannot crowd it out.
+  let exactEventMatchedId: number | undefined;
+  if (/^\d+$/.test(trimmed)) {
+    const exactEventId = Number.parseInt(trimmed, 10);
+    const exactEvt = detail.rawEvents.find(
+      (evt) => evt.eventId === exactEventId,
+    );
+    if (exactEvt) {
+      exactEventMatchedId = exactEvt.eventId;
+      matchingEventIds.add(exactEvt.eventId);
+      pushMatch({
+        eventId: exactEvt.eventId,
+        field: `#${exactEvt.eventId} ${exactEvt.eventType}`,
+        preview: exactEvt.eventType,
+        scope: "raw-event",
+      });
+    }
+  }
+
   // 1. Workflow-level fields: input, result, memo, failure
   if (detail.input !== undefined) {
     searchValueTree({
       maxMatches: 25,
       needleLower,
-      onMatch: (jsonPath, segments, text) => {
-        recordAncestors(pathsByTarget, "workflow:input", segments);
+      onMatch: (canonicalPath, text) => {
+        recordAncestors(pathsByTarget, "workflow:input", canonicalPath);
         pushMatch({
-          field: jsonPath ? `input.${jsonPath}` : "input",
-          jsonPath,
+          field: appendFormattedPath("input", canonicalPath),
+          jsonPath: canonicalPath,
           preview: snippetAround(text, needleLower),
           scope: "workflow",
         });
@@ -188,11 +270,11 @@ export function searchExecutionHistory(
     searchValueTree({
       maxMatches: 25,
       needleLower,
-      onMatch: (jsonPath, segments, text) => {
-        recordAncestors(pathsByTarget, "workflow:result", segments);
+      onMatch: (canonicalPath, text) => {
+        recordAncestors(pathsByTarget, "workflow:result", canonicalPath);
         pushMatch({
-          field: jsonPath ? `result.${jsonPath}` : "result",
-          jsonPath,
+          field: appendFormattedPath("result", canonicalPath),
+          jsonPath: canonicalPath,
           preview: snippetAround(text, needleLower),
           scope: "workflow",
         });
@@ -204,11 +286,11 @@ export function searchExecutionHistory(
     searchValueTree({
       maxMatches: 25,
       needleLower,
-      onMatch: (jsonPath, segments, text) => {
-        recordAncestors(pathsByTarget, "workflow:memo", segments);
+      onMatch: (canonicalPath, text) => {
+        recordAncestors(pathsByTarget, "workflow:memo", canonicalPath);
         pushMatch({
-          field: jsonPath ? `memo.${jsonPath}` : "memo",
-          jsonPath,
+          field: appendFormattedPath("memo", canonicalPath),
+          jsonPath: canonicalPath,
           preview: snippetAround(text, needleLower),
           scope: "workflow",
         });
@@ -255,14 +337,18 @@ export function searchExecutionHistory(
       searchValueTree({
         maxMatches: 15,
         needleLower,
-        onMatch: (jsonPath, segments, text) => {
+        onMatch: (canonicalPath, text) => {
           matchingSpanIds.add(span.id);
           for (const eid of span.eventIds) matchingEventIds.add(eid);
-          recordAncestors(pathsByTarget, `span:${span.id}:input`, segments);
+          recordAncestors(
+            pathsByTarget,
+            `span:${span.id}:input`,
+            canonicalPath,
+          );
           pushMatch({
             eventId: span.startedEventId,
-            field: `${span.label} input${jsonPath ? `.${jsonPath}` : ""}`,
-            jsonPath,
+            field: appendFormattedPath(`${span.label} input`, canonicalPath),
+            jsonPath: canonicalPath,
             preview: snippetAround(text, needleLower),
             scope: "span",
             spanId: span.id,
@@ -276,14 +362,18 @@ export function searchExecutionHistory(
       searchValueTree({
         maxMatches: 15,
         needleLower,
-        onMatch: (jsonPath, segments, text) => {
+        onMatch: (canonicalPath, text) => {
           matchingSpanIds.add(span.id);
           for (const eid of span.eventIds) matchingEventIds.add(eid);
-          recordAncestors(pathsByTarget, `span:${span.id}:output`, segments);
+          recordAncestors(
+            pathsByTarget,
+            `span:${span.id}:output`,
+            canonicalPath,
+          );
           pushMatch({
             eventId: span.closedEventId ?? span.startedEventId,
-            field: `${span.label} output${jsonPath ? `.${jsonPath}` : ""}`,
-            jsonPath,
+            field: appendFormattedPath(`${span.label} output`, canonicalPath),
+            jsonPath: canonicalPath,
             preview: snippetAround(text, needleLower),
             scope: "span",
             spanId: span.id,
@@ -316,6 +406,9 @@ export function searchExecutionHistory(
 
   // 3. Raw events (eventType, eventId, and attributes not already matched via a span)
   const checkRawEvent = (evt: TemporalHistoryEvent) => {
+    if (evt.eventId === exactEventMatchedId) {
+      return;
+    }
     const idMatch = String(evt.eventId) === trimmed;
     const typeMatch = evt.eventType.toLowerCase().includes(needleLower);
     if (idMatch || typeMatch) {
@@ -332,13 +425,16 @@ export function searchExecutionHistory(
       maxDepth: 6,
       maxMatches: 3,
       needleLower,
-      onMatch: (jsonPath, segments, text) => {
+      onMatch: (canonicalPath, text) => {
         matchingEventIds.add(evt.eventId);
-        recordAncestors(pathsByTarget, `event:${evt.eventId}`, segments);
+        recordAncestors(pathsByTarget, `event:${evt.eventId}`, canonicalPath);
         pushMatch({
           eventId: evt.eventId,
-          field: `#${evt.eventId} ${evt.eventType}${jsonPath ? `.${jsonPath}` : ""}`,
-          jsonPath,
+          field: appendFormattedPath(
+            `#${evt.eventId} ${evt.eventType}`,
+            canonicalPath,
+          ),
+          jsonPath: canonicalPath,
           preview: snippetAround(text, needleLower),
           scope: "raw-event",
         });
