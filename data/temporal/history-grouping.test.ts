@@ -701,7 +701,8 @@ describe("Temporal history grouping & payload decoding", () => {
       $encodedPayload: { encoding: "binary/encrypted", sizeBytes: 12 },
     });
 
-    // Browser path (without Buffer) must normalize URL-safe base64 (`Ij4-PiI=` -> `">>>"`).
+    // Browser path (without Buffer) must normalize URL-safe base64 (`Ij4-PiI=` -> `">>>"`)
+    // and decode multi-byte UTF-8 payloads (`"café"`) via TextDecoder.
     vi.stubGlobal("Buffer", undefined);
     try {
       expect(
@@ -710,6 +711,12 @@ describe("Temporal history grouping & payload decoding", () => {
           metadata: { encoding: "anNvbi9wbGFpbg==" },
         }),
       ).toBe(">>>");
+      expect(
+        decodeSinglePayload({
+          data: "ImNhZsOpIg==",
+          metadata: { encoding: "anNvbi9wbGFpbg==" },
+        }),
+      ).toBe("café");
     } finally {
       vi.unstubAllGlobals();
     }
@@ -1658,6 +1665,568 @@ describe("Temporal history grouping & payload decoding", () => {
           },
         ],
       },
+    });
+  });
+
+  it("decodes WorkflowTaskFailed non-determinism, Build ID drift, diverging event ID, and timeouts", () => {
+    const detail = buildExecutionDetail({
+      execution: {
+        durationMs: 4000,
+        historyLength: 6,
+        historySizeBytes: 1024,
+        memo: {},
+        namespace: "default",
+        pendingWorkflowTask: { attempt: 4, state: "Scheduled" },
+        runId: "run-nd",
+        searchAttributes: {},
+        startTime: "2026-12-01T00:00:00.000Z",
+        status: "Running",
+        taskQueue: "orders",
+        workflowId: "order-nd",
+        workflowType: "OrderWorkflow",
+      },
+      rawEvents: [
+        {
+          eventId: 1,
+          eventTime: "2026-12-01T00:00:00.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_EXECUTION_STARTED",
+          workflowExecutionStartedEventAttributes: {
+            workflowExecutionTimeout: "3600s",
+            workflowRunTimeout: "600s",
+            workflowTaskTimeout: "15s",
+          },
+        },
+        {
+          eventId: 4,
+          eventTime: "2026-12-01T00:00:01.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+          workflowTaskCompletedEventAttributes: {
+            workerVersion: { buildId: "v1.2.0" },
+          },
+        },
+        {
+          eventId: 15,
+          eventTime: "2026-12-01T00:00:03.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_TASK_FAILED",
+          workflowTaskFailedEventAttributes: {
+            cause: "WORKFLOW_TASK_FAILED_CAUSE_NON_DETERMINISTIC_ERROR",
+            failure: {
+              message:
+                "Replay mismatch at HistoryEvent(id=14, type=TimerStarted): expected ActivityTaskScheduled",
+            },
+            identity: "worker-pod-9",
+            scheduledEventId: 13,
+            workerVersion: { buildId: "v1.3.0" },
+          },
+        },
+      ],
+    });
+
+    expect(detail.timeouts).toEqual({
+      executionTimeoutSeconds: 3600,
+      runTimeoutSeconds: 600,
+      taskTimeoutSeconds: 15,
+    });
+    expect(detail.workerBuildId).toBe("v1.2.0");
+    expect(detail.workflowTaskFailure).toMatchObject({
+      cause: "NON_DETERMINISTIC_ERROR",
+      eventId: 15,
+      identity: "worker-pod-9",
+      previousBuildId: "v1.2.0",
+      referencedEventId: 14,
+      workerBuildId: "v1.3.0",
+    });
+    expect(
+      detail.spans.some(
+        (s) =>
+          s.kind === "workflow-task" && s.label === "Non-Determinism Error",
+      ),
+    ).toBe(true);
+  });
+
+  it("clears workflowTaskFailure once a later WorkflowTaskCompleted succeeds and ignores transient UNHANDLED_COMMAND retries", () => {
+    const recovered = buildExecutionDetail({
+      execution: {
+        closeTime: "2026-12-01T00:00:06.000Z",
+        durationMs: 6000,
+        historyLength: 5,
+        historySizeBytes: 512,
+        memo: {},
+        namespace: "default",
+        runId: "run-recovered",
+        searchAttributes: {},
+        startTime: "2026-12-01T00:00:00.000Z",
+        status: "Completed",
+        taskQueue: "orders",
+        workflowId: "order-recovered",
+        workflowType: "OrderWorkflow",
+      },
+      rawEvents: [
+        {
+          eventId: 1,
+          eventTime: "2026-12-01T00:00:00.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_EXECUTION_STARTED",
+          workflowExecutionStartedEventAttributes: {},
+        },
+        {
+          eventId: 5,
+          eventTime: "2026-12-01T00:00:02.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_TASK_FAILED",
+          workflowTaskFailedEventAttributes: {
+            cause: "WORKFLOW_TASK_FAILED_CAUSE_NON_DETERMINISTIC_ERROR",
+            failure: { message: "transient bad deploy" },
+            scheduledEventId: 4,
+          },
+        },
+        {
+          eventId: 8,
+          eventTime: "2026-12-01T00:00:05.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+          workflowTaskCompletedEventAttributes: {
+            workerVersion: { buildId: "v1.3.1" },
+          },
+        },
+        {
+          eventId: 9,
+          eventTime: "2026-12-01T00:00:06.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED",
+          workflowExecutionCompletedEventAttributes: {},
+        },
+      ],
+    });
+
+    expect(recovered.workflowTaskFailure).toBeUndefined();
+    expect(
+      recovered.spans.some(
+        (s) =>
+          s.kind === "workflow-task" && s.label === "Non-Determinism Error",
+      ),
+    ).toBe(true);
+
+    const unhandled = buildExecutionDetail({
+      execution: {
+        durationMs: 2000,
+        historyLength: 3,
+        historySizeBytes: 256,
+        memo: {},
+        namespace: "default",
+        pendingWorkflowTask: { attempt: 1, state: "Scheduled" },
+        runId: "run-unhandled",
+        searchAttributes: {},
+        startTime: "2026-12-01T00:00:00.000Z",
+        status: "Running",
+        taskQueue: "orders",
+        workflowId: "order-unhandled",
+        workflowType: "OrderWorkflow",
+      },
+      rawEvents: [
+        {
+          eventId: 1,
+          eventTime: "2026-12-01T00:00:00.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_EXECUTION_STARTED",
+          workflowExecutionStartedEventAttributes: {},
+        },
+        {
+          eventId: 4,
+          eventTime: "2026-12-01T00:00:01.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_TASK_FAILED",
+          workflowTaskFailedEventAttributes: {
+            cause: "WORKFLOW_TASK_FAILED_CAUSE_UNHANDLED_COMMAND",
+            scheduledEventId: 2,
+          },
+        },
+      ],
+    });
+
+    expect(unhandled.workflowTaskFailure).toBeUndefined();
+  });
+
+  it("decodes numeric WorkflowTaskFailed cause and WorkflowTaskTimedOut timeoutType enums", () => {
+    const baseExecution = {
+      durationMs: 2000,
+      historyLength: 4,
+      historySizeBytes: 256,
+      memo: {},
+      namespace: "default",
+      runId: "run-num-enum",
+      searchAttributes: {},
+      startTime: "2026-12-01T00:00:00.000Z",
+      status: "Running" as const,
+      taskQueue: "orders",
+      workflowId: "order-num-enum",
+      workflowType: "OrderWorkflow",
+    };
+
+    const nonDet = buildExecutionDetail({
+      execution: baseExecution,
+      rawEvents: [
+        {
+          eventId: 1,
+          eventTime: "2026-12-01T00:00:00.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_EXECUTION_STARTED",
+          workflowExecutionStartedEventAttributes: {},
+        },
+        {
+          eventId: 4,
+          eventTime: "2026-12-01T00:00:01.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_TASK_FAILED",
+          workflowTaskFailedEventAttributes: {
+            cause: 24,
+            failure: { message: "non-determinism" },
+            scheduledEventId: 2,
+          },
+        },
+      ],
+    });
+    expect(nonDet.workflowTaskFailure?.cause).toBe("NON_DETERMINISTIC_ERROR");
+    expect(nonDet.spans.find((s) => s.id === "wft-4")?.label).toBe(
+      "Non-Determinism Error",
+    );
+
+    const timedOut = buildExecutionDetail({
+      execution: baseExecution,
+      rawEvents: [
+        {
+          eventId: 1,
+          eventTime: "2026-12-01T00:00:00.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_EXECUTION_STARTED",
+          workflowExecutionStartedEventAttributes: {},
+        },
+        {
+          eventId: 4,
+          eventTime: "2026-12-01T00:00:01.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_TASK_TIMED_OUT",
+          workflowTaskTimedOutEventAttributes: {
+            scheduledEventId: 2,
+            timeoutType: 2,
+          },
+        },
+      ],
+    });
+    expect(timedOut.workflowTaskFailure?.cause).toBe(
+      "TIMEOUT_SCHEDULE_TO_START",
+    );
+    expect(timedOut.workflowTaskFailure?.failure?.timeoutType).toBe(
+      "SCHEDULE_TO_START",
+    );
+  });
+
+  it("does not apply a later pending Workflow Task attempt to recovered historical tasks", () => {
+    const detail = buildExecutionDetail({
+      execution: {
+        durationMs: 8000,
+        historyLength: 9,
+        historySizeBytes: 512,
+        memo: {},
+        namespace: "default",
+        pendingWorkflowTask: {
+          attempt: 4,
+          originalScheduledTime: "2026-12-01T00:00:06.000Z",
+          state: "Scheduled",
+        },
+        runId: "run-hist-attempt",
+        searchAttributes: {},
+        startTime: "2026-12-01T00:00:00.000Z",
+        status: "Running",
+        taskQueue: "orders",
+        workflowId: "order-hist-attempt",
+        workflowType: "OrderWorkflow",
+      },
+      rawEvents: [
+        {
+          eventId: 1,
+          eventTime: "2026-12-01T00:00:00.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_EXECUTION_STARTED",
+          workflowExecutionStartedEventAttributes: {},
+        },
+        {
+          eventId: 2,
+          eventTime: "2026-12-01T00:00:01.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+          workflowTaskScheduledEventAttributes: { attempt: 1 },
+        },
+        {
+          eventId: 3,
+          eventTime: "2026-12-01T00:00:02.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_TASK_FAILED",
+          workflowTaskFailedEventAttributes: {
+            cause: "WORKFLOW_TASK_FAILED_CAUSE_UNHANDLED_COMMAND",
+            scheduledEventId: 2,
+          },
+        },
+        {
+          eventId: 4,
+          eventTime: "2026-12-01T00:00:02.500Z",
+          eventType: "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+          workflowTaskScheduledEventAttributes: { attempt: 1 },
+        },
+        {
+          eventId: 5,
+          eventTime: "2026-12-01T00:00:03.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_TASK_FAILED",
+          workflowTaskFailedEventAttributes: {
+            cause: "WORKFLOW_TASK_FAILED_CAUSE_NON_DETERMINISTIC_ERROR",
+            failure: { message: "historical failure A" },
+            scheduledEventId: 4,
+          },
+        },
+        {
+          eventId: 6,
+          eventTime: "2026-12-01T00:00:04.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+          workflowTaskCompletedEventAttributes: {},
+        },
+        {
+          eventId: 7,
+          eventTime: "2026-12-01T00:00:06.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+          workflowTaskScheduledEventAttributes: { attempt: 1 },
+        },
+      ],
+    });
+
+    // Transient historical UNHANDLED_COMMAND on task A must remain hidden.
+    expect(detail.spans.find((s) => s.id === "wft-3")).toBeUndefined();
+    // Retained historical failure on task A must not inherit task B's pending attempt 4.
+    const historicalSpan = detail.spans.find((s) => s.id === "wft-5");
+    expect(historicalSpan).toBeDefined();
+    expect(historicalSpan?.attempt).toBeUndefined();
+    expect(detail.workflowTaskFailure).toBeUndefined();
+  });
+
+  it("omits active workflowTaskFailure on truncated histories unless proven active at the tip", () => {
+    const baseExecution = {
+      durationMs: 10_000,
+      historyLength: 5000,
+      historySizeBytes: 100_000,
+      memo: {},
+      namespace: "default",
+      runId: "run-trunc-wft",
+      searchAttributes: {},
+      startTime: "2026-12-01T00:00:00.000Z",
+      status: "Running" as const,
+      taskQueue: "orders",
+      workflowId: "order-trunc-wft",
+      workflowType: "OrderWorkflow",
+    };
+
+    // Failure at event 2000 before an unloaded gap (2001..4998) may already have recovered,
+    // even when the reverse tail was loaded.
+    const beforeGap = buildExecutionDetail({
+      execution: baseExecution,
+      historyTailIncluded: true,
+      historyTruncated: true,
+      rawEvents: [
+        {
+          eventId: 1,
+          eventTime: "2026-12-01T00:00:00.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_EXECUTION_STARTED",
+          workflowExecutionStartedEventAttributes: {},
+        },
+        {
+          eventId: 2000,
+          eventTime: "2026-12-01T00:00:02.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_TASK_FAILED",
+          workflowTaskFailedEventAttributes: {
+            cause: "WORKFLOW_TASK_FAILED_CAUSE_NON_DETERMINISTIC_ERROR",
+            failure: { message: "possibly recovered in gap" },
+            scheduledEventId: 1998,
+          },
+        },
+        {
+          eventId: 4999,
+          eventTime: "2026-12-01T00:00:08.000Z",
+          eventType: "EVENT_TYPE_TIMER_STARTED",
+          timerStartedEventAttributes: { startToFireTimeout: "60s" },
+        },
+        {
+          eventId: 5000,
+          eventTime: "2026-12-01T00:00:09.000Z",
+          eventType: "EVENT_TYPE_TIMER_FIRED",
+          timerFiredEventAttributes: { startedEventId: 4999 },
+        },
+      ],
+    });
+    expect(beforeGap.workflowTaskFailure).toBeUndefined();
+    expect(beforeGap.spans.some((s) => s.id === "wft-2000")).toBe(true);
+
+    // Tail read failed (historyTailIncluded is false/omitted): omit current diagnostic even if
+    // an earlier Describe reported historyLength === 2000 before recovery happened in the suffix.
+    const missingTailStaleDescribe = buildExecutionDetail({
+      execution: { ...baseExecution, historyLength: 2000 },
+      historyTailIncluded: false,
+      historyTruncated: true,
+      rawEvents: [
+        {
+          eventId: 1,
+          eventTime: "2026-12-01T00:00:00.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_EXECUTION_STARTED",
+          workflowExecutionStartedEventAttributes: {},
+        },
+        {
+          eventId: 2000,
+          eventTime: "2026-12-01T00:00:02.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_TASK_FAILED",
+          workflowTaskFailedEventAttributes: {
+            cause: "WORKFLOW_TASK_FAILED_CAUSE_NON_DETERMINISTIC_ERROR",
+            failure: { message: "tail missing" },
+            scheduledEventId: 1998,
+          },
+        },
+      ],
+    });
+    expect(missingTailStaleDescribe.workflowTaskFailure).toBeUndefined();
+    expect(
+      missingTailStaleDescribe.spans.some((s) => s.id === "wft-2000"),
+    ).toBe(true);
+
+    // Failure in the contiguous tail at the tip is proven unresolved when tail coverage is explicit,
+    // even if Describe had reported an earlier historyLength.
+    const atTip = buildExecutionDetail({
+      execution: { ...baseExecution, historyLength: 2000 },
+      historyTailIncluded: true,
+      historyTruncated: true,
+      rawEvents: [
+        {
+          eventId: 1,
+          eventTime: "2026-12-01T00:00:00.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_EXECUTION_STARTED",
+          workflowExecutionStartedEventAttributes: {},
+        },
+        {
+          eventId: 4999,
+          eventTime: "2026-12-01T00:00:08.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+          workflowTaskScheduledEventAttributes: { attempt: 1 },
+        },
+        {
+          eventId: 5000,
+          eventTime: "2026-12-01T00:00:09.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_TASK_FAILED",
+          workflowTaskFailedEventAttributes: {
+            cause: "WORKFLOW_TASK_FAILED_CAUSE_NON_DETERMINISTIC_ERROR",
+            failure: { message: "failing at tip" },
+            scheduledEventId: 4999,
+          },
+        },
+      ],
+    });
+    expect(atTip.historyTailIncluded).toBe(true);
+    expect(atTip.workflowTaskFailure?.eventId).toBe(5000);
+    expect(atTip.workflowTaskFailure?.cause).toBe("NON_DETERMINISTIC_ERROR");
+  });
+
+  it("does not report previousBuildId across an unloaded history gap, but uses completions in the loaded tail", () => {
+    const baseExecution = {
+      durationMs: 10_000,
+      historyLength: 5000,
+      historySizeBytes: 100_000,
+      memo: {},
+      namespace: "default",
+      runId: "run-trunc-drift",
+      searchAttributes: {},
+      startTime: "2026-12-01T00:00:00.000Z",
+      status: "Running" as const,
+      taskQueue: "orders",
+      workflowId: "order-trunc-drift",
+      workflowType: "OrderWorkflow",
+    };
+
+    // Head completed on build-a, omitted interval may have completed on build-b,
+    // and tail failed on build-b: must NOT report previousBuildId: "build-a".
+    const acrossGap = buildExecutionDetail({
+      execution: baseExecution,
+      historyTailIncluded: true,
+      historyTruncated: true,
+      rawEvents: [
+        {
+          eventId: 1,
+          eventTime: "2026-12-01T00:00:00.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_EXECUTION_STARTED",
+          workflowExecutionStartedEventAttributes: {},
+        },
+        {
+          eventId: 2,
+          eventTime: "2026-12-01T00:00:01.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+          workflowTaskCompletedEventAttributes: {
+            workerVersion: { buildId: "build-a" },
+          },
+        },
+        {
+          eventId: 4999,
+          eventTime: "2026-12-01T00:00:08.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+          workflowTaskScheduledEventAttributes: { attempt: 1 },
+        },
+        {
+          eventId: 5000,
+          eventTime: "2026-12-01T00:00:09.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_TASK_FAILED",
+          workflowTaskFailedEventAttributes: {
+            cause: "WORKFLOW_TASK_FAILED_CAUSE_NON_DETERMINISTIC_ERROR",
+            failure: { message: "failing in tail" },
+            scheduledEventId: 4999,
+            workerVersion: { buildId: "build-b" },
+          },
+        },
+      ],
+    });
+    expect(acrossGap.workflowTaskFailure).toBeDefined();
+    expect(acrossGap.workflowTaskFailure?.workerBuildId).toBe("build-b");
+    expect(acrossGap.workflowTaskFailure?.previousBuildId).toBeUndefined();
+
+    // A completion in the same contiguous tail DOES supply previousBuildId.
+    const inTail = buildExecutionDetail({
+      execution: baseExecution,
+      historyTailIncluded: true,
+      historyTruncated: true,
+      rawEvents: [
+        {
+          eventId: 1,
+          eventTime: "2026-12-01T00:00:00.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_EXECUTION_STARTED",
+          workflowExecutionStartedEventAttributes: {},
+        },
+        {
+          eventId: 2,
+          eventTime: "2026-12-01T00:00:01.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+          workflowTaskCompletedEventAttributes: {
+            workerVersion: { buildId: "build-a" },
+          },
+        },
+        {
+          eventId: 4998,
+          eventTime: "2026-12-01T00:00:07.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+          workflowTaskCompletedEventAttributes: {
+            workerVersion: { buildId: "build-b" },
+          },
+        },
+        {
+          eventId: 4999,
+          eventTime: "2026-12-01T00:00:08.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+          workflowTaskScheduledEventAttributes: { attempt: 1 },
+        },
+        {
+          eventId: 5000,
+          eventTime: "2026-12-01T00:00:09.000Z",
+          eventType: "EVENT_TYPE_WORKFLOW_TASK_FAILED",
+          workflowTaskFailedEventAttributes: {
+            cause: "WORKFLOW_TASK_FAILED_CAUSE_NON_DETERMINISTIC_ERROR",
+            failure: { message: "drifted in tail" },
+            scheduledEventId: 4999,
+            workerVersion: { buildId: "build-c" },
+          },
+        },
+      ],
+    });
+    expect(inTail.workflowTaskFailure).toMatchObject({
+      eventId: 5000,
+      previousBuildId: "build-b",
+      workerBuildId: "build-c",
     });
   });
 });

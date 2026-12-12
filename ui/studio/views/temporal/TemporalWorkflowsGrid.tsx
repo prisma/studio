@@ -847,6 +847,7 @@ export function TemporalWorkflowsGrid(props: TemporalWorkflowsGridProps) {
         isLoadingRows={isPlaceholderData}
         isPlainTextSearch={isPlainTextSearch}
         matchCount={hasCounts && !isFirstLoadError ? totalCount : undefined}
+        matchCountExceeded={Boolean(data?.exceededScanLimit)}
         onApply={applyQuery}
         onClearRecent={clearRecentFilters}
         query={query}
@@ -911,6 +912,36 @@ export function TemporalWorkflowsGrid(props: TemporalWorkflowsGridProps) {
               </>
             }
           />
+        ) : executions.length === 0 && hasNextPage ? (
+          <div
+            className="flex flex-col items-center justify-center gap-3 p-10 text-center text-xs text-muted-foreground"
+            data-testid="temporal-scan-more-empty"
+          >
+            <p className="font-medium text-foreground">
+              0 matches in the newest runs scanned so far
+            </p>
+            <p className="max-w-lg text-xs">
+              Older runs have not been scanned yet. Continue scanning older
+              pages, or narrow the filter by{" "}
+              <code className="font-mono text-foreground">CloseTime</code> or an
+              exact{" "}
+              <code className="font-mono text-foreground">WorkflowId</code>.
+            </p>
+            <div className="flex gap-2">
+              <Button variant="outline" size="sm" onClick={goToNextPage}>
+                Scan Older Runs
+              </Button>
+              {query ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => applyQuery("")}
+                >
+                  Clear Filter
+                </Button>
+              ) : null}
+            </div>
+          </div>
         ) : executions.length === 0 ? (
           <div className="flex flex-col items-center justify-center gap-3 p-10 text-sm text-muted-foreground">
             <p>
@@ -1157,7 +1188,9 @@ export function TemporalWorkflowsGrid(props: TemporalWorkflowsGridProps) {
                     {" "}
                     of{" "}
                     <span className="font-medium tabular-nums text-foreground">
-                      {totalCount.toLocaleString("en-US")}
+                      {data?.exceededScanLimit
+                        ? `>${(data.totalLowerBound ?? totalCount).toLocaleString("en-US")}`
+                        : totalCount.toLocaleString("en-US")}
                     </span>
                   </>
                 ) : isCounting ? (
@@ -1256,7 +1289,7 @@ export function TemporalWorkflowsGrid(props: TemporalWorkflowsGridProps) {
             </span>
           ) : null}
           {/* The order note is about the server too, and one line holds only one of the two. */}
-          {capabilities && !serverOrderNote ? (
+          {capabilities?.supportsAdminApi && !serverOrderNote ? (
             <span className="hidden font-mono @7xl:inline">
               {capabilities.serverKind} ({capabilities.persistenceStore} ·{" "}
               {pluralize(capabilities.shardCount, "shard")})

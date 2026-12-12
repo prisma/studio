@@ -1,6 +1,7 @@
 import type {
   TemporalActivityPolicy,
   TemporalExecutionDetail,
+  TemporalExecutionTimeouts,
   TemporalFailureInfo,
   TemporalGroupedSpan,
   TemporalHistoryEvent,
@@ -8,6 +9,7 @@ import type {
   TemporalRunChain,
   TemporalWorkflowExecution,
   TemporalWorkflowStatus,
+  TemporalWorkflowTaskFailure,
 } from "./types";
 
 interface RawTimestamp {
@@ -626,6 +628,49 @@ const NUMERIC_START_CHILD_FAILED_CAUSES: Readonly<Record<number, string>> = {
   2: "NAMESPACE_NOT_FOUND",
 };
 
+const NUMERIC_WORKFLOW_TASK_FAILED_CAUSES: Readonly<Record<number, string>> = {
+  1: "UNHANDLED_COMMAND",
+  2: "BAD_SCHEDULE_ACTIVITY_ATTRIBUTES",
+  3: "BAD_REQUEST_CANCEL_ACTIVITY_ATTRIBUTES",
+  4: "BAD_START_TIMER_ATTRIBUTES",
+  5: "BAD_CANCEL_TIMER_ATTRIBUTES",
+  6: "BAD_RECORD_MARKER_ATTRIBUTES",
+  7: "BAD_COMPLETE_WORKFLOW_EXECUTION_ATTRIBUTES",
+  8: "BAD_FAIL_WORKFLOW_EXECUTION_ATTRIBUTES",
+  9: "BAD_CANCEL_WORKFLOW_EXECUTION_ATTRIBUTES",
+  10: "BAD_REQUEST_CANCEL_EXTERNAL_WORKFLOW_EXECUTION_ATTRIBUTES",
+  11: "BAD_CONTINUE_AS_NEW_ATTRIBUTES",
+  12: "START_TIMER_DUPLICATE_ID",
+  13: "RESET_STICKY_TASK_QUEUE",
+  14: "WORKFLOW_WORKER_UNHANDLED_FAILURE",
+  15: "BAD_SIGNAL_WORKFLOW_EXECUTION_ATTRIBUTES",
+  16: "BAD_START_CHILD_EXECUTION_ATTRIBUTES",
+  17: "FORCE_CLOSE_COMMAND",
+  18: "FAILOVER_CLOSE_COMMAND",
+  19: "BAD_SIGNAL_INPUT_SIZE",
+  20: "RESET_WORKFLOW",
+  21: "BAD_BINARY",
+  22: "SCHEDULE_ACTIVITY_DUPLICATE_ID",
+  23: "BAD_SEARCH_ATTRIBUTES",
+  24: "NON_DETERMINISTIC_ERROR",
+  25: "BAD_MODIFY_WORKFLOW_PROPERTIES_ATTRIBUTES",
+  26: "PENDING_CHILD_WORKFLOWS_LIMIT_EXCEEDED",
+  27: "PENDING_ACTIVITIES_LIMIT_EXCEEDED",
+  28: "PENDING_SIGNALS_LIMIT_EXCEEDED",
+  29: "PENDING_REQUEST_CANCEL_LIMIT_EXCEEDED",
+  30: "BAD_UPDATE_WORKFLOW_EXECUTION_MESSAGE",
+  31: "UNHANDLED_UPDATE",
+  32: "BAD_SCHEDULE_NEXUS_OPERATION_ATTRIBUTES",
+  33: "PENDING_NEXUS_OPERATIONS_LIMIT_EXCEEDED",
+  34: "BAD_REQUEST_CANCEL_NEXUS_OPERATION_ATTRIBUTES",
+  35: "FEATURE_DISABLED",
+  36: "GRPC_MESSAGE_TOO_LARGE",
+  37: "PAYLOADS_TOO_LARGE",
+  38: "EXTERNAL_STORAGE_FAILURE",
+  39: "WORKFLOW_PAUSE_REQUESTED_BEFORE_TASK_STARTED",
+  40: "REQUEST_TOO_LARGE",
+};
+
 const NUMERIC_ENUM_MAPS: Readonly<
   Record<string, Readonly<Record<number, string>>>
 > = {
@@ -633,6 +678,7 @@ const NUMERIC_ENUM_MAPS: Readonly<
   START_CHILD_WORKFLOW_EXECUTION_FAILED_CAUSE_:
     NUMERIC_START_CHILD_FAILED_CAUSES,
   TIMEOUT_TYPE_: NUMERIC_TIMEOUT_TYPES,
+  WORKFLOW_TASK_FAILED_CAUSE_: NUMERIC_WORKFLOW_TASK_FAILED_CAUSES,
 };
 
 function decodeRetryStateEnum(value: unknown): string | undefined {
@@ -1032,12 +1078,14 @@ function pendingMatchesActivitySpan(
  */
 export function buildExecutionDetail(args: {
   execution: TemporalWorkflowExecution;
+  historyTailIncluded?: boolean;
   historyTruncated?: boolean;
   nowMs?: number;
   rawEvents: Record<string, unknown>[];
 }): TemporalExecutionDetail {
   const {
     execution,
+    historyTailIncluded = false,
     historyTruncated = false,
     rawEvents,
     nowMs = Date.now(),
@@ -1097,15 +1145,82 @@ export function buildExecutionDetail(args: {
         }
       : execution;
 
+  const isClosed =
+    TERMINAL_WORKFLOW_STATUSES.has(resolvedExecution.status) ||
+    historyCloseStatus !== undefined;
+
+  // Pre-scan Workflow Task lifecycle and event-ID contiguity so historical WFT
+  // failures do not inherit a later pending task's attempt and truncated
+  // histories only surface a failure proven to remain active at the tip.
+  let lastWftCompletedEventId = 0;
+  let lastWftFailedEventId = 0;
+  let tailStartEventId = 0;
+  let prevLoadedEventId = 0;
+  const wftScheduledByEventId = new Map<
+    number,
+    { attempt?: number; eventTime?: string }
+  >();
+
+  for (const raw of rawEvents) {
+    const id = toNumericId(raw.eventId);
+    if (id > 0) {
+      if (prevLoadedEventId === 0 || id > prevLoadedEventId + 1) {
+        tailStartEventId = id;
+      }
+      prevLoadedEventId = id;
+    }
+    const { attributes: preAttrs, attrKey: preAttrKey } =
+      extractEventAttributes(raw);
+    const preType = normalizeEventTypeName(
+      eventTypeFromAttrKey(preAttrKey, raw.eventType),
+    );
+    if (preType === "WorkflowTaskScheduled" && id > 0) {
+      const attempt = toNumericId(preAttrs.attempt);
+      wftScheduledByEventId.set(id, {
+        ...(attempt > 0 ? { attempt } : {}),
+        eventTime: decodeTimestampIso(raw.eventTime),
+      });
+    } else if (
+      preType === "WorkflowTaskCompleted" &&
+      id > lastWftCompletedEventId
+    ) {
+      lastWftCompletedEventId = id;
+    } else if (
+      (preType === "WorkflowTaskFailed" ||
+        preType === "WorkflowTaskTimedOut") &&
+      id > lastWftFailedEventId
+    ) {
+      lastWftFailedEventId = id;
+    }
+  }
+
+  const hasUnloadedEventsAfter = (evtId: number): boolean => {
+    if (!historyTruncated) {
+      return false;
+    }
+    if (!historyTailIncluded) {
+      return true;
+    }
+    if (tailStartEventId > 0 && evtId < tailStartEventId) {
+      return true;
+    }
+    return false;
+  };
+
   let workflowInput: unknown;
   let workflowInputArgs: unknown[] | undefined;
   let workflowResult: unknown;
   let workflowFailure: TemporalFailureInfo | undefined;
   let workflowSummary: string | undefined;
   let workflowDetails: string | undefined;
+  let workflowTaskFailure: TemporalWorkflowTaskFailure | undefined;
+  let lastCompletedBuildId: string | undefined;
+  let contiguousCompletedBuildId: string | undefined;
+  let prevEventId = 0;
   let runTimeoutMs = 0;
   let executionTimeoutMs = 0;
   let executionExpirationMs: number | undefined;
+  let taskTimeoutMs = 0;
   const chain: TemporalRunChain = {};
 
   const normalizedRawEvents: TemporalHistoryEvent[] = [];
@@ -1119,6 +1234,12 @@ export function buildExecutionDetail(args: {
 
   for (const raw of rawEvents) {
     const eventId = toNumericId(raw.eventId);
+    if (eventId > 0) {
+      if (historyTruncated && prevEventId > 0 && eventId > prevEventId + 1) {
+        contiguousCompletedBuildId = undefined;
+      }
+      prevEventId = eventId;
+    }
     const eventTime = decodeTimestampIso(raw.eventTime) ?? execution.startTime;
     const parsedEventMs = Date.parse(eventTime);
     const eventMs = Number.isFinite(parsedEventMs) ? parsedEventMs : startMs;
@@ -1172,6 +1293,144 @@ export function buildExecutionDetail(args: {
       executionExpirationMs = Number.isFinite(parsedExpirationMs)
         ? parsedExpirationMs
         : undefined;
+      taskTimeoutMs = durationToMs(attributes.workflowTaskTimeout) ?? 0;
+    } else if (eventType === "WorkflowTaskCompleted") {
+      // A completed Workflow Task means any prior WFT failure/timeout was resolved.
+      workflowTaskFailure = undefined;
+      const workerVersion = attributes.workerVersion as
+        | { buildId?: string }
+        | undefined;
+      const deploymentVersion = attributes.deploymentVersion as
+        | { buildId?: string }
+        | undefined;
+      const buildId =
+        nonEmptyString(workerVersion?.buildId) ??
+        nonEmptyString(deploymentVersion?.buildId) ??
+        nonEmptyString(attributes.binaryChecksum);
+      if (buildId) {
+        lastCompletedBuildId = buildId;
+        contiguousCompletedBuildId = buildId;
+      }
+    } else if (
+      eventType === "WorkflowTaskFailed" ||
+      eventType === "WorkflowTaskTimedOut"
+    ) {
+      const isTimeout = eventType === "WorkflowTaskTimedOut";
+      const cause = isTimeout
+        ? `TIMEOUT_${decodeTimeoutTypeEnum(attributes.timeoutType) ?? "START_TO_CLOSE"}`
+        : (enumName(attributes.cause, "WORKFLOW_TASK_FAILED_CAUSE_") ??
+          "WORKFLOW_WORKER_UNHANDLED_FAILURE");
+      const decoded = isTimeout
+        ? {
+            message: `Workflow Task timed out (${cause.replace(/^TIMEOUT_/, "")})`,
+            timeoutType: cause.replace(/^TIMEOUT_/, ""),
+            type: "WorkflowTaskTimedOut",
+          }
+        : decodeFailure(attributes.failure as RawFailure | undefined);
+      const workerVersion = attributes.workerVersion as
+        | { buildId?: string }
+        | undefined;
+      const deploymentVersion = attributes.deploymentVersion as
+        | { buildId?: string }
+        | undefined;
+      const workerBuildId =
+        nonEmptyString(workerVersion?.buildId) ??
+        nonEmptyString(deploymentVersion?.buildId) ??
+        nonEmptyString(attributes.binaryChecksum);
+      const identity = nonEmptyString(attributes.identity);
+      const scheduledEventId = toNumericId(attributes.scheduledEventId);
+      const failureText = [decoded?.message, decoded?.stackTrace]
+        .filter(Boolean)
+        .join("\n");
+      const eventRefMatch =
+        /(?:HistoryEvent\(id=|event[ _]id[=:# ]+|EventId[=:# ]+)(\d+)/i.exec(
+          failureText,
+        );
+      const referencedEventId = eventRefMatch
+        ? Number(eventRefMatch[1])
+        : scheduledEventId > 0
+          ? scheduledEventId
+          : undefined;
+      // Skip internal ForceCloseCommand/UnhandledCommand/ResetWorkflow noise unless
+      // this specific Workflow Task is retrying (attempt >= 2). Only correlate the
+      // current `pendingWorkflowTask` when this event is the active unresolved
+      // failure at the tip of an open run, never for recovered historical tasks.
+      const isTransientControl =
+        cause === "UNHANDLED_COMMAND" ||
+        cause === "FORCE_CLOSE_COMMAND" ||
+        cause === "RESET_WORKFLOW";
+      const scheduledInfo =
+        scheduledEventId > 0
+          ? wftScheduledByEventId.get(scheduledEventId)
+          : undefined;
+      const scheduledAttempt =
+        scheduledInfo?.attempt && scheduledInfo.attempt > 0
+          ? scheduledInfo.attempt
+          : undefined;
+      const pendingWft = execution.pendingWorkflowTask;
+      const pendingOriginalMs = pendingWft?.originalScheduledTime
+        ? Date.parse(pendingWft.originalScheduledTime)
+        : Number.NaN;
+      const scheduledEventMs = scheduledInfo?.eventTime
+        ? Date.parse(scheduledInfo.eventTime)
+        : Number.NaN;
+      const pendingTimeCompatible =
+        !Number.isFinite(pendingOriginalMs) ||
+        (Number.isFinite(scheduledEventMs)
+          ? pendingOriginalMs === scheduledEventMs
+          : pendingOriginalMs <= eventMs);
+      const isActivePendingTask =
+        !isClosed &&
+        pendingWft !== undefined &&
+        eventId === lastWftFailedEventId &&
+        lastWftCompletedEventId < eventId &&
+        !hasUnloadedEventsAfter(eventId) &&
+        pendingTimeCompatible;
+      const taskAttempt = isActivePendingTask
+        ? Math.max(scheduledAttempt ?? 1, pendingWft.attempt)
+        : scheduledAttempt;
+      if (!isTransientControl || (taskAttempt ?? 1) >= 2) {
+        workflowTaskFailure = {
+          cause,
+          eventId,
+          eventTime,
+          ...(decoded ? { failure: decoded } : {}),
+          ...(identity ? { identity } : {}),
+          ...(contiguousCompletedBuildId
+            ? { previousBuildId: contiguousCompletedBuildId }
+            : {}),
+          ...(referencedEventId !== undefined ? { referencedEventId } : {}),
+          ...(workerBuildId ? { workerBuildId } : {}),
+        };
+        spans.push({
+          attempt:
+            taskAttempt !== undefined && taskAttempt >= 2
+              ? taskAttempt
+              : undefined,
+          closedEventId: eventId,
+          durationMs: 1,
+          error: decoded ?? {
+            message: `Workflow Task failed (${cause})`,
+            type: cause,
+          },
+          eventIds:
+            scheduledEventId > 0 && scheduledEventId !== eventId
+              ? [scheduledEventId, eventId]
+              : [eventId],
+          id: `wft-${eventId}`,
+          kind: "workflow-task",
+          label: isTimeout
+            ? "Workflow Task Timed Out"
+            : cause === "NON_DETERMINISTIC_ERROR"
+              ? "Non-Determinism Error"
+              : "Workflow Task Failed",
+          startOffsetMs: offsetMs,
+          startedEventId: eventId,
+          status: isTimeout ? "timed-out" : "failed",
+          summary: decoded?.message ?? cause,
+          timestamp: eventTime,
+        });
+      }
     } else if (eventType === "WorkflowExecutionCompleted") {
       workflowResult = decodePayloads(
         attributes.result as RawPayloads | undefined,
@@ -1587,9 +1846,14 @@ export function buildExecutionDetail(args: {
     }
   }
 
-  const isClosed =
-    TERMINAL_WORKFLOW_STATUSES.has(resolvedExecution.status) ||
-    historyCloseStatus !== undefined;
+  // On truncated histories, omit `workflowTaskFailure` unless the loaded events
+  // prove no unloaded gap or tail exists after it that could have recovered it.
+  if (
+    workflowTaskFailure &&
+    hasUnloadedEventsAfter(workflowTaskFailure.eventId)
+  ) {
+    workflowTaskFailure = undefined;
+  }
 
   // Merge live pending activity state (retries, last failure, next attempt countdown)
   const pendingByActivityId = new Map<string, TemporalPendingActivity>();
@@ -1651,11 +1915,27 @@ export function buildExecutionDetail(args: {
     }
   }
 
+  const timeouts: TemporalExecutionTimeouts | undefined =
+    executionTimeoutMs > 0 || runTimeoutMs > 0 || taskTimeoutMs > 0
+      ? {
+          ...(executionTimeoutMs > 0
+            ? { executionTimeoutSeconds: Math.round(executionTimeoutMs / 1000) }
+            : {}),
+          ...(runTimeoutMs > 0
+            ? { runTimeoutSeconds: Math.round(runTimeoutMs / 1000) }
+            : {}),
+          ...(taskTimeoutMs > 0
+            ? { taskTimeoutSeconds: Math.round(taskTimeoutMs / 1000) }
+            : {}),
+        }
+      : undefined;
+
   return {
     chain,
     ...(workflowDetails ? { details: workflowDetails } : {}),
     execution: resolvedExecution,
     ...(workflowFailure ? { failure: workflowFailure } : {}),
+    ...(historyTailIncluded ? { historyTailIncluded: true } : {}),
     ...(historyTruncated ? { historyTruncated: true } : {}),
     ...(workflowInput !== undefined ? { input: workflowInput } : {}),
     ...(workflowInputArgs !== undefined
@@ -1666,7 +1946,10 @@ export function buildExecutionDetail(args: {
     ...(workflowResult !== undefined ? { result: workflowResult } : {}),
     spans,
     ...(workflowSummary ? { summary: workflowSummary } : {}),
+    ...(timeouts ? { timeouts } : {}),
     totalDurationMs,
+    ...(lastCompletedBuildId ? { workerBuildId: lastCompletedBuildId } : {}),
+    ...(workflowTaskFailure ? { workflowTaskFailure } : {}),
   };
 }
 

@@ -4,6 +4,7 @@ import { toast } from "sonner";
 
 import {
   containsPayloadMarker,
+  type TemporalExecutionTimeouts,
   type TemporalFacets,
   type TemporalStartWorkflowInput,
   type TemporalTypeInputRun,
@@ -64,8 +65,12 @@ import {
 export interface TemporalStartPreset {
   args?: unknown[];
   clonedFromWorkflowId?: string;
+  memo?: Record<string, unknown>;
   taskQueue?: string;
+  timeouts?: TemporalExecutionTimeouts;
+  workflowExecutionTimeoutSeconds?: number;
   workflowId?: string;
+  workflowRunTimeoutSeconds?: number;
   workflowType?: string;
 }
 
@@ -188,6 +193,28 @@ function StartForm(props: TemporalStartSheetProps) {
   const [useSignalWithStart, setUseSignalWithStart] = useState(false);
   const [signalName, setSignalName] = useState("");
   const [signalArgsText, setSignalArgsText] = useState("[]");
+  const initialExecTimeout =
+    preset?.workflowExecutionTimeoutSeconds ??
+    preset?.timeouts?.executionTimeoutSeconds;
+  const initialRunTimeout =
+    preset?.workflowRunTimeoutSeconds ?? preset?.timeouts?.runTimeoutSeconds;
+  const hasPresetOptions =
+    Boolean(preset?.memo && Object.keys(preset.memo).length > 0) ||
+    Boolean(initialExecTimeout) ||
+    Boolean(initialRunTimeout);
+  const [showAdvancedOptions, setShowAdvancedOptions] =
+    useState(hasPresetOptions);
+  const [memoText, setMemoText] = useState(() =>
+    preset?.memo && Object.keys(preset.memo).length > 0
+      ? safeJsonPretty(preset.memo)
+      : "{}",
+  );
+  const [executionTimeoutText, setExecutionTimeoutText] = useState(() =>
+    initialExecTimeout ? String(initialExecTimeout) : "",
+  );
+  const [runTimeoutText, setRunTimeoutText] = useState(() =>
+    initialRunTimeout ? String(initialRunTimeout) : "",
+  );
   // Why the last start failed. It stays in the form until the next try.
   const [startError, setStartError] = useState<string | null>(null);
   const [confirmTerminateOpen, setConfirmTerminateOpen] = useState(false);
@@ -218,13 +245,16 @@ function StartForm(props: TemporalStartSheetProps) {
     [facets],
   );
   const isKnownType = typeOptions.some((option) => option.value === typeName);
-  // A type with no run has no input to read, and a half-typed name is not a type.
+  // When facets are incomplete (>10k runs), allow fetching recent inputs for a
+  // manually typed Workflow Type too so rare types still get input suggestions.
+  const canQueryInputs =
+    isKnownType || (facets?.complete === false && typeName.length >= 2);
   const recent = useTemporalTypeInputs({
-    enabled: open && isKnownType,
+    enabled: open && canQueryInputs,
     namespace,
     workflowType: typeName,
   });
-  const recentRuns = isKnownType ? recent.data?.runs : undefined;
+  const recentRuns = canQueryInputs ? recent.data?.runs : undefined;
   /** The recent runs with an input Studio can read, one per distinct input. */
   const readableRuns = useMemo(() => {
     const byInput = new Map<string, TemporalTypeInputRun>();
@@ -250,7 +280,7 @@ function StartForm(props: TemporalStartSheetProps) {
         .map((run) => run.args),
     [recentRuns],
   );
-  const typeQueue = isKnownType ? recent.data?.taskQueue : undefined;
+  const typeQueue = canQueryInputs ? recent.data?.taskQueue : undefined;
   const queueOptions = useMemo(() => {
     const names = (facets?.taskQueues ?? []).map((queue) => queue.name);
 
@@ -265,7 +295,7 @@ function StartForm(props: TemporalStartSheetProps) {
   }, [facets, typeName, typeQueue]);
 
   useEffect(() => {
-    if (!open || !recent.data || !isKnownType) {
+    if (!open || !recent.data || !canQueryInputs) {
       return;
     }
 
@@ -290,8 +320,8 @@ function StartForm(props: TemporalStartSheetProps) {
       setFilledFrom(model);
     }
   }, [
+    canQueryInputs,
     isInputTouched,
-    isKnownType,
     isQueueTouched,
     open,
     readableRuns,
@@ -323,6 +353,61 @@ function StartForm(props: TemporalStartSheetProps) {
   const parsedSignalArgs = useSignalWithStart
     ? parseJsonArgsText(signalArgsText)
     : { args: [] };
+  const parsedMemo = useMemo(() => {
+    if (!showAdvancedOptions) {
+      return {
+        error: null as string | null,
+        memo: undefined as Record<string, unknown> | undefined,
+      };
+    }
+    const trimmed = memoText.trim();
+    if (!trimmed || trimmed === "{}") {
+      return {
+        error: null as string | null,
+        memo: undefined as Record<string, unknown> | undefined,
+      };
+    }
+    try {
+      const value: unknown = JSON.parse(trimmed);
+      if (value === null || typeof value !== "object" || Array.isArray(value)) {
+        return { error: "Memo must be a JSON object.", memo: undefined };
+      }
+      return {
+        error: null,
+        memo:
+          Object.keys(value as Record<string, unknown>).length > 0
+            ? (value as Record<string, unknown>)
+            : undefined,
+      };
+    } catch {
+      return { error: "Fix the memo JSON.", memo: undefined };
+    }
+  }, [memoText, showAdvancedOptions]);
+  const parseTimeoutSeconds = (text: string) => {
+    if (!showAdvancedOptions) {
+      return { error: false, seconds: undefined as number | undefined };
+    }
+    const trimmed = text.trim();
+    if (trimmed === "") {
+      return { error: false, seconds: undefined as number | undefined };
+    }
+    const numeric = Number(trimmed);
+    if (
+      !Number.isFinite(numeric) ||
+      !Number.isInteger(numeric) ||
+      numeric <= 0
+    ) {
+      return { error: true, seconds: undefined as number | undefined };
+    }
+    return { error: false, seconds: numeric };
+  };
+  const parsedExecutionTimeout = parseTimeoutSeconds(executionTimeoutText);
+  const parsedRunTimeout = parseTimeoutSeconds(runTimeoutText);
+  const timeoutError =
+    showAdvancedOptions &&
+    (parsedExecutionTimeout.error || parsedRunTimeout.error)
+      ? "Timeouts must be positive whole numbers of seconds."
+      : null;
   const differences =
     parsedArgs.args && samples.length >= 2
       ? compareInputWithSamples(parsedArgs.args, samples)
@@ -351,7 +436,9 @@ function StartForm(props: TemporalStartSheetProps) {
                   ? "Fix the signal arguments JSON."
                   : hasMarkerSignalArgs
                     ? "Replace binary or encoded payload markers in signal arguments."
-                    : null;
+                    : parsedMemo.error
+                      ? parsedMemo.error
+                      : timeoutError;
   const canSubmit = missingField === null && !startWorkflow.isPending;
 
   const executeStart = async () => {
@@ -361,6 +448,9 @@ function StartForm(props: TemporalStartSheetProps) {
       const res = await startWorkflow.mutateAsync({
         args: parsedArgs.args ?? [],
         idReusePolicy,
+        ...(showAdvancedOptions && parsedMemo.memo
+          ? { memo: parsedMemo.memo }
+          : {}),
         ...(useSignalWithStart
           ? {
               signalArgs: parsedSignalArgs.args ?? [],
@@ -368,7 +458,15 @@ function StartForm(props: TemporalStartSheetProps) {
             }
           : {}),
         taskQueue: taskQueue.trim(),
+        ...(showAdvancedOptions && parsedExecutionTimeout.seconds !== undefined
+          ? {
+              workflowExecutionTimeoutSeconds: parsedExecutionTimeout.seconds,
+            }
+          : {}),
         workflowId: workflowId.trim(),
+        ...(showAdvancedOptions && parsedRunTimeout.seconds !== undefined
+          ? { workflowRunTimeoutSeconds: parsedRunTimeout.seconds }
+          : {}),
         workflowType: typeName,
       });
       toast.success(`Started ${typeName} (${res.workflowId})`);
@@ -690,6 +788,79 @@ function StartForm(props: TemporalStartSheetProps) {
               ) : null}
             </div>
           </TemporalField>
+
+          <div className="flex flex-col gap-3 border-t border-border pt-5">
+            <div className="flex items-center justify-between gap-4">
+              <div className="flex flex-col gap-1">
+                <Label htmlFor="temporal-options-toggle" className="text-xs">
+                  Memo &amp; Timeouts
+                </Label>
+                <p className="text-2xs text-muted-foreground">
+                  Attach non-indexed Memo fields or cap Execution / Run
+                  timeouts.
+                </p>
+              </div>
+              <Switch
+                id="temporal-options-toggle"
+                checked={showAdvancedOptions}
+                onCheckedChange={setShowAdvancedOptions}
+              />
+            </div>
+
+            {showAdvancedOptions ? (
+              <div className="flex flex-col gap-3">
+                <TemporalField
+                  htmlFor="temporal-start-memo"
+                  label="Memo (JSON object)"
+                >
+                  <Textarea
+                    id="temporal-start-memo"
+                    value={memoText}
+                    onChange={(e) => setMemoText(e.target.value)}
+                    rows={3}
+                    className="font-mono text-xs md:text-xs"
+                    spellCheck={false}
+                  />
+                  {parsedMemo.error ? (
+                    <p className="text-xs text-destructive">
+                      {parsedMemo.error}
+                    </p>
+                  ) : null}
+                </TemporalField>
+                <div className="grid grid-cols-2 gap-3">
+                  <TemporalField
+                    htmlFor="temporal-start-exec-timeout"
+                    label="Execution Timeout (s)"
+                  >
+                    <Input
+                      id="temporal-start-exec-timeout"
+                      inputMode="numeric"
+                      value={executionTimeoutText}
+                      onChange={(e) => setExecutionTimeoutText(e.target.value)}
+                      placeholder="Optional"
+                      className="h-8 font-mono text-xs"
+                    />
+                  </TemporalField>
+                  <TemporalField
+                    htmlFor="temporal-start-run-timeout"
+                    label="Run Timeout (s)"
+                  >
+                    <Input
+                      id="temporal-start-run-timeout"
+                      inputMode="numeric"
+                      value={runTimeoutText}
+                      onChange={(e) => setRunTimeoutText(e.target.value)}
+                      placeholder="Optional"
+                      className="h-8 font-mono text-xs"
+                    />
+                  </TemporalField>
+                </div>
+                {timeoutError ? (
+                  <p className="text-xs text-destructive">{timeoutError}</p>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
 
           <div className="flex flex-col gap-4 border-t border-border pt-5">
             <div className="flex items-center justify-between gap-4">

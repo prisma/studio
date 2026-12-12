@@ -370,6 +370,10 @@ export function queueHealthReason(
   queue: TemporalTaskQueueSummary,
   pollersSupported: boolean,
 ): string | null {
+  if (queue.health === "unknown") {
+    return "Not sampled (queue describe cap reached)";
+  }
+
   if (queue.health === "stalled") {
     return pollersSupported
       ? "No Worker polls this queue"
@@ -442,6 +446,16 @@ function TaskQueueRow(props: {
   const listedNoun = countsClosedRuns ? "run" : "running run";
   const healthReason = queueHealthReason(queue, pollersSupported);
   const hasNoWorker = pollersSupported && queue.pollers.length === 0;
+  const addRateLabel =
+    typeof queue.tasksAddRate === "number" &&
+    Number.isFinite(queue.tasksAddRate)
+      ? queue.tasksAddRate.toFixed(1)
+      : null;
+  const dispatchRateLabel =
+    typeof queue.tasksDispatchRate === "number" &&
+    Number.isFinite(queue.tasksDispatchRate)
+      ? queue.tasksDispatchRate.toFixed(1)
+      : null;
 
   return (
     <>
@@ -478,6 +492,13 @@ function TaskQueueRow(props: {
                   countsClosedRuns
                   ? "Activities only"
                   : "Activities"}
+            {addRateLabel !== null || dispatchRateLabel !== null
+              ? ` · ${addRateLabel ?? "—"}/${dispatchRateLabel ?? "—"} /s`
+              : ""}
+            {typeof queue.approximateBacklogAgeMs === "number" &&
+            queue.approximateBacklogAgeMs > 0
+              ? ` · oldest ${Math.round(queue.approximateBacklogAgeMs / 1000)}s`
+              : ""}
           </span>
         </TableCell>
         <TableCell className="px-2 py-2">
@@ -751,6 +772,10 @@ function QueueHealthBadge(props: {
         {health === "retrying" ? "Retrying" : "Backlogged"}
       </TemporalStatusBadge>
     );
+  }
+
+  if (health === "unknown") {
+    return <TemporalStatusBadge tone="muted">Not sampled</TemporalStatusBadge>;
   }
 
   if (health === "healthy") {

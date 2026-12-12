@@ -72,6 +72,8 @@ export function TemporalStatusFilterBar(props: {
   isPlainTextSearch?: boolean;
   /** How many runs the search matches. Undefined while the count loads. */
   matchCount?: number;
+  /** True when the count hit the server's scan cap (`> 100,000`). */
+  matchCountExceeded?: boolean;
   onApply: (query: string) => void;
   onClearRecent: () => void;
   query: string;
@@ -190,6 +192,7 @@ export function TemporalStatusFilterBar(props: {
                     <span className="truncate font-mono">{query.trim()}</span>
                     {matchCount !== undefined ? (
                       <span className="font-mono tabular-nums text-muted-foreground">
+                        {props.matchCountExceeded ? ">" : ""}
                         {matchCount.toLocaleString("en-US")}
                       </span>
                     ) : null}

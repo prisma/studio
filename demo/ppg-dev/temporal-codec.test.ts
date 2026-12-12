@@ -649,4 +649,64 @@ describe("Temporal codec client", () => {
       Buffer.from(root.input.payloads[expandedCount - 1]!.data!).toString(),
     ).toBe("1");
   });
+
+  it("rejects a single payload whose serialized codec request exceeds 4 MiB before calling fetch", async () => {
+    const oversized = {
+      data: Buffer.alloc(3_200_000, 0x61), // ~4.27 MiB in base64
+      metadata: { encoding: Buffer.from("binary/encrypted") },
+    };
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(
+      callCodec(config, "decode", "default", [oversized]),
+    ).rejects.toThrow(/exceeds the .* Codec Server limit/i);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("enforces the 4 MiB Codec Server limit on exact serialized UTF-8 request bodies including envelope and escaped metadata", async () => {
+    const fourMiB = 4 * 1024 * 1024;
+    // Construct two payloads that individually fit under 4 MiB, with multi-byte
+    // and escaped metadata keys so raw .length underestimates serialized bytes,
+    // and together exceed 4 MiB.
+    const bigData = Buffer.alloc(1_571_900, 0x42); // 2,095,868 base64 chars (~2.00 MiB)
+    const unicodeMetaKey = `${"🚀".repeat(500)}"quote"\\slash`;
+    const itemA: RawTemporalPayload = {
+      data: bigData,
+      metadata: {
+        encoding: Buffer.from("binary/encrypted"),
+        [unicodeMetaKey]: Buffer.from("value-a"),
+      },
+    };
+    const itemB: RawTemporalPayload = {
+      data: bigData,
+      metadata: {
+        encoding: Buffer.from("binary/encrypted"),
+        [unicodeMetaKey]: Buffer.from("value-b"),
+      },
+    };
+
+    const requestByteSizes: number[] = [];
+    const fetchMock = vi.fn((_url: string, init?: RequestInit) => {
+      const bodyStr = String(init?.body ?? "");
+      requestByteSizes.push(Buffer.byteLength(bodyStr, "utf8"));
+      const parsed = JSON.parse(bodyStr) as { payloads: unknown[] };
+      return Promise.resolve(
+        Response.json({
+          payloads: parsed.payloads.map((_, i) =>
+            wirePayload("json/plain", `"ok-${i}"`),
+          ),
+        }),
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const decoded = await callCodec(config, "decode", "default", [
+      itemA,
+      itemB,
+    ]);
+    expect(decoded).toHaveLength(2);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(requestByteSizes.every((size) => size <= fourMiB)).toBe(true);
+  });
 });

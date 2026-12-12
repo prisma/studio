@@ -1,4 +1,8 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { createReadStream } from "node:fs";
+import { type FileHandle, mkdtemp, open, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import * as grpc from "@grpc/grpc-js";
 
@@ -46,10 +50,302 @@ export interface TemporalBffRouterOptions {
   peerAddress?: string | null;
   /** Explicit public origin (e.g. `https://studio.example.com`) when behind a reverse proxy. */
   publicOrigin?: string;
+  /** Maximum number of concurrent staged `history.json` exports (default 4). */
+  maxConcurrentHistoryExports?: number;
+  /** Maximum aggregate bytes staged across active `history.json` exports (default 128 MiB). */
+  maxStagedHistoryExportBytes?: number;
   /** Optional per-process secret mixed into the HMAC session cookie value. */
   sessionSecret?: string;
   /** Trust `X-Forwarded-Proto`/`X-Forwarded-Host`/`Forwarded` headers from a reverse proxy. */
   trustProxy?: boolean;
+}
+
+const HISTORY_EXPORT_FLUSH_BYTES = 64 * 1024;
+const HISTORY_EXPORT_MAX_CONCURRENT = 4;
+const HISTORY_EXPORT_MAX_TOTAL_BYTES = 128 * 1024 * 1024;
+
+let activeHistoryExports = 0;
+let activeHistoryExportBytes = 0;
+
+async function writeAllBytes(handle: FileHandle, buf: Buffer): Promise<void> {
+  let offset = 0;
+  while (offset < buf.length) {
+    const { bytesWritten } = await handle.write(
+      buf,
+      offset,
+      buf.length - offset,
+    );
+    if (bytesWritten <= 0) {
+      throw new Error("Failed to write workflow history export chunk");
+    }
+    offset += bytesWritten;
+  }
+}
+
+function resolvePositiveExportLimit(
+  value: number | undefined,
+  fallback: number,
+  name: string,
+): number {
+  if (value === undefined) {
+    return fallback;
+  }
+  if (!Number.isFinite(value) || value < 1) {
+    throw new RangeError(`${name} must be a finite positive number`);
+  }
+  return Math.floor(value);
+}
+
+const HISTORY_EXPORT_CLEANUP_ATTEMPTS = 3;
+const HISTORY_EXPORT_CLEANUP_RETRY_MS = 25;
+
+async function removeStagedExportDir(
+  dir: string,
+  releaseBytes: () => void,
+): Promise<void> {
+  let lastError: unknown;
+  for (
+    let attempt = 1;
+    attempt <= HISTORY_EXPORT_CLEANUP_ATTEMPTS;
+    attempt += 1
+  ) {
+    try {
+      await rm(dir, { force: true, recursive: true });
+      releaseBytes();
+      return;
+    } catch (err) {
+      lastError = err;
+      if (attempt < HISTORY_EXPORT_CLEANUP_ATTEMPTS) {
+        await new Promise((resolve) =>
+          setTimeout(resolve, HISTORY_EXPORT_CLEANUP_RETRY_MS),
+        );
+      }
+    }
+  }
+  console.error(
+    `[temporal-bff] Failed to remove staged history export directory ${dir}:`,
+    lastError,
+  );
+}
+
+async function stageWorkflowHistoryExport(
+  client: TemporalGrpcBffClient,
+  args: {
+    maxConcurrent?: number;
+    maxTotalBytes?: number;
+    namespace: string;
+    runId: string;
+    signal?: AbortSignal;
+    workflowId: string;
+  },
+): Promise<{ size: number; stream: ReadableStream<Uint8Array> }> {
+  const throwIfAborted = () => {
+    if (args.signal?.aborted) {
+      throw Object.assign(new Error("Workflow history export was aborted."), {
+        httpStatus: 499,
+      });
+    }
+  };
+
+  throwIfAborted();
+
+  const maxConcurrent = resolvePositiveExportLimit(
+    args.maxConcurrent,
+    HISTORY_EXPORT_MAX_CONCURRENT,
+    "maxConcurrentHistoryExports",
+  );
+  const maxTotalBytes = resolvePositiveExportLimit(
+    args.maxTotalBytes,
+    HISTORY_EXPORT_MAX_TOTAL_BYTES,
+    "maxStagedHistoryExportBytes",
+  );
+
+  if (activeHistoryExports >= maxConcurrent) {
+    throw Object.assign(
+      new Error("Too many concurrent workflow history exports in progress"),
+      { httpStatus: 429 },
+    );
+  }
+
+  activeHistoryExports += 1;
+  let stagedBytes = 0;
+  let slotReleased = false;
+  let bytesReleased = false;
+  const releaseSlot = () => {
+    if (slotReleased) {
+      return;
+    }
+    slotReleased = true;
+    activeHistoryExports = Math.max(0, activeHistoryExports - 1);
+  };
+  const releaseBytes = () => {
+    if (bytesReleased) {
+      return;
+    }
+    bytesReleased = true;
+    activeHistoryExportBytes = Math.max(
+      0,
+      activeHistoryExportBytes - stagedBytes,
+    );
+  };
+
+  let tempDir: string | undefined;
+  let handle: FileHandle | undefined;
+  try {
+    tempDir = await mkdtemp(join(tmpdir(), "studio-temporal-history-"));
+    const tempFile = join(tempDir, "history.json");
+    handle = await open(tempFile, "wx", 0o600);
+
+    const writeChunkUtf8 = async (text: string): Promise<void> => {
+      const buf = Buffer.from(text, "utf8");
+      if (activeHistoryExportBytes + buf.length > maxTotalBytes) {
+        const singleExportOverLimit = stagedBytes + buf.length > maxTotalBytes;
+        throw Object.assign(
+          new Error(
+            "Workflow history export exceeded the temporary staging volume limit",
+          ),
+          { httpStatus: singleExportOverLimit ? 413 : 503 },
+        );
+      }
+      stagedBytes += buf.length;
+      activeHistoryExportBytes += buf.length;
+      await writeAllBytes(handle!, buf);
+    };
+
+    await writeChunkUtf8('{\n  "events": [');
+    let eventCount = 0;
+    let chunk = "";
+
+    const flushChunk = async () => {
+      if (chunk.length === 0) {
+        return;
+      }
+      await writeChunkUtf8(chunk);
+      chunk = "";
+    };
+
+    for await (const pageEvents of client.iterateFullWorkflowHistoryJsonPages(
+      args,
+    )) {
+      throwIfAborted();
+      for (const event of pageEvents) {
+        chunk += `${eventCount === 0 ? "\n" : ",\n"}    ${JSON.stringify(event)}`;
+        eventCount += 1;
+        if (chunk.length >= HISTORY_EXPORT_FLUSH_BYTES) {
+          throwIfAborted();
+          await flushChunk();
+        }
+      }
+      throwIfAborted();
+      await flushChunk();
+    }
+
+    throwIfAborted();
+    await writeChunkUtf8(eventCount > 0 ? "\n  ]\n}\n" : "]\n}\n");
+    const { size } = await handle.stat();
+    await handle.close();
+    handle = undefined;
+
+    throwIfAborted();
+
+    const dirToClean = tempDir;
+    const nodeStream = createReadStream(tempFile, {
+      highWaterMark: HISTORY_EXPORT_FLUSH_BYTES,
+    });
+    let closed = false;
+    let streamController: ReadableStreamDefaultController<Uint8Array> | null =
+      null;
+    let cleanupPromise: Promise<void> | undefined;
+
+    const onSignalAbort = () => {
+      if (!closed) {
+        closed = true;
+        nodeStream.destroy();
+        try {
+          streamController?.error(
+            Object.assign(new Error("Workflow history export was aborted."), {
+              httpStatus: 499,
+            }),
+          );
+        } catch {
+          // Controller may already be closed or errored.
+        }
+      }
+      void cleanup();
+    };
+
+    const cleanup = (): Promise<void> => {
+      args.signal?.removeEventListener("abort", onSignalAbort);
+      releaseSlot();
+      cleanupPromise ??= removeStagedExportDir(dirToClean, releaseBytes);
+      return cleanupPromise;
+    };
+
+    args.signal?.addEventListener("abort", onSignalAbort, { once: true });
+
+    const stream = new ReadableStream<Uint8Array>({
+      cancel() {
+        closed = true;
+        nodeStream.destroy();
+        return cleanup();
+      },
+      pull() {
+        if (!closed) {
+          nodeStream.resume();
+        }
+      },
+      start(controller) {
+        streamController = controller;
+        if (args.signal?.aborted) {
+          onSignalAbort();
+          return;
+        }
+        nodeStream.on("data", (data: Buffer | string) => {
+          if (closed) {
+            return;
+          }
+          const bytes =
+            typeof data === "string"
+              ? Buffer.from(data, "utf8")
+              : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+          controller.enqueue(bytes);
+          if (controller.desiredSize !== null && controller.desiredSize <= 0) {
+            nodeStream.pause();
+          }
+        });
+        nodeStream.on("end", () => {
+          if (!closed) {
+            closed = true;
+            controller.close();
+          }
+          void cleanup();
+        });
+        nodeStream.on("error", (err) => {
+          if (!closed) {
+            closed = true;
+            controller.error(err);
+          }
+          void cleanup();
+        });
+        nodeStream.on("close", () => {
+          void cleanup();
+        });
+      },
+    });
+
+    return { size, stream };
+  } catch (err) {
+    if (handle) {
+      await handle.close().catch(() => {});
+    }
+    releaseSlot();
+    if (tempDir) {
+      await removeStagedExportDir(tempDir, releaseBytes);
+    } else {
+      releaseBytes();
+    }
+    throw err;
+  }
 }
 
 function badRequest(message: string): Error {
@@ -658,6 +954,12 @@ export async function handleTemporalBffRequest(
       return Response.json({ namespaces: await client.listNamespaces() });
     }
 
+    const nsDetailMatch = subPath.match(/^\/v1\/namespaces\/([^/]+)\/detail$/);
+    if (nsDetailMatch && request.method === "GET") {
+      const namespace = decodePathParam(nsDetailMatch[1]!, "namespace");
+      return Response.json(await client.getNamespaceDetail(namespace));
+    }
+
     const nsWorkflowsMatch = subPath.match(
       /^\/v1\/namespaces\/([^/]+)\/workflows$/,
     );
@@ -1041,6 +1343,36 @@ export async function handleTemporalBffRequest(
       }
     }
 
+    const fullHistoryMatch = subPath.match(
+      /^\/v1\/namespaces\/([^/]+)\/workflows\/([^/]+)\/runs\/([^/]+)\/history\.json$/,
+    );
+    if (fullHistoryMatch && request.method === "GET") {
+      const namespace = decodePathParam(fullHistoryMatch[1]!, "namespace");
+      const workflowId = decodePathParam(fullHistoryMatch[2]!, "workflowId");
+      const runId = decodePathParam(fullHistoryMatch[3]!, "runId");
+      const { size, stream } = await stageWorkflowHistoryExport(client, {
+        maxConcurrent: options?.maxConcurrentHistoryExports,
+        maxTotalBytes: options?.maxStagedHistoryExportBytes,
+        namespace,
+        runId,
+        signal: request.signal,
+        workflowId,
+      });
+      const safeName =
+        `${workflowId}-${runId.slice(0, 8)}.history.json`.replace(
+          /[^a-zA-Z0-9._-]/g,
+          "_",
+        );
+      return new Response(stream, {
+        headers: {
+          "content-disposition": `attachment; filename="${safeName}"`,
+          "content-length": String(size),
+          "content-type": "application/json; charset=utf-8",
+        },
+        status: 200,
+      });
+    }
+
     const detailMatch = subPath.match(
       /^\/v1\/namespaces\/([^/]+)\/workflows\/([^/]+)$/,
     );
@@ -1070,8 +1402,13 @@ export async function handleTemporalBffRequest(
           Number.isFinite(pageSizeParam) && pageSizeParam > 0
             ? Math.min(pageSizeParam, 200)
             : undefined;
+        const query = url.searchParams.get("query") ?? undefined;
         return Response.json(
-          await client.listSchedules(namespace, { nextPageToken, pageSize }),
+          await client.listSchedules(namespace, {
+            nextPageToken,
+            pageSize,
+            query,
+          }),
         );
       }
       if (request.method === "POST") {
@@ -1314,6 +1651,17 @@ export async function handleTemporalBffRequest(
 
     if (request.method === "POST" && subPath === "/v1/cluster/traces/drain") {
       return Response.json(await client.getClusterTraces(true));
+    }
+
+    if (request.method === "GET" && subPath === "/v1/cluster/usage") {
+      const capabilities = await client.getCapabilities();
+      if (!capabilities.supportsAdminApi) {
+        return Response.json(
+          { error: "Admin access is required to inspect cluster usage" },
+          { status: 403 },
+        );
+      }
+      return Response.json(await client.getClusterUsage());
     }
 
     if (subPath === "/v1/cluster/admission") {

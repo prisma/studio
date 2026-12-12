@@ -100,6 +100,15 @@ vi.mock("@/ui/hooks/use-temporal", () => ({
     data: { capacity: 4096, traces: tracesMock() },
     refetch: vi.fn(),
   }),
+  useTemporalClusterUsage: () => ({
+    data: usageMock(),
+    dataUpdatedAt: usageDataUpdatedAtMock(),
+    error: usageErrorMock(),
+    isError: usageErrorMock() !== null,
+    isFetching: false,
+    isLoading: false,
+    refetch: refetchUsageMock,
+  }),
 }));
 
 const overviewMock = vi.fn<() => TemporalClusterOverview | undefined>(
@@ -107,6 +116,12 @@ const overviewMock = vi.fn<() => TemporalClusterOverview | undefined>(
 );
 const errorMock = vi.fn<() => Error | null>(() => null);
 const tracesMock = vi.fn<() => Array<Record<string, unknown>>>(() => []);
+const usageMock = vi.fn<() => Record<string, unknown> | undefined>(
+  () => undefined,
+);
+const usageErrorMock = vi.fn<() => Error | null>(() => null);
+const usageDataUpdatedAtMock = vi.fn<() => number>(() => 0);
+const refetchUsageMock = vi.fn();
 
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -128,6 +143,10 @@ describe("TemporalClusterView shard state popup", () => {
     overviewMock.mockImplementation(() => mockOverview);
     errorMock.mockReturnValue(null);
     tracesMock.mockReturnValue([]);
+    usageMock.mockReturnValue(undefined);
+    usageErrorMock.mockReturnValue(null);
+    usageDataUpdatedAtMock.mockReturnValue(0);
+    refetchUsageMock.mockReset();
   });
 
   function renderView() {
@@ -323,5 +342,102 @@ describe("TemporalClusterView shard state popup", () => {
     expect(currentItems).toHaveLength(2);
     expect(currentItems[0]!.textContent).toContain("Serving");
     expect(currentItems[1]!.textContent).toContain("Ok");
+  });
+
+  it("renders Usage & Action Economics with project identity alongside each namespace", () => {
+    usageMock.mockReturnValue({
+      namespaces: [
+        {
+          actions: {
+            activity_started: 120,
+            workflow_started: 40,
+          },
+          activeGbHours: 0.125,
+          estimatedTemporalCloudCostUsd: 0.0085,
+          namespace: "default",
+          projectId: "proj-alpha",
+          retainedGbHours: 0.5,
+          totalActions: 160,
+        },
+        {
+          actions: {
+            workflow_started: 12,
+          },
+          activeGbHours: 0.02,
+          estimatedTemporalCloudCostUsd: 0.001,
+          namespace: "default",
+          projectId: "proj-beta",
+          retainedGbHours: 0.05,
+          totalActions: 12,
+        },
+      ],
+      totalActions: 172,
+      totalActiveGbHours: 0.145,
+      totalEstimatedTemporalCloudCostUsd: 0.0095,
+      totalRetainedGbHours: 0.55,
+    });
+
+    renderView();
+
+    const usageSection = container.querySelector(
+      '[data-testid="temporal-cluster-usage"]',
+    );
+    expect(usageSection).not.toBeNull();
+    expect(usageSection!.textContent).toContain("Usage & Action Economics");
+    const rows = [...usageSection!.querySelectorAll("tbody tr")];
+    expect(rows).toHaveLength(2);
+    expect(rows[0]!.textContent).toContain("default");
+    expect(rows[0]!.textContent).toContain("proj-alpha");
+    expect(rows[0]!.textContent).toContain("160");
+    expect(rows[0]!.textContent).toContain("$0.0085");
+    expect(rows[1]!.textContent).toContain("default");
+    expect(rows[1]!.textContent).toContain("proj-beta");
+    expect(rows[1]!.textContent).toContain("12");
+  });
+
+  it("shows usage load error, refresh error above retained usage, and usage As-of timestamp", () => {
+    // 1. Initial usage request failure shows TemporalLoadError with Retry wired to usage refetch.
+    usageMock.mockReturnValue(undefined);
+    usageErrorMock.mockReturnValue(new Error("metering endpoint 503"));
+    renderView();
+
+    const errorSection = container.querySelector(
+      '[data-testid="temporal-cluster-usage"]',
+    )!;
+    expect(errorSection.textContent).toContain("Could not load cluster usage.");
+    expect(errorSection.textContent).toContain("metering endpoint 503");
+    const retryBtn = errorSection.querySelector("button")!;
+    act(() => retryBtn.click());
+    expect(refetchUsageMock).toHaveBeenCalledTimes(1);
+
+    // 2. Later usage failure retains usage data, displays TemporalRefreshError and usage As-of.
+    usageMock.mockReturnValue({
+      namespaces: [],
+      totalActions: 42,
+      totalActiveGbHours: 0.1,
+      totalEstimatedTemporalCloudCostUsd: 0.0021,
+      totalRetainedGbHours: 0.2,
+    });
+    usageDataUpdatedAtMock.mockReturnValue(Date.now() - 120_000);
+    renderView();
+
+    const retainedSection = container.querySelector(
+      '[data-testid="temporal-cluster-usage"]',
+    )!;
+    expect(retainedSection.textContent).toContain("42 Actions");
+    expect(
+      retainedSection.querySelector('[data-testid="temporal-refresh-error"]')!
+        .textContent,
+    ).toContain("metering endpoint 503");
+    expect(
+      retainedSection.querySelector(
+        '[data-testid="temporal-cluster-usage-as-of"]',
+      )!.textContent,
+    ).toContain("As of");
+    expect(
+      retainedSection.querySelector(
+        '[data-testid="temporal-cluster-usage-as-of"]',
+      )!.textContent,
+    ).toContain("Paused");
   });
 });

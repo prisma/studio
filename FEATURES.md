@@ -179,6 +179,51 @@ Raw events can be filtered by event type, and the page's link always points at t
 On servers that support them, a workflow can be reset to any completed Workflow Task (from the event or the actions menu), a pending Activity can be paused, unpaused or reset to its first attempt, and a workflow can be paused and resumed.
 Studio hides each control on a server that does not have the feature.
 
+## Temporal Workflow Task Failure and Non-Determinism Diagnostics
+
+When a workflow is stuck on a failing or timed-out Workflow Task, the Execution Debugger decodes `WorkflowTaskFailed` and `WorkflowTaskTimedOut` events into a dedicated top-of-run diagnostic callout so operators do not have to hunt through raw history events.
+It names the plain-English failure cause, highlights Worker Build ID drift (`previousBuildId → workerBuildId`), provides a one-click jump to the referenced event ID, and offers a copyable Vitest `Worker.runReplayHistory` snippet to reproduce the failure locally.
+
+## Temporal Unified In-Run Payload and Error Search
+
+Operators can search across a run's Workflow Input, Result, Memo, Grouped Spans, and Raw Events from one search bar with zero additional network requests.
+Matches automatically unfold nested payload trees along unambiguous paths, highlight matching text with `<mark>`, highlight affected spans on the timeline, and support `Prev`/`Next` stepping as well as jumping straight to an exact event ID.
+
+## Temporal Deep Run Comparison
+
+Every run (Running, Completed, Failed, or Timed Out) can be compared against the previous run in its chain, sibling runs of the same Workflow ID, recent completed runs of the same type, or any pasted Run ID so regressions stand out immediately.
+Comparison aligns steps with Longest Common Subsequence (LCS) matching plus bounded resynchronization for long histories, and recursively diffs JSON paths across workflow input, result, memo, Worker Build ID, and per-step input, output, error cause chains, and timing deltas.
+
+## Temporal Fingerprinted Incident Clustering in Attention
+
+Needs Attention automatically groups duplicate failures into fingerprinted incident clusters by normalizing volatile tokens such as UUIDs, numbers, hex IDs, IP addresses, and timestamps, preventing a single broken deploy from flooding the list.
+Each cluster shows distinct affected run counts, real root-cause errors extracted from `CLOSE_EVENT` history, `Thrown in` user source frames, one-click `Open Sample` and `Open in Workflows` actions, a `Select Cluster` action when the cluster has running or paused runs, and a `Grouped | Flat` toggle.
+
+## Temporal Bidirectional Database and Streams Correlation
+
+Studio correlates scalar workflow payload fields and `workflowId` prefixes against the introspected database schema (UUID, integer, or compact text primary keys and foreign-key aliases) so engineers can jump straight from a workflow to its underlying database rows.
+Matches render as inline database chips inside `TemporalPayloadView` and in a "Correlated Data & Streams" section in the Related tab; conversely, selecting a row in a database Table view offers a one-click "Find Workflows for selected row" action.
+
+## Temporal Per-Run and Cluster Action Economics
+
+To help operators understand Temporal Cloud cost drivers and history limits without leaving Studio, the run status hover card shows estimated billable Temporal Actions, top payload byte hotspots, Worker Build ID, and Continue-As-New headroom warnings.
+Cluster & Shards adds a **Usage & Action Economics** table backed by `GET /v1/cluster/usage` (from `slate-temporal-next` `/v1/usage`), aggregating per-namespace actions, active and retained storage GB-hours, and reference Temporal Cloud list-price equivalents.
+
+## Temporal Full-Fidelity Clone and Codegen Snippets
+
+Cloning a workflow preserves its Memo and Execution/Run timeouts so re-running a production execution stays faithful to the original configuration.
+The Execution Debugger actions menu also generates copyable, shell-safe Temporal CLI start commands, TypeScript SDK `client.workflow.start` snippets (including configured timeouts), and ESM-safe Vitest `Worker.runReplayHistory` test scaffolds.
+
+## Temporal Namespace Configuration Popover
+
+Clicking the info button beside the Namespace selector opens a compact configuration popover so operators can verify namespace settings without switching to the CLI.
+It displays namespace state, description, retention period, blob and memo size limits, and whether Workflow Updates are supported.
+
+## Temporal High-Scale BFF and UI Hardening
+
+To keep Studio responsive against large Temporal namespaces and high-volume clusters, the BFF splits Visibility traffic across dedicated concurrency lanes (`list: 4`, `count: 2`, `backgroundList: 1`), gates sorting with `O(1)` count checks, surfaces `>100,000` scan-limit indicators, and fast-paths exact plain-text `WorkflowId` probes.
+It also uses `open-first` default ordering for `slate-temporal-next` Visibility records, delta live history tailing, streaming full Replay JSON downloads for truncated histories (`GET /v1/namespaces/:ns/workflows/:wfId/runs/:runId/history.json`), chunked Codec Server batches (`<=250` payloads / `<=4 MiB`), lazy cached Schedule describes, neutral `"unknown"` health with backlog age and add/dispatch rates for unsampled Task Queues, and server-ID-keyed Cluster sparklines that remain reachable even when `/readyz` returns HTTP 503.
+
 ## Temporal Schedule Editing
 
 A schedule can be edited in the same form that creates one: cadence, time zone, catch-up window, overlap policy, workflow, arguments and notes. Studio sends the change with the schedule's conflict token, so a change made elsewhere in the meantime is not overwritten.

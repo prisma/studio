@@ -218,7 +218,11 @@ export function TemporalRunPreview(props: {
                 onClone({
                   args: cloneArgs,
                   clonedFromWorkflowId: execution.workflowId,
+                  ...(Object.keys(execution.memo).length > 0
+                    ? { memo: execution.memo }
+                    : {}),
                   taskQueue: execution.taskQueue,
+                  ...(detail.timeouts ? { timeouts: detail.timeouts } : {}),
                   workflowType: execution.workflowType,
                 })
               }

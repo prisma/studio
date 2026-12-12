@@ -1,11 +1,15 @@
 import {
   AlertTriangle,
+  ArrowDown,
+  ArrowUp,
   ArrowUpLeft,
   ChevronDown,
   ChevronRight,
+  Code2,
   Copy,
   Database,
   Download,
+  FileCode2,
   History,
   Link2,
   ListFilter,
@@ -16,22 +20,32 @@ import {
   Play,
   RefreshCw,
   RotateCcw,
+  Search,
   StopCircle,
   Terminal,
   Waves,
+  X,
   XCircle,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import {
+  ancestorsOfPayloadPath,
+  buildTemporalCliStartCommand,
+  buildTsReplayTestSnippet,
+  buildTsSdkStartSnippet,
   containsPayloadMarker,
+  type HistorySearchMatch,
+  matchPayloadEntities,
+  searchExecutionHistory,
   type TemporalActivityOperation,
   type TemporalExecutionDetail,
   type TemporalFollowMode,
   type TemporalGroupedSpan,
   type TemporalPendingActivity,
   type TemporalTypeMapResponse,
+  type TemporalWorkflowTaskFailure,
 } from "@/data/temporal";
 import {
   extractRunBuildId,
@@ -54,9 +68,11 @@ import {
 import { Input } from "@/ui/components/ui/input";
 import { Skeleton } from "@/ui/components/ui/skeleton";
 import {} from "@/ui/components/ui/tooltip";
+import { useIntrospection } from "@/ui/hooks/use-introspection";
 import { useNavigation } from "@/ui/hooks/use-navigation";
 import { useStreams } from "@/ui/hooks/use-streams";
 import {
+  temporalFullHistoryUrl,
   useTemporalActions,
   useTemporalCapabilities,
   useTemporalTypeMap,
@@ -85,7 +101,12 @@ import {
 import { TemporalFailurePanel } from "./TemporalFailurePanel";
 import { TemporalInteractPanel } from "./TemporalInteractPanel";
 import { TemporalListPosition } from "./TemporalListPosition";
-import { payloadSizeText, TemporalPayloadView } from "./TemporalPayloadView";
+import {
+  type PayloadEntityLink,
+  type PayloadRevealRequest,
+  payloadSizeText,
+  TemporalPayloadView,
+} from "./TemporalPayloadView";
 import { TemporalPendingActivityCard } from "./TemporalPendingActivityCard";
 import {
   TEMPORAL_SPAN_STATUS,
@@ -120,8 +141,6 @@ import { TemporalWorkflowRuns } from "./TemporalWorkflowRuns";
 
 type InspectorTab = "interact" | "pending" | "related" | "stack" | "meta";
 
-const NEWEST_FIRST = { direction: "desc", field: "StartTime" } as const;
-
 const FAILED_SPAN_KIND_LABEL: Record<TemporalGroupedSpan["kind"], string> = {
   activity: "Activity",
   "child-workflow": "Child Workflow",
@@ -136,7 +155,6 @@ const FAILED_SPAN_KIND_LABEL: Record<TemporalGroupedSpan["kind"], string> = {
 function quotePosixShellArg(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
-
 interface TemporalExecutionDebuggerProps {
   followMode: TemporalFollowMode;
   /**
@@ -207,7 +225,10 @@ export function TemporalExecutionDebugger(
     namespace,
     pageSize: 100,
     query: runsFilter,
-    sort: NEWEST_FIRST,
+    sort:
+      capabilities?.nativeListOrder === "workflow-id"
+        ? { direction: "desc", field: "StartTime" }
+        : undefined,
   });
   const runsOfId = imported ? undefined : runsQuery.data?.executions;
   const hasMoreRuns = !imported && Boolean(runsQuery.data?.nextPageToken);
@@ -217,7 +238,6 @@ export function TemporalExecutionDebugger(
     followMode: runsFollowMode,
     namespace,
     query: runsFilter,
-    sort: NEWEST_FIRST,
   });
   const runCount = hasMoreRuns ? runCounts.data?.totalCount : runsOfId?.length;
   // Most Workflow IDs have one run; only an ID with several has a Runs tab.
@@ -257,7 +277,8 @@ export function TemporalExecutionDebugger(
     void setTemporalEventParam(null, replace);
   };
 
-  const { hasDatabase, streamsUrl } = useStudio();
+  const { hasDatabase, streamsUrl, temporalUrl } = useStudio();
+  const introspection = useIntrospection();
   const { streams } = useStreams();
   const targetStream =
     streamParam ??
@@ -272,9 +293,14 @@ export function TemporalExecutionDebugger(
     setWorkflowPaused,
     terminateWorkflow,
   } = useTemporalActions(namespace);
-  // The Interact tab asks for the same data, so this costs no second request.
+  // Only open runs have a live worker to answer `__temporal_workflow_metadata`.
+  const isMetadataLive =
+    Boolean(data) &&
+    (data?.execution.status === "Running" ||
+      data?.execution.status === "Paused") &&
+    !imported;
   const metadata = useTemporalWorkflowMetadata({
-    enabled: Boolean(data) && !imported,
+    enabled: isMetadataLive,
     namespace,
     runId: data?.execution.runId,
     workflowId,
@@ -368,6 +394,16 @@ export function TemporalExecutionDebugger(
   };
   const [rawFilter, setRawFilter] = useState("");
   const [hiddenEventTypes, setHiddenEventTypes] = useState<string[]>([]);
+  const [historySearch, setHistorySearch] = useState("");
+  const [searchMatchIndex, setSearchMatchIndex] = useState<number | null>(null);
+  const [payloadReveal, setPayloadReveal] = useState<
+    (PayloadRevealRequest & { target: string }) | null
+  >(null);
+  const payloadRevealNonceRef = useRef(0);
+  const [compareBaseline, setCompareBaseline] = useState<{
+    runId: string;
+    workflowId: string;
+  } | null>(null);
   // The open event is in the URL, so the page's link points at it.
   const expandedRawId = temporalEventParam ? Number(temporalEventParam) : null;
   const localEventToggleRef = useRef<number | null | undefined>(undefined);
@@ -375,6 +411,7 @@ export function TemporalExecutionDebugger(
     localEventToggleRef.current = eventId;
     void setTemporalEventParam(eventId === null ? null : String(eventId));
   };
+  const [dismissedBanners, setDismissedBanners] = useState<string[]>([]);
   const [terminateTargetRunId, setTerminateTargetRunId] = useState<
     string | null
   >(null);
@@ -415,10 +452,178 @@ export function TemporalExecutionDebugger(
     { persistent: true },
   );
 
+  const showInspectorTab = (tab: InspectorTab) => {
+    setIsInspectorOpen(true);
+    setInspectorTab(tab);
+    // On a narrow page the inspector is under the history, out of view.
+    requestAnimationFrame(() =>
+      document
+        .getElementById("temporal-inspector-panel")
+        ?.scrollIntoView({ block: "nearest" }),
+    );
+  };
+
   const execution = data?.execution;
   const spans = useMemo(() => data?.spans ?? [], [data?.spans]);
   const rawEvents = useMemo(() => data?.rawEvents ?? [], [data?.rawEvents]);
+  const loadedEventIds = useMemo(
+    () => new Set(rawEvents.map((evt) => evt.eventId)),
+    [rawEvents],
+  );
   const totalDurationMs = data?.totalDurationMs ?? 1;
+
+  const revealRawEvent = (eventId: number) => {
+    const targetEvent = rawEvents.find((evt) => evt.eventId === eventId);
+    if (targetEvent) {
+      if (hiddenEventTypes.includes(targetEvent.eventType)) {
+        setHiddenEventTypes((prev) =>
+          prev.filter((type) => type !== targetEvent.eventType),
+        );
+      }
+      const q = rawFilter.trim().toLowerCase();
+      if (
+        q &&
+        !(
+          targetEvent.eventType.toLowerCase().includes(q) ||
+          String(targetEvent.eventId).includes(q) ||
+          JSON.stringify(targetEvent.attributes).toLowerCase().includes(q)
+        )
+      ) {
+        setRawFilter("");
+      }
+    }
+    setHistoryTab("raw");
+    setExpandedRawId(eventId);
+    requestAnimationFrame(() => {
+      document
+        .querySelector(`[data-temporal-event="${eventId}"]`)
+        ?.scrollIntoView({ block: "center" });
+    });
+  };
+
+  const searchResult = useMemo(
+    () =>
+      data && historySearch.trim()
+        ? searchExecutionHistory(data, historySearch)
+        : null,
+    [data, historySearch],
+  );
+  const searchMatches = searchResult?.matches ?? [];
+  const clampedSearchIndex =
+    searchMatches.length > 0 && searchMatchIndex !== null
+      ? ((searchMatchIndex % searchMatches.length) + searchMatches.length) %
+        searchMatches.length
+      : null;
+  const activeSearchMatch =
+    clampedSearchIndex !== null ? searchMatches[clampedSearchIndex] : undefined;
+
+  const jumpToSearchMatch = (nextIndex: number) => {
+    if (searchMatches.length === 0) return;
+    const normalized =
+      ((nextIndex % searchMatches.length) + searchMatches.length) %
+      searchMatches.length;
+    setSearchMatchIndex(normalized);
+    const match = searchMatches[normalized];
+    if (!match) return;
+    const revealTarget = payloadTargetForSearchMatch(match, spans);
+    if (revealTarget && match.jsonPath) {
+      setPayloadReveal({
+        nonce: ++payloadRevealNonceRef.current,
+        paths: new Set(ancestorsOfPayloadPath(match.jsonPath)),
+        target: revealTarget,
+      });
+    }
+    if (match.scope === "span" && match.spanId) {
+      setHistoryTab("grouped");
+      selectSpan(match.spanId);
+    } else if (match.scope === "raw-event" && match.eventId !== undefined) {
+      revealRawEvent(match.eventId);
+    } else if (match.scope === "workflow") {
+      showInspectorTab("meta");
+    }
+  };
+
+  const revealRequestFor = (
+    target: string,
+  ): PayloadRevealRequest | undefined =>
+    payloadReveal?.target === target ? payloadReveal : undefined;
+
+  const correlatedEntities = useMemo(() => {
+    if (!hasDatabase || !data || !execution) {
+      return [];
+    }
+    const values: Array<{ source: string; value: unknown }> = [];
+    if (data.input !== undefined) {
+      values.push({ source: "input", value: data.input });
+    }
+    if (data.result !== undefined) {
+      values.push({ source: "result", value: data.result });
+    }
+    if (Object.keys(execution.memo).length > 0) {
+      values.push({ source: "memo", value: execution.memo });
+    }
+    for (const span of spans.slice(0, 60)) {
+      if (span.input !== undefined) {
+        values.push({ source: `span:${span.id}:input`, value: span.input });
+      }
+      if (span.output !== undefined) {
+        values.push({ source: `span:${span.id}:output`, value: span.output });
+      }
+    }
+    return matchPayloadEntities({
+      introspection: introspection.data,
+      values,
+      workflowId: execution.workflowId,
+    });
+  }, [data, execution, hasDatabase, introspection.data, spans]);
+
+  const entityLinksBySource = useMemo(() => {
+    const bySource = new Map<string, Map<string, PayloadEntityLink>>();
+    for (const entity of correlatedEntities) {
+      if (!entity.jsonPath) continue;
+      let pathMap = bySource.get(entity.source);
+      if (!pathMap) {
+        pathMap = new Map<string, PayloadEntityLink>();
+        bySource.set(entity.source, pathMap);
+      }
+      const filter = JSON.stringify({
+        after: "and",
+        filters: [
+          {
+            after: "and",
+            column: entity.column,
+            id: `temporal-entity-${entity.column}`,
+            kind: "ColumnFilter",
+            operator: entity.operator,
+            value: entity.value,
+          },
+        ],
+        id: "temporal-entity-group",
+        kind: "FilterGroup",
+      });
+      pathMap.set(entity.jsonPath, {
+        href: createUrl({
+          filterParam: filter,
+          schemaParam: entity.schema,
+          tableParam: entity.table,
+          viewParam: "table",
+        }),
+        label: `${entity.table}.${entity.column}`,
+      });
+    }
+    return bySource;
+  }, [correlatedEntities, createUrl]);
+
+  const workflowTaskFailure = data?.workflowTaskFailure ?? null;
+  const fullHistoryDownloadUrl =
+    !imported && temporalUrl && execution
+      ? temporalFullHistoryUrl({
+          baseUrl: temporalUrl,
+          namespace,
+          runId: execution.runId,
+          workflowId: execution.workflowId,
+        })
+      : null;
 
   const isRunning = execution?.status === "Running";
   const isPaused = execution?.status === "Paused";
@@ -562,27 +767,45 @@ export function TemporalExecutionDebugger(
       target.focus();
     }
   };
-  const showInspectorTab = (tab: InspectorTab) => {
-    setIsInspectorOpen(true);
-    setInspectorTab(tab);
-    // On a narrow page the inspector is under the history, out of view.
-    requestAnimationFrame(() =>
-      document
-        .getElementById("temporal-inspector-panel")
-        ?.scrollIntoView({ block: "nearest" }),
-    );
-  };
+  const currentRunKey = `${workflowId}:${execution?.runId ?? runId ?? ""}`;
+  const dismissBanner = (key: string) =>
+    setDismissedBanners((prev) => (prev.includes(key) ? prev : [...prev, key]));
+  const isBannerDismissed = (key: string | null) =>
+    key !== null && dismissedBanners.includes(key);
   const pendingActivities = execution?.pendingActivities ?? [];
+  const retryingActivities = pendingActivities.filter(
+    (pa) => pa.lastFailure != null,
+  );
+  const retryKeyOf = (pa: TemporalPendingActivity) =>
+    `${currentRunKey}|retry|${pa.activityId}|${pa.attempt}|${pa.lastFailure?.message ?? ""}`;
+  const retryingActivityKeys = retryingActivities.map(retryKeyOf);
+  const undismissedRetryingActivities = retryingActivities.filter(
+    (pa) => !dismissedBanners.includes(retryKeyOf(pa)),
+  );
+  const isRetryBannerDismissed =
+    retryingActivityKeys.length > 0 &&
+    undismissedRetryingActivities.length === 0;
   const retryingActivity =
-    pendingActivities.find((pa) => pa.lastFailure != null) ?? null;
+    undismissedRetryingActivities[0] ?? retryingActivities[0] ?? null;
+  const extraRetryingCount = Math.max(0, retryingActivities.length - 1);
   const nextAttemptTime =
     retryingActivity?.nextAttemptScheduleTime &&
     Date.parse(retryingActivity.nextAttemptScheduleTime) > Date.now()
       ? retryingActivity.nextAttemptScheduleTime
       : undefined;
-  const lastFailedSpan =
-    spans.filter((span) => span.status === "failed").at(-1) ?? null;
+  const failedSpans = spans.filter((span) => span.status === "failed");
+  const lastFailedSpan = failedSpans.at(-1) ?? null;
+  const extraFailedSpanCount = Math.max(0, failedSpans.length - 1);
   const failedSpan = isRunning && !retryingActivity ? lastFailedSpan : null;
+  const wftBannerKey = workflowTaskFailure
+    ? `${currentRunKey}|wft|${workflowTaskFailure.eventId}|${workflowTaskFailure.cause}`
+    : null;
+  const failureBannerKey = data?.failure
+    ? `${currentRunKey}|failure|${data.failure.type ?? ""}|${data.failure.message}`
+    : null;
+  const failedSpanBannerKey = failedSpan
+    ? `${currentRunKey}|span|${failedSpan.id}`
+    : null;
   const inspectSpan = (spanId: string) => {
     setHistoryTab("grouped");
     selectSpan(spanId);
@@ -622,7 +845,16 @@ export function TemporalExecutionDebugger(
   }, [hiddenEventTypes, rawEvents, rawFilter]);
 
   const handleDownloadReplayJson = () => {
-    if (!data || data.replayHistoryUnavailableReason) return;
+    if (!data) return;
+    if (data.historyTruncated && fullHistoryDownloadUrl) {
+      const a = document.createElement("a");
+      a.href = fullHistoryDownloadUrl;
+      a.download = `${workflowId}-${execution?.runId?.slice(0, 8) ?? "history"}.history.json`;
+      a.click();
+      toast.success("Downloading full replay history JSON");
+      return;
+    }
+    if (data.replayHistoryUnavailableReason) return;
     const blob = new Blob([JSON.stringify(data.rawHistoryJson, null, 2)], {
       type: "application/json",
     });
@@ -645,26 +877,93 @@ export function TemporalExecutionDebugger(
     }
   };
 
-  const handleClone = () => {
-    if (!execution) return;
-    const rawArgs =
+  const canonicalInputArgs = useMemo<unknown[]>(
+    () =>
       data?.inputArgs !== undefined
         ? data.inputArgs
         : data?.input === undefined
           ? []
           : Array.isArray(data.input)
-            ? data.input
-            : [data.input];
-    const hasNonJsonArgs = containsPayloadMarker(rawArgs);
-    if (hasNonJsonArgs) {
+            ? (data.input as unknown[])
+            : [data.input],
+    [data?.input, data?.inputArgs],
+  );
+  const hasNonJsonInputArgs = useMemo(
+    () => containsPayloadMarker(canonicalInputArgs),
+    [canonicalInputArgs],
+  );
+  const startSnippetUnavailableReason = hasNonJsonInputArgs
+    ? "Original arguments contain binary or encoded payloads that could not be decoded."
+    : undefined;
+
+  const handleCopyStartCli = async () => {
+    if (!execution || !data || hasNonJsonInputArgs) return;
+    const cmd = buildTemporalCliStartCommand({
+      input: canonicalInputArgs,
+      memo: execution.memo,
+      namespace,
+      taskQueue: execution.taskQueue,
+      timeouts: data.timeouts,
+      workflowId: `${execution.workflowId}-copy`,
+      workflowType: execution.workflowType,
+    });
+    try {
+      await navigator.clipboard.writeText(cmd);
+      toast.success("Copied Temporal CLI start command");
+    } catch {
+      toast.error("Failed to copy to clipboard");
+    }
+  };
+
+  const handleCopyTsSdk = async () => {
+    if (!execution || !data || hasNonJsonInputArgs) return;
+    const code = buildTsSdkStartSnippet({
+      input: canonicalInputArgs,
+      memo: execution.memo,
+      namespace,
+      taskQueue: execution.taskQueue,
+      timeouts: data.timeouts,
+      workflowId: `${execution.workflowId}-copy`,
+      workflowType: execution.workflowType,
+    });
+    try {
+      await navigator.clipboard.writeText(code);
+      toast.success("Copied TypeScript SDK start snippet");
+    } catch {
+      toast.error("Failed to copy to clipboard");
+    }
+  };
+
+  const handleCopyReplayTest = async () => {
+    if (!execution) return;
+    const code = buildTsReplayTestSnippet({
+      runId: execution.runId,
+      workflowId: execution.workflowId,
+      workflowType: execution.workflowType,
+    });
+    try {
+      await navigator.clipboard.writeText(code);
+      toast.success("Copied Vitest replay test snippet");
+    } catch {
+      toast.error("Failed to copy to clipboard");
+    }
+  };
+
+  const handleClone = () => {
+    if (!execution) return;
+    if (hasNonJsonInputArgs) {
       toast.info(
         "Original arguments contain binary or encoded payloads and were not pre-filled.",
       );
     }
     onClone({
-      args: hasNonJsonArgs ? [] : rawArgs,
+      args: hasNonJsonInputArgs ? [] : canonicalInputArgs,
       clonedFromWorkflowId: execution.workflowId,
+      ...(Object.keys(execution.memo).length > 0
+        ? { memo: execution.memo }
+        : {}),
       taskQueue: execution.taskQueue,
+      ...(data?.timeouts ? { timeouts: data.timeouts } : {}),
       workflowType: execution.workflowType,
     });
   };
@@ -686,7 +985,7 @@ export function TemporalExecutionDebugger(
         {
           id: "related",
           label: execution
-            ? `Related ${relatedRunCount({ execution, spans })}`
+            ? `Related ${relatedRunCount({ correlatedEntities, execution, spans })}`
             : "Related",
         },
         ...(isClosed ? [] : [{ id: "stack" as const, label: "Stack" }]),
@@ -761,13 +1060,21 @@ export function TemporalExecutionDebugger(
                 <DropdownMenuSeparator />
                 <DropdownMenuItem
                   disabled={
-                    !data || Boolean(data.replayHistoryUnavailableReason)
+                    !data ||
+                    (Boolean(data.replayHistoryUnavailableReason) &&
+                      !(data.historyTruncated && fullHistoryDownloadUrl))
                   }
-                  title={data?.replayHistoryUnavailableReason}
+                  title={
+                    data?.historyTruncated && fullHistoryDownloadUrl
+                      ? undefined
+                      : data?.replayHistoryUnavailableReason
+                  }
                   onClick={handleDownloadReplayJson}
                 >
                   <Download />
-                  Download Replay JSON
+                  {data?.historyTruncated && fullHistoryDownloadUrl
+                    ? "Download Full Replay JSON"
+                    : "Download Replay JSON"}
                 </DropdownMenuItem>
                 <DropdownMenuItem
                   title="Copies a POSIX shell (sh/bash/zsh) command"
@@ -775,6 +1082,43 @@ export function TemporalExecutionDebugger(
                 >
                   <Terminal />
                   Copy Temporal CLI Command
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  disabled={!execution || !data || hasNonJsonInputArgs}
+                  title={startSnippetUnavailableReason}
+                  onClick={() => void handleCopyStartCli()}
+                >
+                  <Terminal />
+                  <span className="flex flex-col">
+                    <span>Copy CLI Start Command</span>
+                    {hasNonJsonInputArgs ? (
+                      <span className="text-2xs text-muted-foreground">
+                        Unavailable for undecoded input
+                      </span>
+                    ) : null}
+                  </span>
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  disabled={!execution || !data || hasNonJsonInputArgs}
+                  title={startSnippetUnavailableReason}
+                  onClick={() => void handleCopyTsSdk()}
+                >
+                  <Code2 />
+                  <span className="flex flex-col">
+                    <span>Copy TypeScript SDK Start</span>
+                    {hasNonJsonInputArgs ? (
+                      <span className="text-2xs text-muted-foreground">
+                        Unavailable for undecoded input
+                      </span>
+                    ) : null}
+                  </span>
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  disabled={!execution}
+                  onClick={() => void handleCopyReplayTest()}
+                >
+                  <FileCode2 />
+                  Copy Replay Test Snippet
                 </DropdownMenuItem>
                 {execution?.parentWorkflowId ? (
                   <DropdownMenuItem
@@ -1054,7 +1398,21 @@ export function TemporalExecutionDebugger(
             </p>
           ) : null}
 
-          {data.failure ? (
+          {workflowTaskFailure && !isBannerDismissed(wftBannerKey) ? (
+            <WorkflowTaskFailureCallout
+              attempt={execution.pendingWorkflowTask?.attempt}
+              failure={workflowTaskFailure}
+              isClosed={isClosed}
+              loadedEventIds={loadedEventIds}
+              onCopyReplayTest={() => void handleCopyReplayTest()}
+              onDismiss={() => {
+                if (wftBannerKey) dismissBanner(wftBannerKey);
+              }}
+              onJumpToEvent={revealRawEvent}
+            />
+          ) : null}
+
+          {data.failure && !isBannerDismissed(failureBannerKey) ? (
             <div
               className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-destructive/30 bg-destructive/10 px-4 py-2 text-xs"
               data-testid="temporal-failure-callout"
@@ -1068,17 +1426,30 @@ export function TemporalExecutionDebugger(
                   {formatFailureMessage(data.failure)}
                 </span>
               </div>
-              {lastFailedSpan ? (
+              <div className="flex items-center gap-1.5">
+                {lastFailedSpan ? (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => inspectSpan(lastFailedSpan.id)}
+                  >
+                    Inspect Span
+                  </Button>
+                ) : null}
                 <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => inspectSpan(lastFailedSpan.id)}
+                  variant="ghost"
+                  size="icon"
+                  className="size-7 text-muted-foreground hover:text-foreground"
+                  aria-label="Dismiss failure banner"
+                  onClick={() => {
+                    if (failureBannerKey) dismissBanner(failureBannerKey);
+                  }}
                 >
-                  Inspect Span
+                  <X className="size-3.5" />
                 </Button>
-              ) : null}
+              </div>
             </div>
-          ) : retryingActivity ? (
+          ) : !data.failure && retryingActivity && !isRetryBannerDismissed ? (
             <div
               className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-xs"
               data-testid="temporal-retry-callout"
@@ -1101,9 +1472,14 @@ export function TemporalExecutionDebugger(
                   ) : null}
                   ): {retryingActivity.lastFailure?.message}
                 </span>
+                {extraRetryingCount > 0 ? (
+                  <Badge variant="warning" className="shrink-0 text-2xs">
+                    +{extraRetryingCount} more
+                  </Badge>
+                ) : null}
               </div>
-              <div className="flex items-center gap-2">
-                {(metadata.data?.signals.length ?? 0) > 0 ? (
+              <div className="flex items-center gap-1.5">
+                {(metadata.data?.signals?.length ?? 0) > 0 ? (
                   <Button
                     variant="outline"
                     size="sm"
@@ -1119,9 +1495,29 @@ export function TemporalExecutionDebugger(
                 >
                   Inspect Pending
                 </Button>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="size-7 text-muted-foreground hover:text-foreground"
+                  aria-label="Dismiss retrying activity banner"
+                  onClick={() => {
+                    setDismissedBanners((prev) => {
+                      const next = new Set(prev);
+                      for (const key of retryingActivityKeys) {
+                        next.add(key);
+                      }
+                      return Array.from(next);
+                    });
+                  }}
+                >
+                  <X className="size-3.5" />
+                </Button>
               </div>
             </div>
-          ) : failedSpan ? (
+          ) : !data.failure &&
+            !retryingActivity &&
+            failedSpan &&
+            !isBannerDismissed(failedSpanBannerKey) ? (
             <div
               className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-destructive/30 bg-destructive/10 px-4 py-2 text-xs"
               data-testid="temporal-failed-activity-callout"
@@ -1135,14 +1531,32 @@ export function TemporalExecutionDebugger(
                   <code className="font-mono">{failedSpan.label}</code>
                   {failedSpan.error ? `: ${failedSpan.error.message}` : ""}
                 </span>
+                {extraFailedSpanCount > 0 ? (
+                  <Badge variant="destructive" className="shrink-0 text-2xs">
+                    +{extraFailedSpanCount} more
+                  </Badge>
+                ) : null}
               </div>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => inspectSpan(failedSpan.id)}
-              >
-                Inspect Span
-              </Button>
+              <div className="flex items-center gap-1.5">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => inspectSpan(failedSpan.id)}
+                >
+                  Inspect Span
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="size-7 text-muted-foreground hover:text-foreground"
+                  aria-label="Dismiss failed activity banner"
+                  onClick={() => {
+                    if (failedSpanBannerKey) dismissBanner(failedSpanBannerKey);
+                  }}
+                >
+                  <X className="size-3.5" />
+                </Button>
+              </div>
             </div>
           ) : null}
 
@@ -1159,9 +1573,11 @@ export function TemporalExecutionDebugger(
               {spans.length > 0 ? (
                 <TemporalTimeline
                   highlightedSpanIds={
-                    historyTab === "diagram" && !selectedSpanId
-                      ? diagramSpanIds
-                      : undefined
+                    searchResult && searchResult.matchingSpanIds.size > 0
+                      ? Array.from(searchResult.matchingSpanIds)
+                      : historyTab === "diagram" && !selectedSpanId
+                        ? diagramSpanIds
+                        : undefined
                   }
                   namespace={namespace}
                   onOpenExecution={onOpenExecution}
@@ -1221,14 +1637,12 @@ export function TemporalExecutionDebugger(
                             },
                           ]
                         : []),
-                      ...(!imported &&
-                      (execution.status === "Failed" ||
-                        execution.status === "TimedOut")
+                      ...(!imported
                         ? [
                             {
                               label: "Compare",
                               title:
-                                "Compare this failed run against a recent completed run",
+                                "Compare this run against a previous, sibling, or recent completed run",
                               value: "compare" as const,
                             },
                           ]
@@ -1270,87 +1684,200 @@ export function TemporalExecutionDebugger(
                     />
                   ) : null}
                 </div>
-                {historyTab === "raw" ? (
+                {historyTab === "grouped" ||
+                historyTab === "raw" ||
+                historyTab === "diagram" ? (
                   <div className="flex flex-wrap items-center gap-2">
-                    {filteredRawEvents.length < rawEvents.length ? (
-                      <span
-                        className="font-mono text-2xs text-muted-foreground tabular-nums"
-                        data-testid="temporal-raw-shown"
-                      >
-                        {filteredRawEvents.length.toLocaleString("en-US")} of{" "}
-                        {rawEvents.length.toLocaleString("en-US")} shown
-                      </span>
-                    ) : null}
-                    <DropdownMenu>
-                      <DropdownMenuTrigger asChild>
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          data-testid="temporal-event-type-filter"
-                        >
-                          <ListFilter />
-                          Event Types
-                          {hiddenEventTypes.length > 0
-                            ? ` (${eventTypes.length - hiddenEventTypes.length}/${eventTypes.length})`
-                            : ""}
-                        </Button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent
-                        align="end"
-                        className="max-h-80 w-[22rem] overflow-y-auto [&_[role=menuitem]]:text-xs"
-                      >
-                        <DropdownMenuItem
-                          onSelect={(event) => {
-                            event.preventDefault();
-                            setHiddenEventTypes(
-                              hiddenEventTypes.length > 0 ? [] : eventTypes,
-                            );
+                    <div
+                      className="flex items-center gap-1"
+                      data-testid="temporal-history-search"
+                    >
+                      <div className="relative flex items-center">
+                        <Search className="pointer-events-none absolute left-2 size-3.5 text-muted-foreground" />
+                        <Input
+                          aria-label="Search run history and payloads"
+                          value={historySearch}
+                          onChange={(e) => {
+                            setHistorySearch(e.target.value);
+                            setSearchMatchIndex(null);
+                            setPayloadReveal(null);
                           }}
-                        >
-                          {hiddenEventTypes.length > 0
-                            ? "Show All"
-                            : "Hide All"}
-                        </DropdownMenuItem>
-                        <DropdownMenuSeparator />
-                        {eventTypes.map((type) => (
-                          <DropdownMenuCheckboxItem
-                            key={type}
-                            checked={!hiddenEventTypes.includes(type)}
-                            className="font-mono text-xs"
-                            // Keep the menu open, so several types can be changed at once.
-                            onSelect={(event) => event.preventDefault()}
-                            onCheckedChange={(checked) =>
-                              setHiddenEventTypes((hidden) =>
-                                checked
-                                  ? hidden.filter((item) => item !== type)
-                                  : [...hidden, type],
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" && searchMatches.length > 0) {
+                              e.preventDefault();
+                              jumpToSearchMatch(
+                                clampedSearchIndex === null
+                                  ? e.shiftKey
+                                    ? searchMatches.length - 1
+                                    : 0
+                                  : e.shiftKey
+                                    ? clampedSearchIndex - 1
+                                    : clampedSearchIndex + 1,
+                              );
+                            }
+                          }}
+                          placeholder="Search payloads, errors, events…"
+                          className="h-8 w-56 pl-7 pr-7 text-xs @max-lg:w-44"
+                        />
+                        {historySearch ? (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            aria-label="Clear history search"
+                            onClick={() => {
+                              setHistorySearch("");
+                              setSearchMatchIndex(null);
+                              setPayloadReveal(null);
+                            }}
+                            className="absolute right-1 size-6 text-muted-foreground hover:text-foreground"
+                          >
+                            <X className="size-3" />
+                          </Button>
+                        ) : null}
+                      </div>
+                      {historySearch.trim() ? (
+                        <div className="flex items-center gap-1">
+                          <span
+                            className="font-mono text-2xs tabular-nums text-muted-foreground"
+                            data-testid="temporal-history-search-count"
+                          >
+                            {searchMatches.length === 0
+                              ? "0 matches"
+                              : clampedSearchIndex === null
+                                ? `${searchMatches.length} ${searchMatches.length === 1 ? "match" : "matches"}`
+                                : `${clampedSearchIndex + 1}/${searchMatches.length}`}
+                          </span>
+                          <Button
+                            variant="outline"
+                            size="xs"
+                            className="w-6 px-0"
+                            disabled={searchMatches.length === 0}
+                            aria-label="Previous search match"
+                            onClick={() =>
+                              jumpToSearchMatch(
+                                clampedSearchIndex === null
+                                  ? searchMatches.length - 1
+                                  : clampedSearchIndex - 1,
                               )
                             }
                           >
-                            {type}
-                          </DropdownMenuCheckboxItem>
-                        ))}
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                    <Input
-                      aria-label="Filter raw events"
-                      value={rawFilter}
-                      onChange={(e) => setRawFilter(e.target.value)}
-                      placeholder="Filter raw events"
-                      className="h-8 w-56 text-xs @max-lg:w-40"
-                    />
+                            <ArrowUp className="size-3" />
+                          </Button>
+                          <Button
+                            variant="outline"
+                            size="xs"
+                            className="w-6 px-0"
+                            disabled={searchMatches.length === 0}
+                            aria-label="Next search match"
+                            onClick={() =>
+                              jumpToSearchMatch(
+                                clampedSearchIndex === null
+                                  ? 0
+                                  : clampedSearchIndex + 1,
+                              )
+                            }
+                          >
+                            <ArrowDown className="size-3" />
+                          </Button>
+                        </div>
+                      ) : null}
+                    </div>
+                    {historyTab === "raw" ? (
+                      <>
+                        {filteredRawEvents.length < rawEvents.length ? (
+                          <span
+                            className="font-mono text-2xs text-muted-foreground tabular-nums"
+                            data-testid="temporal-raw-shown"
+                          >
+                            {filteredRawEvents.length.toLocaleString("en-US")}{" "}
+                            of {rawEvents.length.toLocaleString("en-US")} shown
+                          </span>
+                        ) : null}
+                        <DropdownMenu>
+                          <DropdownMenuTrigger asChild>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              data-testid="temporal-event-type-filter"
+                            >
+                              <ListFilter />
+                              Event Types
+                              {hiddenEventTypes.length > 0
+                                ? ` (${eventTypes.length - hiddenEventTypes.length}/${eventTypes.length})`
+                                : ""}
+                            </Button>
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent
+                            align="end"
+                            className="max-h-80 w-[22rem] overflow-y-auto [&_[role=menuitem]]:text-xs"
+                          >
+                            <DropdownMenuItem
+                              onSelect={(event) => {
+                                event.preventDefault();
+                                setHiddenEventTypes(
+                                  hiddenEventTypes.length > 0 ? [] : eventTypes,
+                                );
+                              }}
+                            >
+                              {hiddenEventTypes.length > 0
+                                ? "Show All"
+                                : "Hide All"}
+                            </DropdownMenuItem>
+                            <DropdownMenuSeparator />
+                            {eventTypes.map((type) => (
+                              <DropdownMenuCheckboxItem
+                                key={type}
+                                checked={!hiddenEventTypes.includes(type)}
+                                className="font-mono text-xs"
+                                // Keep the menu open, so several types can be changed at once.
+                                onSelect={(event) => event.preventDefault()}
+                                onCheckedChange={(checked) =>
+                                  setHiddenEventTypes((hidden) =>
+                                    checked
+                                      ? hidden.filter((item) => item !== type)
+                                      : [...hidden, type],
+                                  )
+                                }
+                              >
+                                {type}
+                              </DropdownMenuCheckboxItem>
+                            ))}
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+                        <Input
+                          aria-label="Filter raw events"
+                          value={rawFilter}
+                          onChange={(e) => setRawFilter(e.target.value)}
+                          placeholder="Filter raw events"
+                          className="h-8 w-56 text-xs @max-lg:w-40"
+                        />
+                      </>
+                    ) : null}
                   </div>
                 ) : null}
               </div>
 
               {data.historyTruncated ? (
-                <p className="border-b border-border bg-amber-500/10 px-4 py-1.5 text-2xs text-foreground">
-                  This run has {execution.historyLength.toLocaleString("en-US")}{" "}
-                  events.{" "}
-                  {data.historyTailIncluded
-                    ? `Studio shows the first events and the latest events (${rawEvents.length.toLocaleString("en-US")} loaded).`
-                    : `Studio shows the first ${rawEvents.length.toLocaleString("en-US")}.`}
-                </p>
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-amber-500/10 px-4 py-1.5 text-2xs text-foreground">
+                  <p>
+                    This run has{" "}
+                    {execution.historyLength.toLocaleString("en-US")} events.{" "}
+                    {data.historyTailIncluded
+                      ? `Studio shows the first events and the latest events (${rawEvents.length.toLocaleString("en-US")} loaded).`
+                      : `Studio shows the first ${rawEvents.length.toLocaleString("en-US")}.`}
+                  </p>
+                  {fullHistoryDownloadUrl ? (
+                    <a
+                      href={fullHistoryDownloadUrl}
+                      download={`${workflowId}-${execution.runId.slice(0, 8)}.history.json`}
+                      className="inline-flex items-center gap-1 font-medium underline underline-offset-2 hover:text-foreground"
+                    >
+                      <Download className="size-3" />
+                      Download full replay JSON
+                    </a>
+                  ) : null}
+                </div>
               ) : null}
 
               <div
@@ -1362,12 +1889,20 @@ export function TemporalExecutionDebugger(
                     currentRunId={execution.runId}
                     followMode={followMode}
                     namespace={namespace}
+                    onCompareRun={(baselineRunId) => {
+                      setCompareBaseline({
+                        runId: baselineRunId,
+                        workflowId,
+                      });
+                      setHistoryTab("compare");
+                    }}
                     onOpenExecution={onOpenExecution}
                     workflowId={workflowId}
                   />
                 ) : historyTab === "compare" && !imported ? (
                   <TemporalRunCompare
                     detail={data}
+                    initialBaseline={compareBaseline}
                     namespace={namespace}
                     onOpenExecution={onOpenExecution}
                   />
@@ -1424,8 +1959,22 @@ export function TemporalExecutionDebugger(
                           <GroupedSpanRow
                             key={span.id}
                             canAct={canAct}
+                            highlightQuery={historySearch.trim() || undefined}
+                            inputEntityLinks={entityLinksBySource.get(
+                              `span:${span.id}:input`,
+                            )}
+                            inputForceOpenPaths={searchResult?.pathsByTarget.get(
+                              `span:${span.id}:input`,
+                            )}
+                            inputRevealRequest={revealRequestFor(
+                              `span:${span.id}:input`,
+                            )}
                             isExpanded={selectedSpanId === span.id}
                             isPendingAction={activityOperation.isPending}
+                            isSearchMatch={
+                              searchResult?.matchingSpanIds.has(span.id) ===
+                              true
+                            }
                             onActivityOperation={runActivityOperation}
                             onKeyDown={moveBetweenHistoryRows}
                             onShowInDiagram={
@@ -1441,6 +1990,15 @@ export function TemporalExecutionDebugger(
                                 selectedSpanId === span.id ? null : span.id,
                               )
                             }
+                            outputEntityLinks={entityLinksBySource.get(
+                              `span:${span.id}:output`,
+                            )}
+                            outputForceOpenPaths={searchResult?.pathsByTarget.get(
+                              `span:${span.id}:output`,
+                            )}
+                            outputRevealRequest={revealRequestFor(
+                              `span:${span.id}:output`,
+                            )}
                             pendingActivity={matchingPending}
                             span={span}
                             supportsActivityOperations={
@@ -1470,6 +2028,10 @@ export function TemporalExecutionDebugger(
                             // The events of the span the page is on. A shadow, because the list's dividers set the border colour.
                             selectedEventIds.has(evt.eventId) &&
                               "shadow-[inset_2px_0_0_var(--prism-cyan-500)]",
+                            searchResult?.matchingEventIds.has(evt.eventId) &&
+                              "bg-amber-500/10",
+                            activeSearchMatch?.eventId === evt.eventId &&
+                              "ring-1 ring-inset ring-amber-500/60",
                           )}
                           data-temporal-event={evt.eventId}
                         >
@@ -1718,9 +2280,14 @@ export function TemporalExecutionDebugger(
                     )
                   ) : inspectorTab === "related" ? (
                     <TemporalRelatedPanel
+                      correlatedEntities={correlatedEntities}
                       execution={execution}
                       onOpenExecution={onOpenExecution}
+                      searchStreamName={targetStream}
                       spans={spans}
+                      streamsUrl={
+                        typeof streamsUrl === "string" ? streamsUrl : undefined
+                      }
                     />
                   ) : inspectorTab === "stack" ? (
                     <StackPanel
@@ -1735,16 +2302,28 @@ export function TemporalExecutionDebugger(
                       ) : null}
                       <PayloadBlock
                         emptyText="This run was started with no input."
+                        entityLinksByPath={entityLinksBySource.get("input")}
+                        forceOpenPaths={searchResult?.pathsByTarget.get(
+                          "workflow:input",
+                        )}
+                        highlightQuery={historySearch.trim() || undefined}
                         label="Workflow Input"
                         name="the Workflow input"
+                        revealRequest={revealRequestFor("workflow:input")}
                         viewClassName={META_VIEW_CLASS}
                         value={data.input}
                       />
                       {data.result !== undefined ? (
                         <PayloadBlock
                           emptyText=""
+                          entityLinksByPath={entityLinksBySource.get("result")}
+                          forceOpenPaths={searchResult?.pathsByTarget.get(
+                            "workflow:result",
+                          )}
+                          highlightQuery={historySearch.trim() || undefined}
                           label="Workflow Result"
                           name="the Workflow result"
+                          revealRequest={revealRequestFor("workflow:result")}
                           viewClassName={META_VIEW_CLASS}
                           value={data.result}
                         />
@@ -1758,8 +2337,14 @@ export function TemporalExecutionDebugger(
                       {Object.keys(execution.memo).length > 0 ? (
                         <PayloadBlock
                           emptyText=""
+                          entityLinksByPath={entityLinksBySource.get("memo")}
+                          forceOpenPaths={searchResult?.pathsByTarget.get(
+                            "workflow:memo",
+                          )}
+                          highlightQuery={historySearch.trim() || undefined}
                           label="Memo"
                           name="the memo"
+                          revealRequest={revealRequestFor("workflow:memo")}
                           viewClassName={META_VIEW_CLASS}
                           value={execution.memo}
                         />
@@ -2096,16 +2681,68 @@ const META_VIEW_CLASS = "max-h-72";
 
 const SPAN_VIEW_CLASS = "max-h-56 bg-card";
 
+function payloadTargetForSearchMatch(
+  match: HistorySearchMatch,
+  spans: readonly TemporalGroupedSpan[],
+): string | null {
+  if (!match.jsonPath) {
+    return null;
+  }
+  if (match.scope === "workflow") {
+    for (const key of ["input", "result", "memo"] as const) {
+      if (
+        match.field === key ||
+        match.field.startsWith(`${key}.`) ||
+        match.field.startsWith(`${key}[`)
+      ) {
+        return `workflow:${key}`;
+      }
+    }
+    return null;
+  }
+  if (match.scope === "span" && match.spanId) {
+    const span = spans.find((s) => s.id === match.spanId);
+    if (!span) {
+      return null;
+    }
+    for (const kind of ["input", "output"] as const) {
+      const prefix = `${span.label} ${kind}`;
+      if (
+        match.field === prefix ||
+        match.field.startsWith(`${prefix}.`) ||
+        match.field.startsWith(`${prefix}[`)
+      ) {
+        return `span:${span.id}:${kind}`;
+      }
+    }
+  }
+  return null;
+}
+
 /** A payload as JSON with a button that copies it, or a sentence when there is none. */
 function PayloadBlock(props: {
   emptyText: string;
+  entityLinksByPath?: ReadonlyMap<string, PayloadEntityLink>;
+  forceOpenPaths?: ReadonlySet<string>;
+  highlightQuery?: string;
   label: React.ReactNode;
   /** What the copy button names, such as "the Workflow input". */
   name: string;
+  revealRequest?: PayloadRevealRequest;
   value: unknown;
   viewClassName: string;
 }) {
-  const { emptyText, label, name, value, viewClassName } = props;
+  const {
+    emptyText,
+    entityLinksByPath,
+    forceOpenPaths,
+    highlightQuery,
+    label,
+    name,
+    revealRequest,
+    value,
+    viewClassName,
+  } = props;
 
   return (
     <div className="flex min-w-0 flex-col gap-1.5">
@@ -2129,16 +2766,160 @@ function PayloadBlock(props: {
       {value === undefined ? (
         <p className="text-xs text-muted-foreground">{emptyText}</p>
       ) : (
-        <TemporalPayloadView className={viewClassName} value={value} />
+        <TemporalPayloadView
+          className={viewClassName}
+          entityLinksByPath={entityLinksByPath}
+          forceOpenPaths={forceOpenPaths}
+          highlightQuery={highlightQuery}
+          revealRequest={revealRequest}
+          value={value}
+        />
       )}
+    </div>
+  );
+}
+
+const WORKFLOW_TASK_CAUSE_LABELS: Record<string, string> = {
+  BAD_BINARY: "Bad worker binary",
+  NON_DETERMINISTIC_ERROR: "Non-deterministic workflow replay",
+  TIMEOUT_SCHEDULE_TO_START: "Workflow Task timed out waiting for worker",
+  TIMEOUT_START_TO_CLOSE: "Workflow Task timed out",
+  UNHANDLED_COMMAND: "Unhandled command",
+  WORKFLOW_TASK_TIMED_OUT: "Workflow Task timed out",
+  WORKFLOW_WORKER_UNHANDLED_FAILURE: "Unhandled workflow code failure",
+};
+
+function WorkflowTaskFailureCallout(props: {
+  attempt?: number;
+  failure: TemporalWorkflowTaskFailure;
+  isClosed: boolean;
+  loadedEventIds: ReadonlySet<number>;
+  onCopyReplayTest: () => void;
+  onDismiss: () => void;
+  onJumpToEvent: (eventId: number) => void;
+}) {
+  const {
+    attempt,
+    failure,
+    isClosed,
+    loadedEventIds,
+    onCopyReplayTest,
+    onDismiss,
+    onJumpToEvent,
+  } = props;
+  const normalizedCause = failure.cause.replace(
+    /^WORKFLOW_TASK_FAILED_CAUSE_/,
+    "",
+  );
+  const causeLabel =
+    WORKFLOW_TASK_CAUSE_LABELS[normalizedCause] ??
+    normalizedCause.replaceAll("_", " ").toLowerCase();
+  const hasBuildDrift =
+    Boolean(failure.previousBuildId) &&
+    Boolean(failure.workerBuildId) &&
+    failure.previousBuildId !== failure.workerBuildId;
+  const isReferencedLoaded =
+    failure.referencedEventId !== undefined &&
+    loadedEventIds.has(failure.referencedEventId);
+  const isFailureEventLoaded =
+    failure.eventId !== undefined && loadedEventIds.has(failure.eventId);
+  const missingEventId =
+    failure.referencedEventId !== undefined && !isReferencedLoaded
+      ? failure.referencedEventId
+      : failure.referencedEventId === undefined &&
+          failure.eventId !== undefined &&
+          !isFailureEventLoaded
+        ? failure.eventId
+        : undefined;
+
+  return (
+    <div
+      className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-destructive/30 bg-destructive/10 px-4 py-2 text-xs"
+      data-testid="temporal-wft-failure-callout"
+    >
+      <div className="flex min-w-0 flex-col gap-0.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <AlertTriangle className="size-3.5 shrink-0 text-destructive" />
+          <span className="font-medium text-foreground">
+            {isClosed ? "Workflow Task Failed" : "Workflow Task Blocked"} ·{" "}
+            {causeLabel}
+          </span>
+          {attempt && attempt > 1 ? (
+            <Badge variant="destructive" className="text-2xs">
+              Attempt {attempt}
+            </Badge>
+          ) : null}
+          {hasBuildDrift ? (
+            <Badge
+              variant="warning"
+              className="font-mono text-2xs"
+              data-testid="temporal-build-drift-badge"
+            >
+              Build drift: {failure.previousBuildId} → {failure.workerBuildId}
+            </Badge>
+          ) : failure.workerBuildId ? (
+            <Badge variant="secondary" className="font-mono text-2xs">
+              Build {failure.workerBuildId}
+            </Badge>
+          ) : null}
+        </div>
+        {failure.failure?.message ? (
+          <p className="truncate font-mono text-2xs text-foreground/90">
+            {failure.failure.message}
+          </p>
+        ) : null}
+        {missingEventId !== undefined ? (
+          <p className="text-2xs text-muted-foreground">
+            Event #{missingEventId} is not in the loaded history slice; download
+            the full history to inspect it.
+          </p>
+        ) : null}
+      </div>
+      <div className="flex items-center gap-1.5">
+        {isReferencedLoaded && failure.referencedEventId !== undefined ? (
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => onJumpToEvent(failure.referencedEventId!)}
+          >
+            Jump to Event #{failure.referencedEventId}
+          </Button>
+        ) : isFailureEventLoaded && failure.eventId !== undefined ? (
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => onJumpToEvent(failure.eventId)}
+          >
+            Inspect Event #{failure.eventId}
+          </Button>
+        ) : null}
+        <Button variant="outline" size="sm" onClick={onCopyReplayTest}>
+          <FileCode2 />
+          Copy Replay Test
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon"
+          className="size-7 text-muted-foreground hover:text-foreground"
+          aria-label="Dismiss Workflow Task banner"
+          onClick={onDismiss}
+        >
+          <X className="size-3.5" />
+        </Button>
+      </div>
     </div>
   );
 }
 
 function GroupedSpanRow(props: {
   canAct: boolean;
+  highlightQuery?: string;
+  inputEntityLinks?: ReadonlyMap<string, PayloadEntityLink>;
+  inputForceOpenPaths?: ReadonlySet<string>;
+  inputRevealRequest?: PayloadRevealRequest;
   isExpanded: boolean;
   isPendingAction: boolean;
+  isSearchMatch?: boolean;
   onActivityOperation: (
     activityId: string,
     operation: TemporalActivityOperation,
@@ -2146,6 +2927,9 @@ function GroupedSpanRow(props: {
   onKeyDown: (event: React.KeyboardEvent<HTMLButtonElement>) => void;
   onShowInDiagram?: (nodeId: string) => void;
   onToggle: () => void;
+  outputEntityLinks?: ReadonlyMap<string, PayloadEntityLink>;
+  outputForceOpenPaths?: ReadonlySet<string>;
+  outputRevealRequest?: PayloadRevealRequest;
   pendingActivity?: TemporalPendingActivity;
   span: TemporalGroupedSpan;
   supportsActivityOperations: boolean;
@@ -2153,13 +2937,21 @@ function GroupedSpanRow(props: {
 }) {
   const {
     canAct,
+    highlightQuery,
+    inputEntityLinks,
+    inputForceOpenPaths,
+    inputRevealRequest,
     span,
     isExpanded,
     isPendingAction,
+    isSearchMatch,
     onActivityOperation,
     onKeyDown,
     onShowInDiagram,
     onToggle,
+    outputEntityLinks,
+    outputForceOpenPaths,
+    outputRevealRequest,
     pendingActivity,
     supportsActivityOperations,
     typeMap,
@@ -2180,6 +2972,7 @@ function GroupedSpanRow(props: {
       className={cn(
         "text-xs",
         isExpanded && "shadow-[inset_2px_0_0_var(--prism-cyan-500)]",
+        isSearchMatch && "bg-amber-500/10",
       )}
       data-temporal-span={span.id}
     >
@@ -2267,12 +3060,16 @@ function GroupedSpanRow(props: {
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             <PayloadBlock
               emptyText="No input."
+              entityLinksByPath={inputEntityLinks}
+              forceOpenPaths={inputForceOpenPaths}
+              highlightQuery={highlightQuery}
               label={`Input${
                 span.queueWaitMs != null
                   ? ` · queue wait ${formatDuration(span.queueWaitMs)}`
                   : ""
               }`}
               name={`the input of ${span.label}`}
+              revealRequest={inputRevealRequest}
               viewClassName={SPAN_VIEW_CLASS}
               value={span.input}
             />
@@ -2293,8 +3090,12 @@ function GroupedSpanRow(props: {
                     ? "No output so far."
                     : "No output."
                 }
+                entityLinksByPath={outputEntityLinks}
+                forceOpenPaths={outputForceOpenPaths}
+                highlightQuery={highlightQuery}
                 label="Output"
                 name={`the output of ${span.label}`}
+                revealRequest={outputRevealRequest}
                 viewClassName={SPAN_VIEW_CLASS}
                 value={span.output}
               />

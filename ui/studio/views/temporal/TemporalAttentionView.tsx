@@ -11,10 +11,12 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
-import type {
-  TemporalAttentionItem,
-  TemporalAttentionKind,
-  TemporalFollowMode,
+import {
+  clusterAttentionItems,
+  type TemporalAttentionCluster,
+  type TemporalAttentionItem,
+  type TemporalAttentionKind,
+  type TemporalFollowMode,
 } from "@/data/temporal";
 import { Button } from "@/ui/components/ui/button";
 import { Checkbox } from "@/ui/components/ui/checkbox";
@@ -34,6 +36,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/ui/components/ui/table";
+import { createUrl } from "@/ui/hooks/use-navigation";
 import {
   useTemporalActions,
   useTemporalAttention,
@@ -51,6 +54,7 @@ import {
   TemporalLoadError,
   TemporalRefreshError,
   TemporalSectionLabel,
+  TemporalSegmentedControl,
   temporalTableHeadClass,
   TemporalTime,
   type TemporalTone,
@@ -254,6 +258,10 @@ export function TemporalAttentionView(props: {
   );
   const isPartialCheck = data ? data.checkedRunning < data.totalRunning : false;
 
+  const distinctRunCount = useMemo(
+    () => new Set(items.map(runKey)).size,
+    [items],
+  );
   // One run can have two problems; the summary counts runs.
   const openRunsByKey = useMemo(() => {
     const map = new Map<string, TemporalAttentionItem>();
@@ -359,6 +367,30 @@ export function TemporalAttentionView(props: {
     }
   };
 
+  const [chosenViewMode, setChosenViewMode] = useState<
+    "grouped" | "flat" | null
+  >(null);
+  const clusters = useMemo(() => clusterAttentionItems(items), [items]);
+  const hasDuplicateCluster = useMemo(
+    () => clusters.some((cluster) => cluster.items.length > 1),
+    [clusters],
+  );
+  const viewMode = chosenViewMode ?? (hasDuplicateCluster ? "grouped" : "flat");
+  const [expandedClusters, setExpandedClusters] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const toggleClusterExpand = (fingerprint: string) => {
+    setExpandedClusters((prev) => {
+      const next = new Set(prev);
+      if (next.has(fingerprint)) {
+        next.delete(fingerprint);
+      } else {
+        next.add(fingerprint);
+      }
+      return next;
+    });
+  };
+
   return (
     <div
       className={cn(
@@ -371,6 +403,15 @@ export function TemporalAttentionView(props: {
         title="Attention"
         endContent={
           <>
+            <TemporalSegmentedControl
+              ariaLabel="Attention display mode"
+              options={[
+                { label: "Grouped", value: "grouped" },
+                { label: "Flat", value: "flat" },
+              ]}
+              value={viewMode}
+              onChange={(next) => setChosenViewMode(next)}
+            />
             <TemporalFollowControl
               value={followMode}
               onChange={onFollowModeChange}
@@ -454,62 +495,215 @@ export function TemporalAttentionView(props: {
                   needs attention.
                 </p>
               </div>
+            ) : viewMode === "grouped" ? (
+              <div
+                className="flex flex-col gap-3 p-4"
+                data-testid="temporal-attention-clusters"
+              >
+                <div className="flex items-center justify-between text-xs text-muted-foreground">
+                  <span>
+                    <span className="font-medium tabular-nums text-foreground">
+                      {clusters.length}
+                    </span>{" "}
+                    distinct {clusters.length === 1 ? "issue" : "issues"} across{" "}
+                    <span className="font-medium tabular-nums text-foreground">
+                      {distinctRunCount}
+                    </span>{" "}
+                    {distinctRunCount === 1 ? "run" : "runs"}
+                  </span>
+                </div>
+                {clusters.map((cluster: TemporalAttentionCluster) => {
+                  const groupMeta = GROUPS.find((g) => g.kind === cluster.kind);
+                  const runCount = new Set(cluster.items.map(runKey)).size;
+                  const isExpanded = expandedClusters.has(cluster.fingerprint);
+                  const actionableItems = cluster.items.filter(
+                    (i) => i.status === "Running" || i.status === "Paused",
+                  );
+                  const selectableRunCount = new Set(
+                    actionableItems.map(runKey),
+                  ).size;
+                  const workflowsHref = createUrl({
+                    searchParam: `WorkflowType = "${cluster.workflowType.replaceAll('"', '\\"')}"`,
+                    temporalNsParam: namespace,
+                    temporalSectionParam: "workflows",
+                    viewParam: "temporal",
+                  });
+                  return (
+                    <section
+                      key={cluster.fingerprint}
+                      data-testid="temporal-attention-cluster"
+                      className="flex flex-col overflow-hidden rounded-lg border border-border bg-card text-xs"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-3 px-3.5 py-2.5">
+                        <div className="flex min-w-0 flex-1 flex-col gap-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span
+                              className={cn(
+                                "size-2 shrink-0 rounded-full",
+                                TONE_DOT[groupMeta?.tone ?? "muted"],
+                              )}
+                            />
+                            <span className="font-mono font-medium text-foreground">
+                              {cluster.workflowType}
+                              {cluster.activityType
+                                ? ` → ${cluster.activityType}`
+                                : ""}
+                            </span>
+                            <span className="rounded-sm bg-muted px-1.5 py-0.5 font-mono text-2xs tabular-nums text-foreground">
+                              {runCount} {runCount === 1 ? "run" : "runs"}
+                            </span>
+                            <span className="text-2xs text-muted-foreground">
+                              {groupMeta?.title ?? cluster.kind}
+                            </span>
+                          </div>
+                          <p className="font-mono text-xs break-words text-foreground">
+                            {cluster.label}
+                          </p>
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-2xs text-muted-foreground">
+                            {cluster.originFrame ? (
+                              <span className="font-mono">
+                                Thrown in {cluster.originFrame}
+                              </span>
+                            ) : null}
+                            <span>
+                              Latest <TemporalTime iso={cluster.latestTime} />
+                            </span>
+                          </div>
+                        </div>
+                        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            onClick={() =>
+                              openFromList(
+                                cluster.sampleItem.workflowId,
+                                cluster.sampleItem.runId,
+                              )
+                            }
+                          >
+                            Open Sample
+                          </Button>
+                          {selectableRunCount > 0 ? (
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              onClick={() => toggleSelectGroup(actionableItems)}
+                            >
+                              Select Cluster ({selectableRunCount})
+                            </Button>
+                          ) : null}
+                          <Button size="xs" variant="ghost" asChild>
+                            <a href={workflowsHref}>Open in Workflows</a>
+                          </Button>
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            onClick={() =>
+                              toggleClusterExpand(cluster.fingerprint)
+                            }
+                          >
+                            {isExpanded ? "Hide Runs" : "Show Runs"}
+                          </Button>
+                        </div>
+                      </div>
+                      {isExpanded ? (
+                        <div className="border-t border-border bg-background/60 px-3.5 py-2">
+                          <ul className="flex flex-col gap-1">
+                            {cluster.items.slice(0, 20).map((item) => (
+                              <li
+                                key={`${runKey(item)}:${item.activityId ?? item.kind}`}
+                                className="flex items-center justify-between gap-2 text-2xs"
+                              >
+                                <Button
+                                  type="button"
+                                  variant="link"
+                                  size="xs"
+                                  className="h-auto min-w-0 justify-start px-0 py-0 font-mono text-2xs font-normal text-foreground"
+                                  onClick={() =>
+                                    openFromList(item.workflowId, item.runId)
+                                  }
+                                >
+                                  <span className="truncate">
+                                    {item.workflowId}
+                                  </span>
+                                </Button>
+                                <span className="shrink-0 text-muted-foreground">
+                                  {item.attempt && item.attempt > 1
+                                    ? `attempt ${item.attempt} · `
+                                    : ""}
+                                  <TemporalTime
+                                    iso={item.since ?? item.startTime}
+                                  />
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      ) : null}
+                    </section>
+                  );
+                })}
+              </div>
             ) : null}
-            {GROUPS.map((group) => {
-              const groupItems = items.filter(
-                (item) => item.kind === group.kind,
-              );
+            {viewMode === "flat"
+              ? GROUPS.map((group) => {
+                  const groupItems = items.filter(
+                    (item) => item.kind === group.kind,
+                  );
 
-              return groupItems.length > 0 ? (
-                <AttentionGroup
-                  key={group.kind}
-                  description={group.description}
-                  dialogOpener={dialogOpener}
-                  dotClassName={TONE_DOT[group.tone]}
-                  items={groupItems}
-                  kind={group.kind}
-                  isActivityPending={activityOperation.isPending}
-                  onConfirm={(item, action) =>
-                    setConfirming({ action, isOpen: true, item })
-                  }
-                  onOpenExecution={openFromList}
-                  onToggleActivityPause={(item) => {
-                    if (!item.activityId) {
-                      return;
-                    }
+                  return groupItems.length > 0 ? (
+                    <AttentionGroup
+                      key={group.kind}
+                      description={group.description}
+                      dialogOpener={dialogOpener}
+                      dotClassName={TONE_DOT[group.tone]}
+                      items={groupItems}
+                      kind={group.kind}
+                      isActivityPending={activityOperation.isPending}
+                      onConfirm={(item, action) =>
+                        setConfirming({ action, isOpen: true, item })
+                      }
+                      onOpenExecution={openFromList}
+                      onToggleActivityPause={(item) => {
+                        if (!item.activityId) {
+                          return;
+                        }
 
-                    const operation = item.activityPaused ? "unpause" : "pause";
+                        const operation = item.activityPaused
+                          ? "unpause"
+                          : "pause";
 
-                    void activityOperation
-                      .mutateAsync({
-                        activityId: item.activityId,
-                        operation,
-                        runId: item.runId,
-                        workflowId: item.workflowId,
-                      })
-                      .then(() => {
-                        toast.success(
-                          `${operation === "pause" ? "Paused" : "Unpaused"} ${item.activityType} of ${item.workflowId}`,
-                        );
-                        void refetch();
-                      })
-                      .catch((err) =>
-                        toast.error(
-                          `Could not ${operation} ${item.activityType} of ${item.workflowId}: ${errorText(err)}`,
-                        ),
-                      );
-                  }}
-                  onTerminate={(item) => setTerminateTarget(item)}
-                  onToggleGroup={() => toggleSelectGroup(groupItems)}
-                  onToggleSelect={(item) => toggleSelect(runKey(item))}
-                  selectedKeys={selectedKeys}
-                  supportsActivityOperations={
-                    capabilities?.supportsActivityOperations === true
-                  }
-                  title={group.title}
-                />
-              ) : null;
-            })}
+                        void activityOperation
+                          .mutateAsync({
+                            activityId: item.activityId,
+                            operation,
+                            runId: item.runId,
+                            workflowId: item.workflowId,
+                          })
+                          .then(() => {
+                            toast.success(
+                              `${operation === "pause" ? "Paused" : "Unpaused"} ${item.activityType} of ${item.workflowId}`,
+                            );
+                            void refetch();
+                          })
+                          .catch((err) =>
+                            toast.error(
+                              `Could not ${operation} ${item.activityType} of ${item.workflowId}: ${errorText(err)}`,
+                            ),
+                          );
+                      }}
+                      onTerminate={(item) => setTerminateTarget(item)}
+                      onToggleGroup={() => toggleSelectGroup(groupItems)}
+                      onToggleSelect={(item) => toggleSelect(runKey(item))}
+                      selectedKeys={selectedKeys}
+                      supportsActivityOperations={
+                        capabilities?.supportsActivityOperations === true
+                      }
+                      title={group.title}
+                    />
+                  ) : null;
+                })
+              : null}
           </div>
         )}
       </div>
