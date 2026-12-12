@@ -82,6 +82,52 @@ async function writeAllBytes(handle: FileHandle, buf: Buffer): Promise<void> {
   }
 }
 
+function resolvePositiveExportLimit(
+  value: number | undefined,
+  fallback: number,
+  name: string,
+): number {
+  if (value === undefined) {
+    return fallback;
+  }
+  if (!Number.isFinite(value) || value < 1) {
+    throw new RangeError(`${name} must be a finite positive number`);
+  }
+  return Math.floor(value);
+}
+
+const HISTORY_EXPORT_CLEANUP_ATTEMPTS = 3;
+const HISTORY_EXPORT_CLEANUP_RETRY_MS = 25;
+
+async function removeStagedExportDir(
+  dir: string,
+  releaseBytes: () => void,
+): Promise<void> {
+  let lastError: unknown;
+  for (
+    let attempt = 1;
+    attempt <= HISTORY_EXPORT_CLEANUP_ATTEMPTS;
+    attempt += 1
+  ) {
+    try {
+      await rm(dir, { force: true, recursive: true });
+      releaseBytes();
+      return;
+    } catch (err) {
+      lastError = err;
+      if (attempt < HISTORY_EXPORT_CLEANUP_ATTEMPTS) {
+        await new Promise((resolve) =>
+          setTimeout(resolve, HISTORY_EXPORT_CLEANUP_RETRY_MS),
+        );
+      }
+    }
+  }
+  console.error(
+    `[temporal-bff] Failed to remove staged history export directory ${dir}:`,
+    lastError,
+  );
+}
+
 async function stageWorkflowHistoryExport(
   client: TemporalGrpcBffClient,
   args: {
@@ -103,13 +149,15 @@ async function stageWorkflowHistoryExport(
 
   throwIfAborted();
 
-  const maxConcurrent = Math.max(
-    1,
-    Math.floor(args.maxConcurrent ?? HISTORY_EXPORT_MAX_CONCURRENT),
+  const maxConcurrent = resolvePositiveExportLimit(
+    args.maxConcurrent,
+    HISTORY_EXPORT_MAX_CONCURRENT,
+    "maxConcurrentHistoryExports",
   );
-  const maxTotalBytes = Math.max(
-    1,
-    Math.floor(args.maxTotalBytes ?? HISTORY_EXPORT_MAX_TOTAL_BYTES),
+  const maxTotalBytes = resolvePositiveExportLimit(
+    args.maxTotalBytes,
+    HISTORY_EXPORT_MAX_TOTAL_BYTES,
+    "maxStagedHistoryExportBytes",
   );
 
   if (activeHistoryExports >= maxConcurrent) {
@@ -121,13 +169,20 @@ async function stageWorkflowHistoryExport(
 
   activeHistoryExports += 1;
   let stagedBytes = 0;
-  let released = false;
-  const releaseBudget = () => {
-    if (released) {
+  let slotReleased = false;
+  let bytesReleased = false;
+  const releaseSlot = () => {
+    if (slotReleased) {
       return;
     }
-    released = true;
+    slotReleased = true;
     activeHistoryExports = Math.max(0, activeHistoryExports - 1);
+  };
+  const releaseBytes = () => {
+    if (bytesReleased) {
+      return;
+    }
+    bytesReleased = true;
     activeHistoryExportBytes = Math.max(
       0,
       activeHistoryExportBytes - stagedBytes,
@@ -221,11 +276,8 @@ async function stageWorkflowHistoryExport(
 
     const cleanup = (): Promise<void> => {
       args.signal?.removeEventListener("abort", onSignalAbort);
-      cleanupPromise ??= rm(dirToClean, { force: true, recursive: true })
-        .catch(() => {})
-        .finally(() => {
-          releaseBudget();
-        });
+      releaseSlot();
+      cleanupPromise ??= removeStagedExportDir(dirToClean, releaseBytes);
       return cleanupPromise;
     };
 
@@ -286,10 +338,12 @@ async function stageWorkflowHistoryExport(
     if (handle) {
       await handle.close().catch(() => {});
     }
+    releaseSlot();
     if (tempDir) {
-      await rm(tempDir, { force: true, recursive: true }).catch(() => {});
+      await removeStagedExportDir(tempDir, releaseBytes);
+    } else {
+      releaseBytes();
     }
-    releaseBudget();
     throw err;
   }
 }

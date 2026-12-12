@@ -6078,6 +6078,19 @@ describe("PR #1659 review fixes", () => {
       expect(historyTokens).toEqual(["after-800"]);
       expect(second.rawEvents).toHaveLength(1_002);
       expect(second.rawHistoryJson.events).toHaveLength(1_002);
+
+      // Run grows again to 1,004 events; the retained token lets a second delta
+      // read resume from "after-800" instead of re-reading full history.
+      historyTokens.length = 0;
+      historyLength = 1_004;
+      const third = await client.getWorkflowDetail({
+        namespace: "default",
+        runId: "run-delta",
+        workflowId: "wf-delta",
+      });
+      expect(historyTokens).toEqual(["after-800"]);
+      expect(third.rawEvents).toHaveLength(1_004);
+      expect(third.rawHistoryJson.events).toHaveLength(1_004);
       expect(second.rawEvents.map((e) => e.eventId).slice(799, 803)).toEqual([
         800, 801, 802, 803,
       ]);
@@ -6583,7 +6596,20 @@ describe("PR #1659 review fixes", () => {
         heldResponses.slice(1).map((res) => res.body?.cancel()),
       );
 
-      // Enforce aggregate staged bytes limit.
+      // Reject non-finite limit overrides instead of disabling caps.
+      const nanLimitRes = await handleTemporalBffRequest(
+        client,
+        new Request(url),
+        subPath,
+        url,
+        {
+          maxConcurrentHistoryExports: Number.NaN,
+          peerAddress: "127.0.0.1",
+        },
+      );
+      expect(nanLimitRes.status).toBe(500);
+
+      // Enforce single-export staged bytes limit (413).
       const overBytesRes = await handleTemporalBffRequest(
         client,
         new Request(url),
@@ -6595,6 +6621,58 @@ describe("PR #1659 review fixes", () => {
         },
       );
       expect(overBytesRes.status).toBe(413);
+
+      // Enforce shared aggregate staged bytes limit across two individually valid exports (503 -> 200 after cancel).
+      const probeRes = await handleTemporalBffRequest(
+        client,
+        new Request(url),
+        subPath,
+        url,
+        { peerAddress: "127.0.0.1" },
+      );
+      expect(probeRes.status).toBe(200);
+      const singleSize = Number(probeRes.headers.get("content-length"));
+      await probeRes.body?.cancel();
+      expect(singleSize).toBeGreaterThan(20);
+
+      const sharedCap = singleSize + Math.floor(singleSize / 2);
+      const firstHeld = await handleTemporalBffRequest(
+        client,
+        new Request(url),
+        subPath,
+        url,
+        {
+          maxStagedHistoryExportBytes: sharedCap,
+          peerAddress: "127.0.0.1",
+        },
+      );
+      expect(firstHeld.status).toBe(200);
+
+      const secondOverShared = await handleTemporalBffRequest(
+        client,
+        new Request(url),
+        subPath,
+        url,
+        {
+          maxStagedHistoryExportBytes: sharedCap,
+          peerAddress: "127.0.0.1",
+        },
+      );
+      expect(secondOverShared.status).toBe(503);
+
+      await firstHeld.body?.cancel();
+      const secondAfterRelease = await handleTemporalBffRequest(
+        client,
+        new Request(url),
+        subPath,
+        url,
+        {
+          maxStagedHistoryExportBytes: sharedCap,
+          peerAddress: "127.0.0.1",
+        },
+      );
+      expect(secondAfterRelease.status).toBe(200);
+      await secondAfterRelease.text();
     } finally {
       client.close();
     }
@@ -6650,6 +6728,82 @@ describe("PR #1659 review fixes", () => {
         events: Array<{ eventId: string }>;
       };
       expect(body.events.map((e) => e.eventId)).toEqual(["1"]);
+    } finally {
+      client.close();
+    }
+  });
+
+  it("propagates abort to an in-flight GetWorkflowExecutionHistory RPC and immediately frees the export slot", async () => {
+    const client = new TemporalGrpcBffClient({ address: "127.0.0.1:1" });
+    const abortController = new AbortController();
+    let seenSignal: AbortSignal | undefined;
+    let notifyRpcStarted: (() => void) | undefined;
+    const rpcStarted = new Promise<void>((resolve) => {
+      notifyRpcStarted = resolve;
+    });
+    try {
+      vi.spyOn(client, "unary").mockImplementation(((
+        _method: string,
+        _req: unknown,
+        _res: unknown,
+        _request: unknown,
+        _timeoutMs?: number,
+        signal?: AbortSignal,
+      ) => {
+        seenSignal = signal;
+        notifyRpcStarted?.();
+        return new Promise((_resolve, reject) => {
+          signal?.addEventListener(
+            "abort",
+            () => {
+              reject(
+                Object.assign(
+                  new Error("Workflow history export was aborted."),
+                  { httpStatus: 499 },
+                ),
+              );
+            },
+            { once: true },
+          );
+        });
+      }) as never);
+
+      const subPath =
+        "/v1/namespaces/default/workflows/wf-slow-rpc/runs/run-12345678/history.json";
+      const url = new URL(`http://127.0.0.1/api/temporal${subPath}`);
+      const pendingExport = handleTemporalBffRequest(
+        client,
+        new Request(url, { signal: abortController.signal }),
+        subPath,
+        url,
+        { maxConcurrentHistoryExports: 1, peerAddress: "127.0.0.1" },
+      );
+
+      // Wait until the slow history RPC has received the request's AbortSignal, then abort mid-RPC.
+      await rpcStarted;
+      expect(seenSignal).toBeDefined();
+      expect(seenSignal?.aborted).toBe(false);
+      abortController.abort(new Error("client cancelled during slow RPC"));
+
+      const abortedRes = await pendingExport;
+      expect(abortedRes.status).toBe(499);
+      expect(seenSignal?.aborted).toBe(true);
+
+      // Concurrency slot must already be free without waiting for the 30s RPC deadline.
+      vi.spyOn(client, "unary").mockResolvedValueOnce({
+        history: {
+          events: [{ eventId: 1, eventType: 1 }],
+        },
+      } as never);
+      const nextRes = await handleTemporalBffRequest(
+        client,
+        new Request(url),
+        subPath,
+        url,
+        { maxConcurrentHistoryExports: 1, peerAddress: "127.0.0.1" },
+      );
+      expect(nextRes.status).toBe(200);
+      await nextRes.text();
     } finally {
       client.close();
     }
@@ -7153,17 +7307,30 @@ describe("PR #1659 review fixes", () => {
   });
 
   it("returns complete totals on a 5-page /v1/usage response without next cursor and rejects with 503 when cursor remains after page 5", async () => {
+    const completePages = new Map<string, { next: string | null }>([
+      ["/v1/usage?limit=1000", { next: "cursor-1" }],
+      ["/v1/usage?limit=1000&cursor=cursor-1", { next: "cursor-2" }],
+      ["/v1/usage?limit=1000&cursor=cursor-2", { next: "cursor-3" }],
+      ["/v1/usage?limit=1000&cursor=cursor-3", { next: "cursor-4" }],
+      ["/v1/usage?limit=1000&cursor=cursor-4", { next: null }],
+    ]);
     const completeClient = new TemporalGrpcBffClient({
       address: "127.0.0.1:1",
       adminUrl: "http://127.0.0.1:27243",
     });
     try {
-      let page = 0;
-      vi.spyOn(completeClient, "adminFetch").mockImplementation((() => {
-        page += 1;
+      const seenUrls: string[] = [];
+      vi.spyOn(completeClient, "adminFetch").mockImplementation(((
+        path: string,
+      ) => {
+        seenUrls.push(path);
+        const page = completePages.get(path);
+        if (!page) {
+          return Promise.reject(new Error(`Unexpected usage URL: ${path}`));
+        }
         return Promise.resolve({
           at_ms: 1_700_000_000_000,
-          next: page < 5 ? `cursor-${page}` : null,
+          next: page.next,
           records: [
             {
               actions: { activity: 10 },
@@ -7175,23 +7342,36 @@ describe("PR #1659 review fixes", () => {
       }) as never);
 
       const summary = await completeClient.getClusterUsage();
-      expect(page).toBe(5);
+      expect(seenUrls).toEqual(Array.from(completePages.keys()));
       expect(summary.totalActions).toBe(50);
     } finally {
       completeClient.close();
     }
 
+    const truncatedPages = new Map<string, { next: string }>([
+      ["/v1/usage?limit=1000", { next: "cursor-1" }],
+      ["/v1/usage?limit=1000&cursor=cursor-1", { next: "cursor-2" }],
+      ["/v1/usage?limit=1000&cursor=cursor-2", { next: "cursor-3" }],
+      ["/v1/usage?limit=1000&cursor=cursor-3", { next: "cursor-4" }],
+      ["/v1/usage?limit=1000&cursor=cursor-4", { next: "cursor-5" }],
+    ]);
     const truncatedClient = new TemporalGrpcBffClient({
       address: "127.0.0.1:1",
       adminUrl: "http://127.0.0.1:27243",
     });
     try {
-      let page = 0;
-      vi.spyOn(truncatedClient, "adminFetch").mockImplementation((() => {
-        page += 1;
+      const seenUrls: string[] = [];
+      vi.spyOn(truncatedClient, "adminFetch").mockImplementation(((
+        path: string,
+      ) => {
+        seenUrls.push(path);
+        const page = truncatedPages.get(path);
+        if (!page) {
+          return Promise.reject(new Error(`Unexpected usage URL: ${path}`));
+        }
         return Promise.resolve({
           at_ms: 1_700_000_000_000,
-          next: `cursor-${page}`,
+          next: page.next,
           records: [
             {
               actions: { activity: 10 },
@@ -7205,7 +7385,7 @@ describe("PR #1659 review fixes", () => {
       await expect(truncatedClient.getClusterUsage()).rejects.toMatchObject({
         httpStatus: 503,
       });
-      expect(page).toBe(5);
+      expect(seenUrls).toEqual(Array.from(truncatedPages.keys()));
     } finally {
       truncatedClient.close();
     }

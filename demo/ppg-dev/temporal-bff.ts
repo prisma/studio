@@ -1180,6 +1180,7 @@ export class TemporalGrpcBffClient {
     resCodec: Pick<ProtoCodec<Req, Res>, "decode">,
     request: Req,
     timeoutMs = 15_000,
+    signal?: AbortSignal,
   ): Promise<Res> {
     return this.#call(
       WORKFLOW_SERVICE_PREFIX,
@@ -1188,6 +1189,7 @@ export class TemporalGrpcBffClient {
       resCodec,
       request,
       timeoutMs,
+      signal,
     );
   }
 
@@ -1215,7 +1217,15 @@ export class TemporalGrpcBffClient {
     resCodec: Pick<ProtoCodec<Req, Res>, "decode">,
     request: Req,
     timeoutMs: number,
+    signal?: AbortSignal,
   ): Promise<Res> {
+    if (signal?.aborted) {
+      return Promise.reject(
+        Object.assign(new Error("Workflow history export was aborted."), {
+          httpStatus: 499,
+        }),
+      );
+    }
     const metadata = new grpc.Metadata();
     if (this.#config.apiKey) {
       metadata.set("authorization", `Bearer ${this.#config.apiKey}`);
@@ -1223,7 +1233,8 @@ export class TemporalGrpcBffClient {
     const deadline = new Date(Date.now() + timeoutMs);
 
     return new Promise<Res>((resolve, reject) => {
-      this.#client.makeUnaryRequest(
+      let settled = false;
+      const call = this.#client.makeUnaryRequest(
         `${servicePrefix}/${method}`,
         (arg: Req) => Buffer.from(reqCodec.encode(arg).finish()),
         (buf: Buffer) => resCodec.decode(new Uint8Array(buf)),
@@ -1231,6 +1242,11 @@ export class TemporalGrpcBffClient {
         metadata,
         { deadline },
         (err, response) => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          signal?.removeEventListener("abort", onAbort);
           if (err) {
             reject(err);
             return;
@@ -1238,6 +1254,21 @@ export class TemporalGrpcBffClient {
           resolve(response as Res);
         },
       );
+      function onAbort() {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        call.cancel();
+        reject(
+          Object.assign(new Error("Workflow history export was aborted."), {
+            httpStatus: 499,
+          }),
+        );
+      }
+      if (signal && !settled) {
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
     });
   }
 
@@ -4166,6 +4197,7 @@ export class TemporalGrpcBffClient {
           nextPageToken,
         },
         30_000,
+        signal,
       );
       if (signal?.aborted) {
         throw Object.assign(new Error("Workflow history export was aborted."), {
@@ -4339,6 +4371,7 @@ export class TemporalGrpcBffClient {
         0,
       );
       let nextToken: Uint8Array | undefined = cached.headNextPageToken;
+      let lastUsableToken: Uint8Array | undefined = cached.headNextPageToken;
       let deltaTruncated = false;
       let deltaFailed = false;
       try {
@@ -4388,6 +4421,9 @@ export class TemporalGrpcBffClient {
             histRes.nextPageToken && histRes.nextPageToken.length > 0
               ? histRes.nextPageToken
               : undefined;
+          if (nextToken) {
+            lastUsableToken = nextToken;
+          }
         }
       } catch {
         deltaFailed = true;
@@ -4445,7 +4481,7 @@ export class TemporalGrpcBffClient {
           this.#historyCache.delete(cacheKey);
           this.#historyCache.set(cacheKey, {
             codec: mergedHistoryCodec,
-            headNextPageToken: deltaTruncated ? undefined : nextToken,
+            headNextPageToken: deltaTruncated ? undefined : lastUsableToken,
             historyLength: describedHistoryLength,
             historyTailFailed: false,
             historyTailIncluded: false,
