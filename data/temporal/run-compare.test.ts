@@ -1,0 +1,241 @@
+import { describe, expect, it } from "vitest";
+
+import { alignRunSpans, diffRunInputs } from "./run-compare";
+import type { TemporalGroupedSpan } from "./types";
+
+function span(
+  overrides: Partial<TemporalGroupedSpan> & {
+    id: string;
+    label: string;
+    startedEventId: number;
+  },
+): TemporalGroupedSpan {
+  return {
+    durationMs: 120,
+    eventIds: [overrides.startedEventId],
+    kind: "activity",
+    startOffsetMs: 0,
+    status: "completed",
+    timestamp: "2026-11-23T10:00:00.000Z",
+    ...overrides,
+  };
+}
+
+describe("diffRunInputs", () => {
+  it("identifies changed, missing, extra, and matching keys", () => {
+    const rows = diffRunInputs(
+      { amount: 9900, currency: "USD", promo: "BAD" },
+      { amount: 4200, currency: "USD", region: "eu" },
+    );
+
+    expect(rows).toEqual([
+      { baseline: 4200, current: 9900, key: "amount", kind: "changed" },
+      { baseline: "USD", current: "USD", key: "currency", kind: "same" },
+      { current: "BAD", key: "promo", kind: "only-current" },
+      { baseline: "eu", key: "region", kind: "only-baseline" },
+    ]);
+  });
+
+  it("preserves nested array depth instead of recursively unwrapping arrays", () => {
+    const rows = diffRunInputs([[{ x: 1 }]], [[[{ x: 1 }]]]);
+
+    expect(rows).toEqual([
+      {
+        baseline: [[[{ x: 1 }]]],
+        current: [[{ x: 1 }]],
+        key: "input",
+        kind: "changed",
+      },
+    ]);
+  });
+
+  it("sorts nested object keys by exact code-unit order so canonically equivalent keys stay deterministic", () => {
+    const current = { meta: { "\u00e9": 1, "e\u0301": 2 } };
+    const baseline = { meta: { "e\u0301": 2, "\u00e9": 1 } };
+
+    expect(diffRunInputs(current, baseline)).toEqual([
+      {
+        baseline: baseline.meta,
+        current: current.meta,
+        key: "meta",
+        kind: "same",
+      },
+    ]);
+  });
+
+  it("reports opaque encoded payloads as not-comparable, including inside argument arrays", () => {
+    const opaque = {
+      $encodedPayload: { encoding: "binary/encrypted", sizeBytes: 12 },
+    };
+
+    expect(diffRunInputs(opaque, opaque)).toEqual([
+      {
+        baseline: opaque,
+        current: opaque,
+        key: "input",
+        kind: "not-comparable",
+      },
+    ]);
+    expect(diffRunInputs([opaque], [opaque])).toEqual([
+      {
+        baseline: [opaque],
+        current: [opaque],
+        key: "input",
+        kind: "not-comparable",
+      },
+    ]);
+    expect(diffRunInputs([{ id: 1 }, opaque], [{ id: 1 }, opaque])).toEqual([
+      {
+        baseline: [{ id: 1 }, opaque],
+        current: [{ id: 1 }, opaque],
+        key: "input",
+        kind: "not-comparable",
+      },
+    ]);
+    expect(
+      diffRunInputs({ id: 1, secret: opaque }, { id: 1, secret: opaque }),
+    ).toEqual([
+      { baseline: 1, current: 1, key: "id", kind: "same" },
+      {
+        baseline: opaque,
+        current: opaque,
+        key: "secret",
+        kind: "not-comparable",
+      },
+    ]);
+  });
+});
+
+describe("alignRunSpans", () => {
+  it("highlights where a failed run diverged from a completed baseline", () => {
+    const rows = alignRunSpans(
+      [
+        span({ id: "a1", label: "validateCart", startedEventId: 5 }),
+        span({
+          id: "a2",
+          label: "chargeCard",
+          startedEventId: 11,
+          status: "failed",
+        }),
+      ],
+      [
+        span({ id: "b1", label: "validateCart", startedEventId: 5 }),
+        span({ id: "b2", label: "chargeCard", startedEventId: 11 }),
+        span({ id: "b3", label: "issueReceipt", startedEventId: 17 }),
+      ],
+    );
+
+    expect(rows.map((r) => r.kind)).toEqual([
+      "match",
+      "status-diff",
+      "only-baseline",
+    ]);
+  });
+
+  it("keeps later common steps aligned after an inserted step", () => {
+    const rows = alignRunSpans(
+      [
+        span({ id: "a1", label: "Validate", startedEventId: 5 }),
+        span({ id: "a2", label: "FraudCheck", startedEventId: 9 }),
+        span({
+          id: "a3",
+          label: "Charge",
+          startedEventId: 13,
+          status: "failed",
+        }),
+        span({ id: "a4", label: "Receipt", startedEventId: 17 }),
+      ],
+      [
+        span({ id: "b1", label: "Validate", startedEventId: 5 }),
+        span({ id: "b2", label: "Charge", startedEventId: 11 }),
+        span({ id: "b3", label: "Receipt", startedEventId: 17 }),
+      ],
+    );
+
+    expect(
+      rows.map((r) => [
+        r.kind,
+        r.current?.label ?? null,
+        r.baseline?.label ?? null,
+      ]),
+    ).toEqual([
+      ["match", "Validate", "Validate"],
+      ["only-current", "FraudCheck", null],
+      ["status-diff", "Charge", "Charge"],
+      ["match", "Receipt", "Receipt"],
+    ]);
+  });
+
+  it("compares Timers by summary or exact timerMs rather than sequence labels", () => {
+    const differentWait = alignRunSpans(
+      [
+        span({
+          id: "t1",
+          kind: "timer",
+          label: "Timer: 1",
+          startedEventId: 5,
+          status: "fired",
+          timerMs: 30_000,
+        }),
+      ],
+      [
+        span({
+          id: "t2",
+          kind: "timer",
+          label: "Timer: 1",
+          startedEventId: 5,
+          status: "fired",
+          timerMs: 300_000,
+        }),
+      ],
+    );
+
+    expect(differentWait.map((r) => r.kind)).toEqual(["diverged"]);
+
+    const sameWaitDifferentLabel = alignRunSpans(
+      [
+        span({
+          id: "t1",
+          kind: "timer",
+          label: "Timer: 1",
+          startedEventId: 5,
+          status: "fired",
+          timerMs: 30_000,
+        }),
+        span({
+          id: "t2",
+          kind: "timer",
+          label: "Timer: 2",
+          startedEventId: 9,
+          status: "fired",
+          timerMs: 60_000,
+          userSummary: "Wait for review",
+        }),
+      ],
+      [
+        span({
+          id: "b1",
+          kind: "timer",
+          label: "Timer: 4",
+          startedEventId: 5,
+          status: "fired",
+          timerMs: 30_000,
+        }),
+        span({
+          id: "b2",
+          kind: "timer",
+          label: "Timer: 5",
+          startedEventId: 9,
+          status: "fired",
+          timerMs: 120_000,
+          userSummary: "Wait for review",
+        }),
+      ],
+    );
+
+    expect(sameWaitDifferentLabel.map((r) => r.kind)).toEqual([
+      "match",
+      "match",
+    ]);
+  });
+});

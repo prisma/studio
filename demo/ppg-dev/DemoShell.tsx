@@ -80,6 +80,7 @@ export function DemoApp(props: {
   hasDatabase: boolean;
   seededAt?: string;
   streamsUrl?: string;
+  temporalUrl?: string;
 }) {
   const {
     adapter,
@@ -90,6 +91,7 @@ export function DemoApp(props: {
     hasDatabase,
     seededAt,
     streamsUrl,
+    temporalUrl,
   } = props;
   const llm: StudioLlm | undefined = aiEnabled
     ? async (request) => {
@@ -187,6 +189,7 @@ export function DemoApp(props: {
           hasDatabase={hasDatabase}
           llm={llm}
           streamsUrl={streamsUrl}
+          temporalUrl={temporalUrl}
         />
       </main>
     </div>
