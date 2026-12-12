@@ -494,4 +494,82 @@ describe("postgresjs executor", () => {
       }),
     ]);
   });
+
+  it("rewrites the server's fatal unrecognized-configuration-parameter error into plain words", async () => {
+    // PRS-1367: postgres.js connects lazily on the first query, so an unknown
+    // runtime configuration parameter from the connection string's query
+    // string surfaces here as a FATAL driver error on that query.
+    const { postgresjs, unsafe } = createPostgresJsMock();
+
+    unsafe.mockRejectedValue(
+      Object.assign(
+        new Error('unrecognized configuration parameter "schema"'),
+        {
+          name: "PostgresError",
+          severity: "FATAL",
+          code: "42704",
+        },
+      ),
+    );
+
+    const executor = createPostgresJSExecutor(postgresjs);
+    const [error] = await executor.execute({ parameters: [], sql: "select 1" });
+
+    expect(error?.message).toBe(
+      'The PostgreSQL server rejected the connection: unrecognized configuration parameter "schema". ' +
+        '"schema" is not a server setting; it most likely comes from the query string of the connection string. ' +
+        "Remove it from the connection string.",
+    );
+    expect((error as Error & { severity?: string }).severity).toBe("FATAL");
+  });
+
+  it("rewrites the unrecognized-configuration-parameter error in transactions too", async () => {
+    const { postgresjs } = createPostgresJsMock({
+      beginImpl: () =>
+        Promise.reject(
+          Object.assign(
+            new Error('unrecognized configuration parameter "pool_timeout"'),
+            { name: "PostgresError", severity: "FATAL", code: "42704" },
+          ),
+        ),
+    });
+    const executor = createPostgresJSExecutor(postgresjs);
+
+    if (!executor.executeTransaction) {
+      throw new Error(
+        "Expected postgresjs executor to expose executeTransaction",
+      );
+    }
+
+    const [error] = await executor.executeTransaction([
+      { parameters: [], sql: "select 1" },
+    ]);
+
+    expect(error?.message).toContain(
+      'unrecognized configuration parameter "pool_timeout"',
+    );
+    expect(error?.message).toContain("Remove it from the connection string.");
+  });
+
+  it("leaves in-session unrecognized-configuration-parameter errors untouched", async () => {
+    // `set some_unknown_setting = 1` in the SQL editor fails in-session with
+    // severity ERROR; the driver message (with its position) is then the
+    // right thing to show.
+    const { postgresjs, unsafe } = createPostgresJsMock();
+
+    const driverError = Object.assign(
+      new Error('unrecognized configuration parameter "foo"'),
+      { name: "PostgresError", severity: "ERROR", code: "42704" },
+    );
+    unsafe.mockRejectedValue(driverError);
+
+    const executor = createPostgresJSExecutor(postgresjs);
+    const [error] = await executor.execute({
+      parameters: [],
+      sql: "set foo = 1",
+    });
+
+    expect(error).toBe(driverError);
+    expect(error?.message).toBe('unrecognized configuration parameter "foo"');
+  });
 });

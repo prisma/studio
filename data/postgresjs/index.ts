@@ -36,6 +36,47 @@ const TEXT_PRESERVING_TEMPORAL_HANDLER = Symbol(
 
 type TemporalColumnKind = "date" | "timestamp";
 
+const UNRECOGNIZED_CONFIGURATION_PARAMETER_PATTERN =
+  /^unrecognized configuration parameter "(?<parameter>.+)"$/;
+
+/**
+ * Rewrites the server's `unrecognized configuration parameter "x"` FATAL
+ * error into plain words. postgres.js forwards unknown query parameters of
+ * the connection string as runtime configuration parameters, and the server
+ * rejects them while establishing the connection — the first query fails
+ * even though it is not the query's fault. Only fatal errors are rewritten:
+ * the same message surfaces as a regular error when raw SQL executes `SET`
+ * on an unknown setting, where the driver message (with its position) is
+ * what belongs in the editor.
+ */
+function explainUnrecognizedConfigurationParameterError(
+  error: unknown,
+): unknown {
+  if (
+    !(error instanceof Error) ||
+    (error as { severity?: unknown }).severity !== "FATAL"
+  ) {
+    return error;
+  }
+
+  const match = UNRECOGNIZED_CONFIGURATION_PARAMETER_PATTERN.exec(
+    error.message,
+  );
+
+  if (!match) {
+    return error;
+  }
+
+  const { parameter } = match.groups as { parameter: string };
+
+  error.message =
+    `The PostgreSQL server rejected the connection: unrecognized configuration parameter "${parameter}". ` +
+    `"${parameter}" is not a server setting; it most likely comes from the query string of the connection string. ` +
+    `Remove it from the connection string.`;
+
+  return error;
+}
+
 export function createPostgresJSExecutor(postgresjs: Sql): Executor {
   preserveTemporalTextOutsideDateRange(postgresjs);
 
@@ -55,7 +96,9 @@ export function createPostgresJSExecutor(postgresjs: Sql): Executor {
 
           return [null, normalizeTemporalResult(result as never)];
         } catch (error: unknown) {
-          return [error as Error];
+          return [
+            explainUnrecognizedConfigurationParameterError(error) as Error,
+          ];
         }
       }
 
@@ -157,7 +200,7 @@ export function createPostgresJSExecutor(postgresjs: Sql): Executor {
         }
         connection?.release();
 
-        return [error as Error];
+        return [explainUnrecognizedConfigurationParameterError(error) as Error];
       } finally {
         if (abortListener) {
           abortSignal?.removeEventListener("abort", abortListener);
@@ -194,7 +237,7 @@ export function createPostgresJSExecutor(postgresjs: Sql): Executor {
 
         return [null, results];
       } catch (error: unknown) {
-        return [error as Error];
+        return [explainUnrecognizedConfigurationParameterError(error) as Error];
       }
     },
 
