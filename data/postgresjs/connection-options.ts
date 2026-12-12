@@ -16,6 +16,29 @@ const SSL_FILE_PARAMETERS = [
 type SslFileParameter = (typeof SSL_FILE_PARAMETERS)[number];
 
 /**
+ * Query parameters that configure the client and are not server settings.
+ * They are removed from the connection string and never sent to the server.
+ *
+ * postgres.js consumes its own options (`sslmode`, `connect_timeout`, ...) and
+ * sends every other query parameter to the server as a runtime setting. That
+ * is how real settings such as `application_name`, `statement_timeout` or
+ * `options=-c search_path=...` reach the server, so unknown parameters are
+ * passed through on purpose. A client-only parameter left in the string makes
+ * the server reject the connection with `unrecognized configuration parameter`.
+ *
+ * - `uselibpqcompat` (node-postgres) chooses between two meanings of
+ *   `sslmode`. With `uselibpqcompat=true` it asks for the libpq meanings,
+ *   which postgres.js and this module already give `sslmode`: `require`
+ *   encrypts without verifying the certificate (unless `sslrootcert` is
+ *   given, which makes it `verify-ca`), and `verify-full` verifies the
+ *   certificate chain and the host name. With any other value node-postgres
+ *   verifies the chain and the host name for every mode except `disable`, so
+ *   that is what Studio does too (see `applyNodePostgresSslMode`). A
+ *   connection string without the flag keeps the libpq meanings.
+ */
+const CLIENT_ONLY_PARAMETERS = ["uselibpqcompat"] as const;
+
+/**
  * The `sslmode` values accepted by libpq.
  */
 const SSL_MODES = [
@@ -33,6 +56,40 @@ function isSslMode(value: string): value is SslMode {
   return (SSL_MODES as readonly string[]).includes(value);
 }
 
+/**
+ * The `sslmode` values node-postgres treats as `verify-full` unless
+ * `uselibpqcompat=true`.
+ */
+const NODE_POSTGRES_VERIFY_FULL_MODES: readonly string[] = [
+  "allow",
+  "prefer",
+  "require",
+  "verify-ca",
+];
+
+/**
+ * Gives `sslmode` its node-postgres meaning when `uselibpqcompat` is present
+ * with any value but `true` (node-postgres reads the last occurrence and
+ * compares it with "true" exactly): every mode except `disable` verifies the
+ * certificate chain and the host name.
+ */
+function applyNodePostgresSslMode(parameters: URLSearchParams): void {
+  const libpqCompat = parameters.getAll("uselibpqcompat").at(-1);
+
+  if (libpqCompat === undefined || libpqCompat === "true") {
+    return;
+  }
+
+  const sslMode = parameters.getAll("sslmode").at(-1);
+
+  if (
+    sslMode !== undefined &&
+    NODE_POSTGRES_VERIFY_FULL_MODES.includes(sslMode)
+  ) {
+    parameters.set("sslmode", "verify-full");
+  }
+}
+
 export interface PostgresJSSslOptions {
   ca?: string;
   cert?: string;
@@ -44,7 +101,8 @@ export interface PostgresJSSslOptions {
 
 export interface PostgresJSConnectionConfig {
   /**
-   * The connection string with client-side SSL parameters removed so
+   * The connection string with client-side SSL parameters and client-only
+   * parameters (such as `uselibpqcompat`) removed so
    * postgres.js does not forward them to the server.
    */
   connectionString: string;
@@ -64,10 +122,11 @@ export interface PostgresJSConnectionConfigDependencies {
  * consuming the standard libpq SSL parameters (`sslrootcert`, `sslcert`,
  * `sslkey`, `sslpassword`, and `sslmode` when needed) client-side instead of
  * letting postgres.js forward them to the server as runtime configuration
- * parameters.
+ * parameters. Client-only parameters such as `uselibpqcompat` are removed as
+ * well (see `CLIENT_ONLY_PARAMETERS`).
  *
- * Connection strings without client-side SSL file parameters are returned
- * unchanged; postgres.js already consumes `sslmode` on its own.
+ * Connection strings without such parameters are returned unchanged;
+ * postgres.js already consumes `sslmode` on its own.
  */
 export function createPostgresJSConnectionConfig(
   connectionString: string,
@@ -76,16 +135,32 @@ export function createPostgresJSConnectionConfig(
   const readFile =
     dependencies.readFile ?? ((path: string) => readFileSync(path, "utf8"));
 
+  // Match postgres.js, which parses connection strings with `new URL`.
+  const queryEnd = connectionString.includes("#")
+    ? connectionString.indexOf("#")
+    : connectionString.length;
   const questionMarkIndex = connectionString.indexOf("?");
 
-  if (questionMarkIndex === -1) {
+  if (questionMarkIndex === -1 || questionMarkIndex > queryEnd) {
     return { connectionString, options: {} };
   }
 
   const base = connectionString.slice(0, questionMarkIndex);
+  const suffix = connectionString.slice(queryEnd);
   const parameters = new URLSearchParams(
-    connectionString.slice(questionMarkIndex + 1),
+    connectionString.slice(questionMarkIndex + 1, queryEnd),
   );
+
+  applyNodePostgresSslMode(parameters);
+
+  let removedClientOnlyParameter = false;
+
+  for (const parameter of CLIENT_ONLY_PARAMETERS) {
+    if (parameters.has(parameter)) {
+      parameters.delete(parameter);
+      removedClientOnlyParameter = true;
+    }
+  }
 
   const sslFileValues = new Map<SslFileParameter, string>();
 
@@ -99,7 +174,16 @@ export function createPostgresJSConnectionConfig(
   }
 
   if (sslFileValues.size === 0) {
-    return { connectionString, options: {} };
+    if (!removedClientOnlyParameter) {
+      return { connectionString, options: {} };
+    }
+
+    const remainingQuery = parameters.toString();
+
+    return {
+      connectionString: `${remainingQuery ? `${base}?${remainingQuery}` : base}${suffix}`,
+      options: {},
+    };
   }
 
   for (const parameter of SSL_FILE_PARAMETERS) {
@@ -130,9 +214,9 @@ export function createPostgresJSConnectionConfig(
   }
 
   const remainingQuery = parameters.toString();
-  const strippedConnectionString = remainingQuery
-    ? `${base}?${remainingQuery}`
-    : base;
+  const strippedConnectionString = `${
+    remainingQuery ? `${base}?${remainingQuery}` : base
+  }${suffix}`;
 
   if (sslMode === "disable") {
     return {
@@ -187,11 +271,15 @@ export function createPostgresJSConnectionConfig(
   if (sslMode === "verify-full" || useSystemTrustStore) {
     // libpq forces verify-full when sslrootcert=system.
     ssl.rejectUnauthorized = true;
-  } else if (sslMode === "verify-ca" || ssl.ca !== undefined) {
+  } else if (ssl.ca !== undefined) {
     // Verify the certificate chain but not the host name. Providing a root
     // certificate upgrades sslmode=require to verify-ca, matching libpq.
     ssl.rejectUnauthorized = true;
     ssl.checkServerIdentity = () => undefined;
+  } else if (sslMode === "verify-ca") {
+    // Match postgres.js, which verifies sslmode=verify-ca against the system
+    // trust store when no root certificate is given.
+    ssl.rejectUnauthorized = true;
   } else {
     // sslmode=require (or no sslmode): encrypt without verification.
     ssl.rejectUnauthorized = false;
