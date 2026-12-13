@@ -6,7 +6,10 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { Navigation } from "./Navigation";
-import { TABLE_GRID_FOCUS_REQUEST_UI_STATE_KEY } from "./navigation-ui-state";
+import {
+  SERVICE_LOCATIONS_UI_STATE_KEY,
+  TABLE_GRID_FOCUS_REQUEST_UI_STATE_KEY,
+} from "./navigation-ui-state";
 
 let isDarkMode = false;
 
@@ -19,12 +22,25 @@ interface NavigationMockValue {
   schemaParam: string;
   setSchemaParam: () => Promise<URLSearchParams>;
   setTableParam: () => Promise<URLSearchParams>;
+  searchParam?: string;
+  sortParam?: string | null;
   streamParam: string | null;
-  viewParam: "table" | "schema" | "queries" | "console" | "sql" | "stream";
+  temporalSectionParam?: string | null;
+  temporalRunParam?: string | null;
+  temporalWfParam?: string | null;
+  viewParam:
+    | "table"
+    | "schema"
+    | "queries"
+    | "console"
+    | "sql"
+    | "stream"
+    | "temporal";
 }
 
 interface IntrospectionMockValue {
   data: {
+    databaseName?: string;
     schemas: Record<string, { name: string; tables: Record<string, unknown> }>;
   };
   errorState?: {
@@ -57,13 +73,35 @@ interface StreamsMockValue {
 }
 
 interface StudioMockValue {
+  adapter: { capabilities: { sqlDialect: "mysql" | "postgresql" | "sqlite" } };
+  databaseLabel?: string | null;
   hasDatabase: boolean;
   isDarkMode: boolean;
   hasQueryInsights: boolean;
   navigationWidth: number;
   setNavigationWidth: (width: number) => void;
+  temporalUrl?: string;
 }
 
+interface TemporalWorkflowsMockValue {
+  data?: {
+    countsByStatus: Record<string, number>;
+    executions: Array<{
+      runId: string;
+      startTime: string;
+      status: string;
+      workflowId: string;
+      workflowType: string;
+    }>;
+  };
+}
+
+const postgresAdapter = {
+  capabilities: { sqlDialect: "postgresql" as const },
+};
+const useTemporalWorkflowsMock = vi.fn<() => TemporalWorkflowsMockValue>(
+  () => ({}),
+);
 const useNavigationMock = vi.fn<() => NavigationMockValue>();
 const useIntrospectionMock = vi.fn<() => IntrospectionMockValue>();
 const useStreamsMock = vi.fn<() => StreamsMockValue>();
@@ -88,6 +126,24 @@ vi.mock("../hooks/use-migrations", () => ({
 
 vi.mock("../hooks/use-streams", () => ({
   useStreams: () => useStreamsMock(),
+}));
+
+const useTemporalAttentionMock = vi.fn<() => Record<string, unknown>>(
+  () => ({}),
+);
+
+vi.mock("../hooks/use-temporal", () => ({
+  useTemporalAttention: () => useTemporalAttentionMock(),
+  useTemporalCapabilities: () => ({
+    data: {
+      nativeListOrder: "newest-first",
+      supportsAdminApi: true,
+      supportsSchedules: true,
+    },
+  }),
+  useTemporalNamespaceDetail: () => ({ data: undefined, isLoading: false }),
+  useTemporalNamespaces: () => ({ data: [{ name: "default" }] }),
+  useTemporalWorkflowCounts: () => useTemporalWorkflowsMock(),
 }));
 
 vi.mock("../hooks/use-navigation-table-list", () => ({
@@ -262,6 +318,66 @@ function pointerEvent(type: string, options: { clientX: number }) {
   });
 }
 
+function mockNavigation(overrides: Partial<NavigationMockValue> = {}) {
+  useNavigationMock.mockReturnValue({
+    createUrl(values: Record<string, string>) {
+      return `#${Object.entries(values)
+        .map(([key, value]) => `${key}=${value}`)
+        .join("&")}`;
+    },
+    metadata: {
+      activeTable: { name: "organizations", schema: "public" },
+      isFetching: false,
+    },
+    schemaParam: "public",
+    setSchemaParam: vi.fn(() => Promise.resolve(new URLSearchParams())),
+    setTableParam: vi.fn(() => Promise.resolve(new URLSearchParams())),
+    streamParam: null,
+    viewParam: "table",
+    ...overrides,
+  });
+}
+
+function mockStudio(overrides: Partial<StudioMockValue> = {}) {
+  useStudioMock.mockImplementation(() => ({
+    adapter: postgresAdapter,
+    hasDatabase: true,
+    hasQueryInsights: false,
+    isDarkMode,
+    navigationWidth: 192,
+    setNavigationWidth: setNavigationWidthMock,
+    ...overrides,
+  }));
+}
+
+function renderNavigation() {
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+
+  act(() => {
+    root.render(<Navigation />);
+  });
+
+  return {
+    container,
+    unmount: () => {
+      act(() => {
+        root.unmount();
+      });
+      container.remove();
+    },
+  };
+}
+
+function getServiceLinks(container: HTMLElement) {
+  return Array.from(
+    container.querySelectorAll<HTMLAnchorElement>(
+      'nav[aria-label="Data services"] a',
+    ),
+  );
+}
+
 function getSearchBlock(
   container: HTMLElement,
   blockKey: "streams" | "tables",
@@ -276,12 +392,14 @@ describe("Navigation", () => {
     isDarkMode = false;
     openCommandPaletteMock.mockReset();
     useHasMigrationHistoryMock.mockReturnValue(false);
+    useTemporalWorkflowsMock.mockReturnValue({});
     setNavigationWidthMock.mockReset();
     refetchIntrospectionMock.mockReset();
     refetchStreamsMock.mockReset();
     refetchIntrospectionMock.mockResolvedValue(undefined);
     refetchStreamsMock.mockResolvedValue(undefined);
     useStudioMock.mockImplementation(() => ({
+      adapter: postgresAdapter,
       hasDatabase: true,
       hasQueryInsights: false,
       isDarkMode,
@@ -411,63 +529,50 @@ describe("Navigation", () => {
     container.remove();
   });
 
-  it("keeps sticky sidebar headers from sliding over each other", () => {
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
+  it("scrolls only the object list, so the scope picker and views stay on screen", () => {
+    const { container, unmount } = renderNavigation();
 
-    act(() => {
-      root.render(<Navigation />);
-    });
+    const tableList = container.querySelector('nav[aria-label="Tables"]');
+    expect(tableList?.className).toContain("overflow-y-auto");
 
-    // The schema picker sits above the scrolling lists; only section headings stick.
-    const schemaPicker = container
-      .querySelector('[role="combobox"]')
-      ?.closest("div.px-4");
+    const schemaPicker = container.querySelector('[role="combobox"]');
+    const views = container.querySelector('nav[aria-label="Postgres views"]');
     expect(schemaPicker).not.toBeNull();
-    expect(schemaPicker?.className).not.toContain("sticky");
+    expect(views).not.toBeNull();
+    expect(tableList?.contains(schemaPicker)).toBe(false);
+    expect(tableList?.contains(views)).toBe(false);
+    expect(views?.className).not.toContain("overflow-y-auto");
 
-    // Sticky headings are opaque, so the list scrolling under them never shows through.
-    const stickyHeadings = [
-      ...container.querySelectorAll<HTMLElement>(".sticky.top-0"),
-    ];
-    expect(stickyHeadings.length).toBeGreaterThan(0);
-    for (const heading of stickyHeadings) {
-      expect(heading.className).toContain("bg-sidebar");
-      expect(heading.className).not.toContain("backdrop-blur");
-    }
+    // Headings sit outside the scrolling list, so none of them needs to stick.
+    expect(container.querySelectorAll(".sticky.top-0")).toHaveLength(0);
 
-    act(() => {
-      root.unmount();
-    });
-    container.remove();
+    unmount();
   });
 
-  it("keeps the Studio views visible while the table list scrolls", () => {
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
+  it("scrolls the list, not the sidebar, to show the open table", () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+      function (this: HTMLElement) {
+        const top =
+          this.getAttribute("data-item-key") === "public.organizations"
+            ? 300
+            : 100;
+        const height = this.getAttribute("aria-label") === "Tables" ? 100 : 30;
 
-    act(() => {
-      root.render(<Navigation />);
-    });
-
-    const lists = container.querySelector(
-      '[data-testid="navigation-scroll-area"]',
+        return new DOMRect(0, top, 160, height);
+      },
     );
 
-    expect(lists?.className.split(/\s+/)).toEqual(
-      expect.arrayContaining(["overflow-y-auto", "flex-1"]),
+    const { container, unmount } = renderNavigation();
+    const tableList = container.querySelector('nav[aria-label="Tables"]');
+    const sidebar = container.querySelector(
+      '[data-testid="studio-navigation"]',
     );
-    expect(lists?.contains(getSearchBlock(container, "tables"))).toBe(true);
-    expect(container.querySelector('nav[aria-label="Studio"]')).not.toBeNull();
-    expect(lists?.querySelector('nav[aria-label="Studio"]')).toBeNull();
-    expect(lists?.querySelector('[role="combobox"]')).toBeNull();
 
-    act(() => {
-      root.unmount();
-    });
-    container.remove();
+    expect(tableList?.scrollTop).toBe(130);
+    expect(sidebar?.scrollTop).toBe(0);
+
+    unmount();
+    vi.restoreAllMocks();
   });
 
   it("keeps the colour mark and turns the Prisma wordmark white when Studio is dark", () => {
@@ -582,8 +687,231 @@ describe("Navigation", () => {
     container.remove();
   });
 
+  describe("connected database", () => {
+    function renderNavigation(args: {
+      databaseLabel?: string | null;
+      databaseName?: string;
+      hasResolvedIntrospection?: boolean;
+      schemas?: Record<string, string[]>;
+    }) {
+      const setSchemaParam = vi.fn(() =>
+        Promise.resolve(new URLSearchParams()),
+      );
+      const setTableParam = vi.fn(() => Promise.resolve(new URLSearchParams()));
+      const schemas = Object.fromEntries(
+        Object.entries(args.schemas ?? { public: [] }).map(
+          ([schema, tables]) => [
+            schema,
+            {
+              name: schema,
+              tables: Object.fromEntries(
+                tables.map((table) => [
+                  table,
+                  { columns: {}, name: table, schema },
+                ]),
+              ),
+            },
+          ],
+        ),
+      );
+
+      useNavigationMock.mockReturnValue({
+        createUrl: () => "#",
+        metadata: {
+          activeTable: { name: "organizations", schema: "public" },
+          isFetching: false,
+        },
+        schemaParam: "public",
+        setSchemaParam,
+        setTableParam,
+        streamParam: null,
+        viewParam: "table",
+      });
+      useStudioMock.mockImplementation(() => ({
+        adapter: postgresAdapter,
+        databaseLabel: args.databaseLabel ?? null,
+        hasDatabase: true,
+        hasQueryInsights: false,
+        isDarkMode,
+        navigationWidth: 192,
+        setNavigationWidth: setNavigationWidthMock,
+      }));
+      useIntrospectionMock.mockReturnValue({
+        data: {
+          databaseName: args.databaseName,
+          schemas,
+        },
+        errorState: null,
+        hasResolvedIntrospection: args.hasResolvedIntrospection ?? true,
+        isFetching: false,
+        isRefetching: false,
+        refetch: refetchIntrospectionMock,
+      });
+
+      const container = document.createElement("div");
+      document.body.appendChild(container);
+      const root = createRoot(container);
+
+      act(() => {
+        root.render(<Navigation />);
+      });
+
+      return {
+        container,
+        setSchemaParam,
+        setTableParam,
+        cleanup: () => {
+          act(() => {
+            root.unmount();
+          });
+          container.remove();
+        },
+      };
+    }
+
+    const databaseRow = (container: HTMLElement) =>
+      container.querySelector<HTMLElement>('[data-testid="studio-database"]');
+    const databaseLabel = (container: HTMLElement) =>
+      container.querySelector('[data-testid="studio-database-label"]')
+        ?.textContent;
+
+    it("names the connected database above the schema picker", () => {
+      const { container, cleanup } = renderNavigation({
+        databaseName: "app_dev",
+      });
+      const row = databaseRow(container);
+      const picker = container.querySelector('[role="combobox"]');
+      const heading = container.querySelector(
+        '[data-testid="studio-database-heading"]',
+      );
+      const tablesHeading = Array.from(container.querySelectorAll("h2")).find(
+        (element) => element.textContent === "Tables",
+      );
+
+      // A heading in the same type as the sidebar's "Tables" heading, with the
+      // name on its own line underneath.
+      expect(heading?.textContent).toBe("Database");
+      // The same element and level as "Tables", so screen readers list it.
+      expect(heading?.tagName).toBe(tablesHeading?.tagName);
+      expect(heading?.tagName).toBe("H2");
+      expect(heading?.className).toBe(tablesHeading?.className);
+      expect(row?.textContent).toBe("app_dev");
+      expect(heading && row ? heading.contains(row) : true).toBe(false);
+      expect(
+        heading && row
+          ? heading.compareDocumentPosition(row) &
+              Node.DOCUMENT_POSITION_FOLLOWING
+          : 0,
+      ).toBeTruthy();
+      expect(databaseLabel(container)).toBe("app_dev");
+      expect(picker?.textContent).toContain("Schema:");
+      // The database comes first, then the schema picker.
+      expect(
+        row && picker
+          ? row.compareDocumentPosition(picker) &
+              Node.DOCUMENT_POSITION_FOLLOWING
+          : 0,
+      ).toBeTruthy();
+
+      cleanup();
+    });
+
+    it("shows the embedding host's label instead of the introspected name", () => {
+      const { container, cleanup } = renderNavigation({
+        databaseLabel: "Acme / production",
+        databaseName: "postgres",
+      });
+
+      expect(databaseLabel(container)).toBe("Acme / production");
+
+      cleanup();
+    });
+
+    it("puts the database name first for a host:port/database label", () => {
+      const { container, cleanup } = renderNavigation({
+        databaseLabel: "localhost:51214/template1",
+        databaseName: "template1",
+      });
+
+      // The sidebar truncates from the end, so the part that differs leads.
+      expect(databaseLabel(container)).toBe("template1 · localhost:51214");
+
+      cleanup();
+    });
+
+    it("is plain text that keyboard users can still reach, not a button", () => {
+      const { container, cleanup } = renderNavigation({
+        databaseName: "app_dev",
+      });
+      const row = databaseRow(container)!;
+
+      expect(row.tagName).toBe("DIV");
+      expect(row.getAttribute("role")).toBeNull();
+      expect(row.querySelector("button")).toBeNull();
+      expect(row.closest("button")).toBeNull();
+      expect(row.tabIndex).toBe(0);
+
+      cleanup();
+    });
+
+    it("keeps Enter and arrow keys from reaching the table view's grid keys", () => {
+      const { container, cleanup } = renderNavigation({
+        databaseName: "app_dev",
+      });
+      const row = databaseRow(container)!;
+
+      for (const key of ["Enter", "F2", "ArrowDown", "ArrowRight"]) {
+        const event = new KeyboardEvent("keydown", {
+          bubbles: true,
+          cancelable: true,
+          key,
+        });
+        act(() => {
+          row.dispatchEvent(event);
+        });
+        expect(event.defaultPrevented).toBe(true);
+      }
+
+      // Tab still moves focus on, and shortcuts still reach the page.
+      for (const init of [{ key: "Tab" }, { key: "k", metaKey: true }]) {
+        const event = new KeyboardEvent("keydown", {
+          bubbles: true,
+          cancelable: true,
+          ...init,
+        });
+        act(() => {
+          row.dispatchEvent(event);
+        });
+        expect(event.defaultPrevented).toBe(false);
+      }
+
+      cleanup();
+    });
+
+    it("shows only the schema picker when the database has no name to report", () => {
+      const { container, cleanup } = renderNavigation({});
+
+      expect(databaseRow(container)).toBeNull();
+      expect(container.querySelector('[role="combobox"]')).not.toBeNull();
+
+      cleanup();
+    });
+
+    it("does not name a database from placeholder data after a failed first load", () => {
+      const { container, cleanup } = renderNavigation({
+        databaseName: "stale",
+        hasResolvedIntrospection: false,
+      });
+
+      expect(databaseRow(container)).toBeNull();
+
+      cleanup();
+    });
+  });
+
   it("hides schema and table navigation when the session has no database", () => {
     useStudioMock.mockImplementation(() => ({
+      adapter: postgresAdapter,
       hasDatabase: false,
       hasQueryInsights: false,
       isDarkMode,
@@ -651,6 +979,7 @@ describe("Navigation", () => {
     withoutQueriesContainer.remove();
 
     useStudioMock.mockImplementation(() => ({
+      adapter: postgresAdapter,
       hasDatabase: true,
       hasQueryInsights: true,
       isDarkMode,
@@ -684,7 +1013,7 @@ describe("Navigation", () => {
 
     const studioLinks = Array.from(
       container.querySelectorAll<HTMLAnchorElement>(
-        'nav[aria-label="Studio"] a',
+        'nav[aria-label="Postgres views"] a',
       ),
     ).map((link) => link.textContent?.trim());
 
@@ -751,6 +1080,7 @@ describe("Navigation", () => {
 
   it("preserves selected schema when navigating between Studio views", () => {
     useStudioMock.mockImplementation(() => ({
+      adapter: postgresAdapter,
       hasDatabase: true,
       hasQueryInsights: true,
       isDarkMode,
@@ -785,7 +1115,7 @@ describe("Navigation", () => {
     const studioLinksByText = new Map(
       Array.from(
         container.querySelectorAll<HTMLAnchorElement>(
-          'nav[aria-label="Studio"] a',
+          'nav[aria-label="Postgres views"] a',
         ),
       ).map((link) => [link.textContent?.trim(), link.getAttribute("href")]),
     );
@@ -973,34 +1303,349 @@ describe("Navigation", () => {
     container.remove();
   });
 
-  it("renders a Streams section beneath the Tables list", () => {
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-
-    act(() => {
-      root.render(<Navigation />);
+  it("shows no service switcher when one service is connected", () => {
+    useStreamsMock.mockReturnValue({
+      hasStreamsServer: false,
+      isError: false,
+      isLoading: false,
+      streams: [],
     });
 
-    const headings = [...container.querySelectorAll("h2")].map((heading) =>
-      heading.textContent?.trim(),
-    );
+    const { container, unmount } = renderNavigation();
 
-    expect(headings.indexOf("Tables")).toBeGreaterThan(-1);
-    expect(headings.indexOf("Streams")).toBeGreaterThan(
-      headings.indexOf("Tables"),
-    );
+    expect(
+      container.querySelector('nav[aria-label="Data services"]'),
+    ).toBeNull();
+    expect(container.textContent).toContain("Tables");
 
-    const streamsNav = container.querySelector('nav[aria-label="Streams"]');
+    unmount();
+  });
 
-    expect(streamsNav).not.toBeNull();
-    expect(streamsNav?.textContent).toContain("audit-log");
-    expect(streamsNav?.textContent).toContain("prisma-wal");
+  it("lists every connected service in the switcher and marks the open one", () => {
+    mockStudio({ temporalUrl: "/api/temporal" });
 
-    act(() => {
-      root.unmount();
+    const { container, unmount } = renderNavigation();
+    const serviceLinks = getServiceLinks(container);
+
+    expect(serviceLinks.map((link) => link.textContent)).toEqual([
+      "Postgres",
+      "Streams",
+      "Temporal",
+    ]);
+    expect(
+      serviceLinks.map((link) => link.getAttribute("aria-current")),
+    ).toEqual(["page", null, null]);
+
+    unmount();
+  });
+
+  it("names the database service after the connected engine", () => {
+    mockStudio({ adapter: { capabilities: { sqlDialect: "mysql" } } });
+
+    const { container, unmount } = renderNavigation();
+
+    expect(getServiceLinks(container)[0]?.textContent).toBe("MySQL");
+
+    unmount();
+  });
+
+  it("shows only the open service's scope, views, and objects", () => {
+    mockStudio({ temporalUrl: "/api/temporal" });
+
+    const database = renderNavigation();
+
+    expect(
+      database.container.querySelector('nav[aria-label="Tables"]'),
+    ).not.toBeNull();
+    expect(database.container.textContent).toContain("Visualizer");
+    expect(database.container.textContent).not.toContain("audit-log");
+    expect(database.container.textContent).not.toContain("Schedules");
+    database.unmount();
+
+    mockNavigation({ streamParam: "prisma-wal", viewParam: "stream" });
+    const streams = renderNavigation();
+
+    expect(
+      streams.container.querySelector('nav[aria-label="Streams"]')?.textContent,
+    ).toContain("audit-log");
+    expect(
+      streams.container.querySelector('nav[aria-label="Tables"]'),
+    ).toBeNull();
+    expect(streams.container.textContent).not.toContain("Visualizer");
+    expect(
+      streams.container.querySelector('button[aria-label="Schema"]'),
+    ).toBeNull();
+    expect(
+      getServiceLinks(streams.container).map((link) =>
+        link.getAttribute("aria-current"),
+      ),
+    ).toEqual([null, "page", null]);
+    streams.unmount();
+
+    mockNavigation({ viewParam: "temporal" });
+    const temporal = renderNavigation();
+
+    expect(temporal.container.textContent).toContain("Schedules");
+    expect(temporal.container.textContent).toContain("Needs Attention");
+    expect(temporal.container.textContent).not.toContain("Recent Runs");
+    expect(temporal.container.textContent).not.toContain("Workflow IDs");
+    expect(
+      temporal.container.querySelector('nav[aria-label="Tables"]'),
+    ).toBeNull();
+    expect(temporal.container.textContent).not.toContain("audit-log");
+    temporal.unmount();
+  });
+
+  it("links each service to its last location, or to its start page", () => {
+    mockStudio({ temporalUrl: "/api/temporal" });
+    uiStateValues.set(SERVICE_LOCATIONS_UI_STATE_KEY, {
+      temporal: "#temporalWf=ord-8490&view=temporal",
     });
-    container.remove();
+
+    const { container, unmount } = renderNavigation();
+
+    expect(
+      getServiceLinks(container).map((link) => link.getAttribute("href")),
+    ).toEqual([
+      "#schemaParam=public&viewParam=table",
+      "#streamParam=audit-log&viewParam=stream",
+      "#temporalWf=ord-8490&view=temporal",
+    ]);
+
+    unmount();
+  });
+
+  it("marks failed workflows on the Temporal service while another service is open", () => {
+    mockStudio({ temporalUrl: "/api/temporal" });
+    useTemporalWorkflowsMock.mockReturnValue({
+      data: { countsByStatus: { Failed: 2 }, executions: [] },
+    });
+
+    const database = renderNavigation();
+    const temporalLink = getServiceLinks(database.container)[2];
+
+    expect(temporalLink?.textContent).toBe("Temporal2 failed workflows");
+    expect(temporalLink?.getAttribute("title")).toBe(
+      "Temporal: 2 failed workflows",
+    );
+    database.unmount();
+
+    mockNavigation({ viewParam: "temporal" });
+    const temporal = renderNavigation();
+
+    expect(getServiceLinks(temporal.container)[2]?.textContent).toBe(
+      "Temporal",
+    );
+    temporal.unmount();
+  });
+
+  it("links Temporal lists and the views of Workflows with full URLs", () => {
+    mockStudio({ temporalUrl: "/api/temporal" });
+    mockNavigation({ viewParam: "temporal" });
+    useTemporalWorkflowsMock.mockReturnValue({
+      data: {
+        countsByStatus: { Failed: 1 },
+        executions: [
+          {
+            runId: "run-1",
+            startTime: "2026-11-22T10:00:00.000Z",
+            status: "Failed",
+            workflowId: "ord-8488",
+            workflowType: "ChargeOrder",
+          },
+        ],
+      },
+    });
+
+    const { container, unmount } = renderNavigation();
+    const hrefByText = (text: string) =>
+      Array.from(container.querySelectorAll("a"))
+        .find((link) => link.textContent?.includes(text))
+        ?.getAttribute("href");
+
+    expect(hrefByText("Schedules")).toBe(
+      "#temporalNsParam=default&viewParam=temporal&temporalSectionParam=schedules",
+    );
+    expect(hrefByText("Failed")).toBe(
+      '#temporalNsParam=default&viewParam=temporal&searchParam=ExecutionStatus = "Failed"&temporalSectionParam=workflows',
+    );
+    // The menu holds lists only, not workflows.
+    expect(hrefByText("ord-8488")).toBeUndefined();
+    expect(
+      container
+        .querySelector('[data-testid="navigation-temporal-workflows"]')
+        ?.getAttribute("data-active"),
+    ).toBe("true");
+    const temporalNavLabels = Array.from(
+      container.querySelectorAll('[data-testid="navigation-temporal-block"] a'),
+    ).map((link) => link.textContent ?? "");
+    expect(temporalNavLabels.slice(0, 4)).toEqual([
+      "Workflow Types",
+      "Workflows1",
+      "Needs Attention",
+      "Running",
+    ]);
+    expect(hrefByText("Needs Attention")).toBe(
+      "#temporalNsParam=default&viewParam=temporal&temporalSectionParam=attention",
+    );
+
+    unmount();
+  });
+
+  it("marks the open view instead of Workflows, and Workflows on a workflow page", () => {
+    mockStudio({ temporalUrl: "/api/temporal" });
+    useTemporalWorkflowsMock.mockReturnValue({
+      data: {
+        countsByStatus: {},
+        executions: [
+          {
+            runId: "run-1",
+            startTime: "2026-11-22T10:00:00.000Z",
+            status: "Completed",
+            workflowId: "ord-8490",
+            workflowType: "ChargeOrder",
+          },
+        ],
+      },
+    });
+    const activeLabels = (container: HTMLElement) =>
+      Array.from(container.querySelectorAll('[data-active="true"]')).map(
+        (link) => link.textContent,
+      );
+
+    mockNavigation({
+      searchParam: 'ExecutionStatus = "Running"',
+      viewParam: "temporal",
+    });
+    const savedView = renderNavigation();
+
+    expect(activeLabels(savedView.container)).toEqual(["Running"]);
+    savedView.unmount();
+
+    mockNavigation({ temporalWfParam: "ord-8490", viewParam: "temporal" });
+    const workflow = renderNavigation();
+
+    expect(activeLabels(workflow.container)).toEqual(["Workflows"]);
+    workflow.unmount();
+  });
+
+  it("marks Workflows on a workflow page, also with an older link that names the screen it came from", () => {
+    mockStudio({ temporalUrl: "/api/temporal" });
+    useTemporalWorkflowsMock.mockReturnValue({
+      data: { countsByStatus: {}, executions: [] },
+    });
+    const activeLabels = (container: HTMLElement) =>
+      Array.from(container.querySelectorAll('[data-active="true"]')).map(
+        (link) => link.textContent,
+      );
+
+    for (const section of ["workflow", "workflows", "attention", "recent"]) {
+      mockNavigation({
+        temporalRunParam: "run-1",
+        temporalSectionParam: section,
+        temporalWfParam: "ord-8490",
+        viewParam: "temporal",
+      });
+      const { container, unmount } = renderNavigation();
+
+      expect(activeLabels(container)).toEqual(["Workflows"]);
+      unmount();
+    }
+  });
+
+  it("marks Needs Attention on its own list only", () => {
+    mockStudio({ temporalUrl: "/api/temporal" });
+    useTemporalWorkflowsMock.mockReturnValue({
+      data: { countsByStatus: {}, executions: [] },
+    });
+    const activeLabels = (container: HTMLElement) =>
+      Array.from(container.querySelectorAll('[data-active="true"]')).map(
+        (link) => link.textContent,
+      );
+
+    mockNavigation({
+      temporalSectionParam: "attention",
+      viewParam: "temporal",
+    });
+    const list = renderNavigation();
+
+    expect(activeLabels(list.container)).toEqual(["Needs Attention"]);
+    list.unmount();
+  });
+
+  it("matches saved view sort as well as query and normalizes omitted sort to grid default", () => {
+    mockStudio({ temporalUrl: "/api/temporal" });
+    useTemporalWorkflowsMock.mockReturnValue({
+      data: { countsByStatus: {}, executions: [] },
+    });
+    const activeLabels = (container: HTMLElement) =>
+      Array.from(container.querySelectorAll('[data-active="true"]')).map(
+        (link) => link.textContent,
+      );
+
+    // Changing sort away from the saved view's default sort unmarks the saved view.
+    mockNavigation({
+      searchParam: 'ExecutionStatus = "Running"',
+      sortParam: "WorkflowType:asc",
+      viewParam: "temporal",
+    });
+    const sorted = renderNavigation();
+    expect(activeLabels(sorted.container)).toEqual(["Workflows"]);
+    sorted.unmount();
+
+    // Explicit StartTime:desc matches the grid's default sort for newest-first servers.
+    mockNavigation({
+      searchParam: 'ExecutionStatus = "Running"',
+      sortParam: "StartTime:desc",
+      viewParam: "temporal",
+    });
+    const defaultSorted = renderNavigation();
+    expect(activeLabels(defaultSorted.container)).toEqual(["Running"]);
+    defaultSorted.unmount();
+  });
+
+  it("hides the cached Needs Attention badge outside the Attention view", () => {
+    mockStudio({ temporalUrl: "/api/temporal" });
+    useTemporalWorkflowsMock.mockReturnValue({
+      data: { countsByStatus: {}, executions: [] },
+    });
+    useTemporalAttentionMock.mockReturnValue({
+      data: {
+        items: [
+          {
+            kind: "retrying-activity",
+            runId: "run-1",
+            workflowId: "wf-1",
+          },
+        ],
+      },
+    });
+
+    mockNavigation({
+      temporalSectionParam: "attention",
+      viewParam: "temporal",
+    });
+    const onAttention = renderNavigation();
+    expect(
+      onAttention.container.querySelector(
+        '[data-testid="navigation-temporal-attention"]',
+      )!.textContent,
+    ).toContain("1");
+    onAttention.unmount();
+
+    mockNavigation({
+      temporalSectionParam: "workflows",
+      viewParam: "temporal",
+    });
+    const onWorkflows = renderNavigation();
+    expect(
+      onWorkflows.container.querySelector(
+        '[data-testid="navigation-temporal-attention"]',
+      )!.textContent,
+    ).toBe("Needs Attention");
+    onWorkflows.unmount();
+
+    useTemporalAttentionMock.mockReturnValue({});
   });
 
   it("hides the Streams section when Studio has no streams server configured", () => {
@@ -1077,6 +1722,8 @@ describe("Navigation", () => {
   });
 
   it("supports the same inline search flow for streams as for tables", () => {
+    mockNavigation({ viewParam: "stream" });
+
     const container = document.createElement("div");
     document.body.appendChild(container);
     const root = createRoot(container);
@@ -1163,6 +1810,8 @@ describe("Navigation", () => {
   });
 
   it("refreshes streams from the header action without opening search", () => {
+    mockNavigation({ viewParam: "stream" });
+
     const container = document.createElement("div");
     document.body.appendChild(container);
     const root = createRoot(container);

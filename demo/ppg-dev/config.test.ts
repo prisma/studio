@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { buildDemoConfig, resolveDemoAiEnabled } from "./config";
+import {
+  buildDemoConfig,
+  isDemoStrictModeRequested,
+  resolveDemoAiEnabled,
+  resolveDemoDatabaseLabel,
+  resolveDemoDocumentTitle,
+} from "./config";
 
 describe("buildDemoConfig", () => {
   it("returns the demo config without any Agentation settings", () => {
@@ -56,6 +62,47 @@ describe("buildDemoConfig", () => {
       },
     });
     expect("seededAt" in config).toBe(false);
+  });
+
+  it("passes the database label so the Studio sidebar and tab title can name the database", () => {
+    const config = buildDemoConfig({
+      aiEnabled: false,
+      bootId: "boot-789",
+      databaseEnabled: true,
+      databaseLabel: "localhost:51214/template1",
+    });
+
+    expect(config.database).toEqual({
+      enabled: true,
+      label: "localhost:51214/template1",
+    });
+  });
+
+  it("omits the database label when the demo has no database", () => {
+    const config = buildDemoConfig({
+      aiEnabled: false,
+      bootId: "boot-790",
+      databaseEnabled: false,
+      databaseLabel: "localhost:51214/template1",
+    });
+
+    expect(config.database).toEqual({ enabled: false });
+  });
+
+  it("tells Studio to leave the tab title alone when the demo turns it off", () => {
+    const config = buildDemoConfig({
+      aiEnabled: false,
+      bootId: "boot-791",
+      databaseEnabled: true,
+      databaseLabel: "localhost:51214/template1",
+      documentTitle: false,
+    });
+
+    expect(config.database).toEqual({
+      documentTitle: false,
+      enabled: true,
+      label: "localhost:51214/template1",
+    });
   });
 
   it("allows query insights to be disabled independently from the database", () => {
@@ -138,5 +185,66 @@ describe("resolveDemoAiEnabled", () => {
         envValue: "maybe",
       }),
     ).toBe(true);
+  });
+});
+
+describe("resolveDemoDatabaseLabel", () => {
+  const connectionString =
+    "postgres://postgres:postgres@localhost:51214/template1?sslmode=disable";
+
+  it("cleans the connection URL when no label is configured", () => {
+    expect(resolveDemoDatabaseLabel({ connectionString })).toBe(
+      "localhost:51214/template1",
+    );
+  });
+
+  it("uses a configured label, cleaned like a host-supplied one", () => {
+    const label = resolveDemoDatabaseLabel({
+      connectionString,
+      envValue:
+        "Staging (postgres://admin:s3cr3t@db.example.com:5432/app?api_key=sk_live_123)",
+    });
+
+    expect(label).toBe("Staging (db.example.com:5432/app)");
+    expect(label).not.toContain("s3cr3t");
+    expect(label).not.toContain("sk_live_123");
+  });
+
+  it("passes no label when the configured label is empty, so Studio shows the name the database reports", () => {
+    expect(resolveDemoDatabaseLabel({ connectionString, envValue: "" })).toBe(
+      null,
+    );
+  });
+});
+
+describe("resolveDemoDocumentTitle", () => {
+  it("names the database in the tab title by default", () => {
+    expect(resolveDemoDocumentTitle(undefined)).toBe(true);
+    expect(resolveDemoDocumentTitle("unrecognised")).toBe(true);
+  });
+
+  it("turns the tab title off with a false value, as an embedding host would", () => {
+    expect(resolveDemoDocumentTitle("0")).toBe(false);
+    expect(resolveDemoDocumentTitle("false")).toBe(false);
+  });
+});
+
+describe("isDemoStrictModeRequested", () => {
+  it("is off by default", () => {
+    expect(isDemoStrictModeRequested("")).toBe(false);
+    expect(isDemoStrictModeRequested("?table=users")).toBe(false);
+  });
+
+  it("turns on for truthy strict query values", () => {
+    expect(isDemoStrictModeRequested("?strict=1")).toBe(true);
+    expect(isDemoStrictModeRequested("?strict=true")).toBe(true);
+    expect(isDemoStrictModeRequested("?foo=bar&strict=ON")).toBe(true);
+  });
+
+  it("stays off for falsy or unknown strict query values", () => {
+    expect(isDemoStrictModeRequested("?strict=0")).toBe(false);
+    expect(isDemoStrictModeRequested("?strict=false")).toBe(false);
+    expect(isDemoStrictModeRequested("?strict=")).toBe(false);
+    expect(isDemoStrictModeRequested("?strict=maybe")).toBe(false);
   });
 });

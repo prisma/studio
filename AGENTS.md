@@ -26,6 +26,7 @@ These instructions apply to the `@prisma/studio-core` package.
 - The app is pre-seeded at startup.
 - The demo database is ephemeral and resets when the demo process stops.
 - Seed data lives in `demo/ppg-dev/seed-database.ts` (`seedDatabase`). Add/adjust seed data when needed to reproduce scenarios.
+- To render Studio under `React.StrictMode` (as a Next.js dev host does), open the demo with `?strict=1`, for example `http://localhost:4310/?strict=1#view=sql`. Without it, the demo renders without StrictMode. `<html data-studio-demo-strict-mode>` shows which mode is active.
 - The main demo is Postgres-only. For SQLite-only behaviour, run `pnpm demo:sqlite` (default port 4330, `STUDIO_DEMO_PORT` to change it): Studio with the SQLite adapter over an in-memory `bun:sqlite` database seeded from `demo/sqlite-dev/seed.sql`, or an existing file via `STUDIO_SQLITE_DEMO_DB`. It builds assets once at startup, so restart it after changes. E2E tests that need it start their own copy (see `e2e/sqlite-declared-types.e2e.ts`) or use `STUDIO_SQLITE_E2E_URL`.
 
 ## Important Guardrails
@@ -58,6 +59,7 @@ Before implementing a change, read the relevant architecture documents from `/ar
 - Prefer standard ShadCN components and standard ShadCN composition patterns as much as possible before introducing custom UI markup or styling.
 - If a non-standard UI component or composite is necessary, clearly state that to the user and explain why a standard ShadCN component was not sufficient.
 - Document every approved non-standard UI instance in `Architecture/non-standard-ui.md` in the same change.
+- Do not use Tailwind's `space-x-*`, `space-y-*`, or `divide-*` utilities. Studio's scoped stylesheet cancels them (see `Architecture/temporal.md`, UI Conventions). Use `flex flex-col gap-*` and explicit borders.
 
 ## Tests and feature documentation
 
@@ -66,7 +68,7 @@ Always document new functionality in FEATURES.md. Focus on why it is useful and 
 
 ## Proving a change works
 
-A passing test is only evidence if it would have failed without the change. Before reporting work as done, hold yourself to these rules:
+Every change, however small, ends with evidence that it works. This is a required step, not an optional one: work is not done, and must not be reported as done or pushed for review, until the evidence below exists. A passing test is only evidence if it would have failed without the change. Before reporting work as done, hold yourself to these rules:
 
 - **See it fail first.** Every bug fix and behaviour change needs a test you ran and watched fail before the change, then pass after it. A test that passes both with and without the change proves nothing; say so and write one that does.
 - **Use a real browser for browser behaviour.** happy-dom/jsdom unit tests do not reproduce focus and blur, clipboard paste, modifier-key drags, keystroke timing, scrolling or visibility. Cover those with a Playwright test in `e2e/*.e2e.ts` and run `pnpm test:e2e`. To show it fails without your change, run it against a demo built from `main` with `STUDIO_E2E_URL`.
@@ -74,9 +76,19 @@ A passing test is only evidence if it would have failed without the change. Befo
 - **Don't lean on broken suites.** If tests that cover the area you changed already fail on `main` (for example parts of the heavy table suite), they give no signal. Say so, then fix them or add coverage that runs. Never count them as verification.
 - **Manual checks are checks, not proof.** Driving the demo by hand or with a browser tool is useful, but turn what you verified into an automated test, or report it explicitly as "checked by hand only".
 - **Test every place the code runs.** When you change a shared component (for example `DataGrid`, used by the table view and the SQL view), check each view that uses it.
+- **Reproduce on the database where the bug lives.** The demo only runs Postgres, and adapters behave differently (SQLite type affinity, Postgres-only fallbacks). For a bug in shared `data/` code, check each dialect, and reproduce non-Postgres cases in a real-database data test (`node:sqlite`, PGlite, or MySQL) rather than counting a Postgres demo run as proof either way.
 - **Keep demo data clean.** If verification stages edits, discard them. Never press Save on data you did not intend to change.
 - **Review dependency changes.** Adding or upgrading a package can re-resolve unrelated versions in `pnpm-lock.yaml`. Read the lockfile diff and report any unrelated version changes instead of letting them slip into the change.
-- **Report the evidence honestly.** When you finish, list what is proven by a test that failed first, what was only checked by hand, and what is not covered (other views, browsers, operating systems, light and dark mode, screen readers).
+- **Lint the whole repo.** Run `pnpm lint` on the whole repository, not only the files you touched, and confirm it reports 0 errors before you report done or push. Test files (`*.test.ts(x)`, `e2e/*.e2e.ts`) count as changed files: lint, type-check and review them like source.
+- **A PR isn't done until CI is green.** The `ci` workflow (`typecheck`, `lint`, `test`, `build`, `test (mysql)`) runs on every PR. Local runs don't replace it: link the green run, and if a check is red, fix it rather than explaining it away. Don't add lint warnings; the `lint` check caps them, and if you fix some, lower `LINT_MAX_WARNINGS` in `.github/workflows/ci.yml`.
+- **Get an adversarial review before you open the PR.** Once the change and its tests are done and committed, start a fresh subagent with no context from your work (not a fork). Give it only the branch diff (`git fetch origin`, then `git diff origin/main...HEAD`), the issue's full text (or the user's request, quoted, if there is no issue), `AGENTS.md` and `PRODUCT.md`. Don't share your reasoning or conclusions, and tell it to report findings without editing files. Ask it to try to break the change: missed cases, tests that would pass without the fix, regressions in other views or databases that share the code, and scope creep. Verify every finding yourself. Fix the real ones this change caused (with a test where one applies), and list real problems it didn't cause as follow-ups (see "Keep each change to its issue"). In an "Adversarial review" section of the PR description, list each finding and what you did about it, or say it found nothing. If your tool can't start a subagent, say so there instead.
+- **Report the evidence honestly.** When you finish, list what is proven by a test that failed first, what was only checked by hand, what the adversarial review found and how you resolved it, and what is not covered (other views, browsers, operating systems, light and dark mode, screen readers).
+- **Put the evidence in the PR.** Paste the fail-before and pass-after test output, and screenshots for UI changes, into the PR description. Human reviewers can't see your session.
+
+## Keep each change to its issue
+
+- A PR does what its issue asks and no more. Work you spot along the way that the issue didn't ask for (a redesign, a refactor, an unrelated fix) goes in its own PR, so each one can be reviewed and reverted on its own.
+- If an unrequested change turns out to be needed for the issue, keep it and say why in the PR description.
 
 ## Git manners and releases
 

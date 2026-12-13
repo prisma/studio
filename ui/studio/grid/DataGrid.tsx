@@ -64,6 +64,10 @@ import {
   TableRow,
 } from "../../components/ui/table";
 import { useUiState } from "../../hooks/use-ui-state";
+import {
+  type BytesDataTypeLike,
+  hasColumnDatatype,
+} from "../../lib/format-bytes";
 import { isGridInteractionSuppressionActive } from "../../lib/grid-interaction-suppression";
 import { setGridInteractionSuppressionWindow } from "../../lib/grid-interaction-suppression";
 import { cn } from "../../lib/utils";
@@ -74,6 +78,7 @@ import {
   getRangeCellCount,
   type GridCellCoordinate,
   type GridPasteChange,
+  type GridSelectionRange,
   isCellInRange,
   parseClipboardMatrix,
 } from "./cell-selection";
@@ -103,6 +108,8 @@ import {
   focusedCellsAreEqual,
   getFocusedCellScrollLeft,
   type GridFocusedCell,
+  isFocusedCellInView,
+  isKeyboardFocusInGrid,
 } from "./focused-cell";
 import {
   getCellSelectionAnchor,
@@ -1361,6 +1368,32 @@ export function DataGrid(props: DataGridProps) {
     leftVisibleLeafColumns,
     rightVisibleLeafColumns,
   ]);
+  // Column datatypes from `meta`, so copy can format values (e.g. bytes as hex) like the cells do.
+  const columnDatatypesById = useMemo(() => {
+    // A null prototype keeps a column named "__proto__" as an own entry.
+    const datatypes = Object.create(null) as Record<
+      string,
+      { datatype: BytesDataTypeLike }
+    >;
+
+    for (const column of [
+      ...leftVisibleLeafColumns,
+      ...centerVisibleLeafColumns,
+      ...rightVisibleLeafColumns,
+    ]) {
+      const { meta } = column.columnDef;
+
+      if (hasColumnDatatype(meta)) {
+        datatypes[column.id] = meta;
+      }
+    }
+
+    return datatypes;
+  }, [
+    centerVisibleLeafColumns,
+    leftVisibleLeafColumns,
+    rightVisibleLeafColumns,
+  ]);
 
   const columnIndexById = useMemo(
     () =>
@@ -1410,6 +1443,7 @@ export function DataGrid(props: DataGridProps) {
     (rowIndex: number, columnIndex: number): string => {
       return buildClipboardText({
         columnIds: selectableColumnIds,
+        columns: columnDatatypesById,
         range: {
           rowStart: rowIndex,
           rowEnd: rowIndex,
@@ -1419,7 +1453,7 @@ export function DataGrid(props: DataGridProps) {
         rows,
       });
     },
-    [rows, selectableColumnIds],
+    [columnDatatypesById, rows, selectableColumnIds],
   );
 
   const getSelectedClipboardText = useCallback(() => {
@@ -1429,10 +1463,11 @@ export function DataGrid(props: DataGridProps) {
 
     return buildClipboardText({
       columnIds: selectableColumnIds,
+      columns: columnDatatypesById,
       range: selectionRange,
       rows,
     });
-  }, [rows, selectableColumnIds, selectionRange]);
+  }, [columnDatatypesById, rows, selectableColumnIds, selectionRange]);
 
   const getRowClipboardText = useCallback(
     (rowIndex: number): string => {
@@ -1446,6 +1481,7 @@ export function DataGrid(props: DataGridProps) {
 
       return buildClipboardText({
         columnIds: selectableColumnIds,
+        columns: columnDatatypesById,
         range: {
           rowStart: rowIndex,
           rowEnd: rowIndex,
@@ -1455,7 +1491,7 @@ export function DataGrid(props: DataGridProps) {
         rows,
       });
     },
-    [lastSelectableColumnIndex, rows, selectableColumnIds],
+    [columnDatatypesById, lastSelectableColumnIndex, rows, selectableColumnIds],
   );
 
   const getSelectedRowClipboardText = useCallback(() => {
@@ -1673,12 +1709,47 @@ export function DataGrid(props: DataGridProps) {
       );
     };
 
+    const getWritableFocusedCellRange = (): GridSelectionRange | null => {
+      if (!focusedCellCopyTarget) {
+        return null;
+      }
+
+      const row = rows[focusedCellCopyTarget.rowIndex];
+      const columnId = selectableColumnIds[focusedCellCopyTarget.columnIndex];
+
+      if (!row || !columnId || canWriteToCell?.({ columnId, row }) === false) {
+        return null;
+      }
+
+      return {
+        columnEnd: focusedCellCopyTarget.columnIndex,
+        columnStart: focusedCellCopyTarget.columnIndex,
+        rowEnd: focusedCellCopyTarget.rowIndex,
+        rowStart: focusedCellCopyTarget.rowIndex,
+      };
+    };
+
     const handlePaste = (event: ClipboardEvent) => {
       if (!onPasteSelection) {
         return;
       }
 
-      if (!selectionRange) {
+      // With no cell range, the focused cell is the paste target, the same
+      // way copy falls back to it. Like typing to edit, that needs keyboard
+      // focus in the grid and the focused cell on screen, and the cell must
+      // be writable, so a paste from elsewhere on the page, into a cell the
+      // user can't see, or into a read-only cell does nothing.
+      const isFocusedCellFallback = selectionRange == null;
+      const range =
+        selectionRange ??
+        (hasRowSelection ||
+        !focusedCell ||
+        !isKeyboardFocusInGrid() ||
+        !isFocusedCellInView(focusedCell)
+          ? null
+          : getWritableFocusedCellRange());
+
+      if (!range) {
         return;
       }
 
@@ -1697,6 +1768,18 @@ export function DataGrid(props: DataGridProps) {
       }
 
       const matrix = parseClipboardMatrix(plainText);
+
+      // The focused-cell fallback writes one value into one cell. A clipboard
+      // with several rows or columns (a copied range, or text with line
+      // breaks or tabs) would spread into cells the user never selected, so
+      // that still needs a selected range.
+      if (
+        isFocusedCellFallback &&
+        (matrix.length !== 1 || matrix[0]?.length !== 1)
+      ) {
+        return;
+      }
+
       const changes = buildPasteChanges({
         canWrite: ({ columnId, rowIndex }) => {
           const row = rows[rowIndex];
@@ -1713,7 +1796,7 @@ export function DataGrid(props: DataGridProps) {
         },
         columnIds: selectableColumnIds,
         matrix,
-        range: selectionRange,
+        range,
         rowCount: rows.length,
       });
 
@@ -2655,6 +2738,22 @@ export function DataGrid(props: DataGridProps) {
         cellSelectionMode: true,
       };
       return;
+    }
+
+    // A plain click outside the current range clears the range, so the
+    // clicked cell is only focused again. Clearing here, not in the cell's
+    // click handler, keeps the old range from surviving when the browser never
+    // fires that click (PRS-1263), which made a paste land in cells the user
+    // had already clicked away from. A click inside the range keeps it.
+    if (
+      selectionRange != null &&
+      !isCellInRange({
+        columnIndex: coordinate.columnIndex,
+        range: selectionRange,
+        rowIndex,
+      })
+    ) {
+      clearCellSelectionState();
     }
 
     pointerSelectionRef.current = {

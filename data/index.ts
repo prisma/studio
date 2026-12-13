@@ -43,6 +43,7 @@ export type {
   SqlFilter,
   Table,
 } from "./adapter";
+export { formatDatabaseLabel } from "./database-label";
 export * from "./defaults";
 export { AbortError, getAbortResult } from "./executor";
 export type {

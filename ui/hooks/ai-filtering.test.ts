@@ -112,6 +112,11 @@ describe("ai filtering", () => {
     expect(prompt).toContain(
       'Return this exact top-level shape: {"filters":[...]}',
     );
+    // PRS-1212: filter values reach the database as typed. An offset on a
+    // column without a timezone (MySQL DATETIME) would shift the wall clock.
+    expect(prompt).toContain(
+      "- Date/time filter values must be ISO 8601: YYYY-MM-DD or YYYY-MM-DD HH:mm:ss. Add an offset such as +02:00 or Z only for columns that store a timezone (timestamptz); never for date, timestamp or datetime columns.",
+    );
     expect(prompt).toContain(
       'Operators "is" and "is not" are only valid for null checks and MUST use value null.',
     );

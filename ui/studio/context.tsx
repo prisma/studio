@@ -23,6 +23,7 @@ import { toast } from "sonner";
 import { hasWindow, isCI, process } from "std-env";
 
 import type { Adapter, BigIntString, NumericString } from "@/data";
+import { formatDatabaseLabel } from "@/data/database-label";
 import {
   isStudioLlmResponse,
   type StudioLlm,
@@ -276,10 +277,14 @@ function normalizeStudioUiState(
  */
 interface StudioContextValue {
   adapter: Adapter;
+  /** The embedder's database label, already stripped of credentials. */
+  databaseLabel: string | null;
+  documentTitle: boolean;
   hasDatabase: boolean;
   llm?: StudioLlm;
   queryInsights?: Adapter["queryInsights"];
   streamsUrl?: string;
+  temporalUrl?: string;
   hasAiFilter: boolean;
   hasAiQueryRecommendations: boolean;
   hasAiSql: boolean;
@@ -324,11 +329,14 @@ const StudioContext = createContext<StudioContextValue | undefined>(undefined);
 
 export type StudioContextProviderProps = PropsWithChildren<{
   adapter: Adapter;
+  databaseLabel?: string;
+  documentTitle?: boolean;
   hasDatabase?: boolean;
   llm?: StudioLlm;
   onEvent?: (event: StudioEvent) => void;
   onThemeModeChange?: (themeMode: StudioThemeMode) => void;
   streamsUrl?: string;
+  temporalUrl?: string;
   theme?: CustomTheme | string;
   themeMode?: StudioThemeMode;
 }>;
@@ -338,13 +346,22 @@ export function StudioContextProvider(props: StudioContextProviderProps) {
     children,
     onEvent: emitEvent,
     adapter,
+    databaseLabel: rawDatabaseLabel,
+    documentTitle = false,
     hasDatabase = true,
     llm,
     onThemeModeChange,
     streamsUrl,
+    temporalUrl,
     theme,
     themeMode: hostThemeMode,
   } = props;
+  // Strip credentials once, at the boundary, so no raw connection string is
+  // ever held in Studio state or rendered.
+  const databaseLabel = useMemo(
+    () => formatDatabaseLabel(rawDatabaseLabel),
+    [rawDatabaseLabel],
+  );
 
   const queryClientRef = useRef(new QueryClient());
   const previousDatabaseConfigRef = useRef({ adapter, hasDatabase });
@@ -806,10 +823,13 @@ export function StudioContextProvider(props: StudioContextProviderProps) {
       <StudioContext.Provider
         value={{
           adapter,
+          databaseLabel,
+          documentTitle,
           hasDatabase,
           llm,
           queryInsights,
           streamsUrl,
+          temporalUrl,
           hasAiFilter,
           hasAiQueryRecommendations,
           hasAiSql,
