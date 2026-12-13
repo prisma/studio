@@ -86,7 +86,7 @@ export function BooleanInput(props: BooleanInputProps) {
         />
         <Label htmlFor="boolean-input">
           {inputValue === "indeterminate"
-            ? context === "insert"
+            ? context === "insert" && value !== null
               ? describeUntouchedInsertValue(column)
               : "NULL"
             : String(inputValue)}
@@ -103,6 +103,7 @@ export function BooleanInput(props: BooleanInputProps) {
             column={column}
             context={context}
             disabled={readonly}
+            value={value}
             onSubmit={() => onSubmit(null)}
           />
         ) : null}

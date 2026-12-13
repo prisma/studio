@@ -234,6 +234,7 @@ export function NumericInput(props: NumericInputProps) {
             column={column}
             context={context}
             disabled={readonly}
+            value={value}
             onSubmit={onSubmit}
           />
         ) : null}

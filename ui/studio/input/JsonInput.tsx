@@ -121,6 +121,7 @@ export function JsonInput(props: JsonInputProps) {
             column={column}
             context={context}
             disabled={readonly}
+            value={value}
             onSubmit={onSubmit}
           />
         ) : null}

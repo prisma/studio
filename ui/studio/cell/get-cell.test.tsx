@@ -257,6 +257,21 @@ describe("getCell", () => {
       harness.cleanup();
     });
 
+    it("shows an empty-string default as '' instead of nothing (MySQL reports it unquoted)", () => {
+      const harness = renderUntouched(
+        createColumn({
+          defaultValue: "",
+          group: "string",
+          nullable: false,
+          typeName: "varchar",
+        }),
+      );
+
+      expect(harness.container.textContent).toBe("(default) ''");
+
+      harness.cleanup();
+    });
+
     it("renders a hostile default expression as plain text", () => {
       const harness = renderUntouched(
         createColumn({

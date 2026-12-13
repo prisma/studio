@@ -96,11 +96,12 @@ export function RawInput(props: RawInputProps) {
       >
         {!inputValue ? (
           <InsertExplicitValueActions
-            allowEmptyString
+            allowEmptyString={column.datatype.group === "string"}
             column={column}
             context={context}
             disabled={readonly}
             onSubmit={onSubmit}
+            value={value}
           />
         ) : null}
       </InputActions>

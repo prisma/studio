@@ -580,6 +580,7 @@ export function DateInput(props: DateInputProps) {
             column={column}
             context={context}
             disabled={readonly}
+            value={value}
             onSubmit={onSubmit}
           />
         ) : null}

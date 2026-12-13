@@ -68,10 +68,16 @@ export function RequiredValueCell() {
 }
 
 /**
- * Shows a Postgres literal default such as `'User'::user_role` as `'User'`.
- * Every other expression is shown as the database reports it.
+ * Shows a Postgres literal default such as `'User'::user_role` as `'User'`,
+ * and an empty default as `''`. Every other expression is shown as the
+ * database reports it.
  */
 export function formatDefaultExpression(defaultValue: string): string {
+  // MySQL reports a literal `DEFAULT ''` as an empty string.
+  if (defaultValue === "") {
+    return "''";
+  }
+
   const literalWithCast = /^('(?:[^']|'')*')::[\w ."[\]]+$/.exec(defaultValue);
 
   return literalWithCast ? literalWithCast[1]! : defaultValue;

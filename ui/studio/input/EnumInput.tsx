@@ -6,6 +6,7 @@ import { badgeVariants } from "../../components/ui/badge";
 import { usePopoverActions } from "../../components/ui/popover-cell";
 import type { CellEditNavigationDirection } from "./get-input";
 import { InputActions } from "./InputActions";
+import { describeUntouchedInsertValue } from "./insert-empty-value";
 
 export interface EnumInputProps {
   column: Column;
@@ -65,7 +66,7 @@ export function EnumInput(props: EnumInputProps) {
         {currentValue === null ? (
           <span className="italic">(NULL)</span>
         ) : currentValue === undefined ? (
-          <span className="italic">(default value)</span>
+          <span className="italic">{describeUntouchedInsertValue(column)}</span>
         ) : (
           currentValue
         )}

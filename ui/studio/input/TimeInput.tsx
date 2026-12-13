@@ -162,6 +162,7 @@ export function TimeInput(props: TimeInputProps) {
             column={column}
             context={context}
             disabled={readonly}
+            value={value}
             onSubmit={onSubmit}
           />
         ) : null}

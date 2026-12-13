@@ -6,6 +6,7 @@ import type { Column } from "@/data/adapter";
 
 import { BooleanInput } from "./BooleanInput";
 import { DateInput } from "./DateInput";
+import { EnumInput } from "./EnumInput";
 import { JsonInput } from "./JsonInput";
 import { NumericInput } from "./NumericInput";
 import { RawInput } from "./RawInput";
@@ -349,5 +350,98 @@ describe("insert-row editors (PRS-1370)", () => {
 
     expect(harness.container.textContent).toContain("(required)");
     expect(harness.container.textContent).not.toContain("false");
+  });
+
+  describe("labels and actions match what will be saved (review)", () => {
+    const enumColumn = (args: {
+      defaultValue?: string | null;
+      nullable: boolean;
+    }): Column => {
+      const column = createColumn({
+        defaultValue: args.defaultValue,
+        group: "enum",
+        nullable: args.nullable,
+        typeName: "user_role",
+      });
+
+      return {
+        ...column,
+        datatype: { ...column.datatype, options: ["User", "Admin"] },
+      };
+    };
+
+    it("EnumInput calls an untouched required enum with no default required, not default", () => {
+      const harness = render(
+        <EnumInput
+          column={enumColumn({ nullable: false })}
+          context="insert"
+          onSubmit={vi.fn()}
+          options={["User", "Admin"]}
+          readonly={false}
+          showSaveAction={false}
+          value={undefined}
+        />,
+      );
+
+      expect(harness.container.textContent).toContain("(required)");
+      expect(harness.container.textContent).not.toContain("(default value)");
+    });
+
+    it("EnumInput calls an untouched nullable enum with no default NULL, not default", () => {
+      const harness = render(
+        <EnumInput
+          column={enumColumn({ nullable: true })}
+          context="insert"
+          onSubmit={vi.fn()}
+          options={["User", "Admin"]}
+          readonly={false}
+          showSaveAction={false}
+          value={undefined}
+        />,
+      );
+
+      expect(harness.container.textContent).not.toContain("(default value)");
+    });
+
+    it("BooleanInput shows an explicit NULL as NULL and doesn't offer NULL again", () => {
+      const harness = render(
+        <BooleanInput
+          column={createColumn({
+            defaultValue: "true",
+            group: "boolean",
+            nullable: true,
+            typeName: "bool",
+          })}
+          context="insert"
+          onSubmit={vi.fn()}
+          readonly={false}
+          showSaveAction={false}
+          value={null}
+        />,
+      );
+
+      expect(harness.container.textContent).toContain("NULL");
+      expect(harness.container.textContent).not.toContain("(default value)");
+      expect(harness.button("Set to NULL")).toBeUndefined();
+    });
+
+    it("RawInput doesn't offer an empty string on a column that can't hold one (uuid)", () => {
+      const harness = render(
+        <RawInput
+          column={createColumn({
+            group: "raw",
+            nullable: false,
+            typeName: "uuid",
+          })}
+          context="insert"
+          onSubmit={vi.fn()}
+          readonly={false}
+          showSaveAction={false}
+          value={undefined}
+        />,
+      );
+
+      expect(harness.button("Set to empty string")).toBeUndefined();
+    });
   });
 });

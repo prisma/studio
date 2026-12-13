@@ -35,6 +35,8 @@ export interface InsertExplicitValueActionsProps {
   context: "edit" | "insert";
   disabled?: boolean;
   onSubmit: (value: "" | null) => void;
+  /** The cell's current draft value; an action that would not change it is hidden. */
+  value?: unknown;
 }
 
 /**
@@ -45,13 +47,15 @@ export interface InsertExplicitValueActionsProps {
 export function InsertExplicitValueActions(
   props: InsertExplicitValueActionsProps,
 ) {
-  const { allowEmptyString, column, context, disabled, onSubmit } = props;
+  const { column, context, disabled, onSubmit, value } = props;
 
   if (context !== "insert") {
     return null;
   }
 
-  const offersNull = column.nullable && column.defaultValue != null;
+  const offersNull =
+    column.nullable && column.defaultValue != null && value !== null;
+  const allowEmptyString = props.allowEmptyString && value !== "";
 
   if (!offersNull && !allowEmptyString) {
     return null;
