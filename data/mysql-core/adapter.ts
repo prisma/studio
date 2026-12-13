@@ -356,7 +356,76 @@ export function createMySQLAdapter(
           return [null, { rows: refetchResults, query }];
         }
 
-        // has autoincrement column - insert rows one by one and refetch, taking advantage of `insertId` if inserted row has no value for this column.
+        // Several rows: insert them in one transaction, so a row MySQL
+        // rejects (for example a NOT NULL column left empty) leaves nothing
+        // behind and saving again cannot duplicate the rows that went in.
+        // Each row is then read back by its AUTO_INCREMENT value.
+        if (
+          rows.length > 1 &&
+          typeof executor.executeTransaction === "function"
+        ) {
+          const { name: autoincrementColumnName } = autoincrementColumn!;
+          const insertQueries = rows.map((row) =>
+            getInsertQuery({ rows: [row], table }, otherRequirements),
+          );
+          const transactionQuery = joinQueries(insertQueries);
+
+          const [error, results] = await executor.executeTransaction(
+            insertQueries,
+            options,
+          );
+
+          if (error) {
+            return createMySQLAdapterError({ error, query: transactionQuery });
+          }
+
+          const criteria = rows.map((row, index) => ({
+            [autoincrementColumnName]:
+              row[autoincrementColumnName] ||
+              (results[index]?.[0] as { insertId?: number } | undefined)
+                ?.insertId,
+          }));
+
+          if (
+            criteria.some((criterion) => !criterion[autoincrementColumnName])
+          ) {
+            return createMySQLAdapterError({
+              error: new Error(
+                "Could not determine value for autoincrement column to refetch inserted rows.",
+              ),
+              query: transactionQuery,
+            });
+          }
+
+          const refetchQuery = getInsertRefetchQuery(
+            {
+              criteria,
+              table: withPrimaryKey(table, autoincrementColumnName),
+            },
+            otherRequirements,
+          );
+          const query = joinSequence([transactionQuery, refetchQuery]);
+          const [refetchError, refetchResults] = await executor.execute(
+            refetchQuery,
+            options,
+          );
+
+          if (refetchError) {
+            return createMySQLAdapterError({
+              error: new Error(
+                "Failed to refetch inserted rows - please refresh.",
+                { cause: refetchError },
+              ),
+              query,
+            });
+          }
+
+          return [null, { rows: refetchResults, query }];
+        }
+
+        // One row (or an executor without transactions): insert rows one by
+        // one and refetch, taking advantage of `insertId` if the inserted row
+        // has no value for this column.
         const results = await Promise.all(
           rows.map(async (row) => {
             const insertQuery = getInsertQuery(
@@ -389,24 +458,7 @@ export function createMySQLAdapter(
             const refetchQuery = getInsertRefetchQuery(
               {
                 criteria: [{ [autoincrementColumnName]: value }],
-                table: {
-                  ...table,
-                  // FIXME: dirty hack to mark autoincrement column as THE primary key for refetching.
-                  columns: Object.values(columns).reduce(
-                    (acc, column) => {
-                      const { name: columnName } = column;
-
-                      acc[columnName] = {
-                        ...column,
-                        pkPosition:
-                          columnName === autoincrementColumnName ? 1 : null,
-                      };
-
-                      return acc;
-                    },
-                    {} as Table["columns"],
-                  ),
-                },
+                table: withPrimaryKey(table, autoincrementColumnName),
               },
               otherRequirements,
             );
@@ -834,6 +886,30 @@ function getMissingPrimaryKeyMessage(args: {
   const names = missing.map((name) => `"${name}"`).join(", ");
 
   return `Enter a value for ${names} before saving. Studio finds a new row by its primary key, and MySQL only reports generated keys back for AUTO_INCREMENT columns. Nothing was saved.`;
+}
+
+/**
+ * Returns the table with `columnName` as its only primary key column, so
+ * rows can be read back by their AUTO_INCREMENT value.
+ */
+function withPrimaryKey(table: Table, columnName: string): Table {
+  const columns: Table["columns"] = {};
+
+  for (const column of Object.values(table.columns)) {
+    columns[column.name] = {
+      ...column,
+      pkPosition: column.name === columnName ? 1 : null,
+    };
+  }
+
+  return { ...table, columns };
+}
+
+function joinQueries(queries: Query<unknown>[]): Query<unknown> {
+  return {
+    parameters: queries.flatMap((query) => query.parameters),
+    sql: queries.map((query) => query.sql).join(";\n"),
+  };
 }
 
 function joinSequence(

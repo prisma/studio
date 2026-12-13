@@ -22,6 +22,7 @@ describeMysql("mysql-core insert defaults", () => {
     "insert_required_types_demo",
     "UserRole",
     "insert_hostile_demo",
+    "insert_atomic_demo",
   ];
 
   beforeAll(async () => {
@@ -68,6 +69,13 @@ describeMysql("mysql-core insert defaults", () => {
         \`displayName\` VARCHAR(191) NOT NULL,
         UNIQUE INDEX \`UserRole_name_key\`(\`name\`),
         PRIMARY KEY (\`id\`)
+      )
+    `);
+
+    await pool.query(`
+      CREATE TABLE insert_atomic_demo (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        display_name VARCHAR(191) NOT NULL
       )
     `);
 
@@ -249,6 +257,34 @@ describeMysql("mysql-core insert defaults", () => {
 
     expect(error?.message).toMatch(/doesn't have a default value/);
     expect(await count("insert_required_types_demo")).toBe(0);
+  });
+
+  it("saves several new rows all or nothing, so saving again after an error doesn't duplicate rows", async () => {
+    const [error] = await insert("insert_atomic_demo", [
+      { display_name: "first" },
+      {},
+    ]);
+
+    expect(error?.message).toMatch(/display_name/);
+    expect(await count("insert_atomic_demo")).toBe(0);
+
+    const [retryError, result] = await insert("insert_atomic_demo", [
+      { display_name: "first" },
+      { display_name: "second" },
+    ]);
+
+    expect(retryError).toBeNull();
+    expect(result!.rows.map(({ display_name }) => display_name).sort()).toEqual(
+      ["first", "second"],
+    );
+
+    const [stored] = await pool.query(
+      "SELECT display_name FROM insert_atomic_demo ORDER BY id",
+    );
+    expect(stored).toEqual([
+      { display_name: "first" },
+      { display_name: "second" },
+    ]);
   });
 
   it("treats hostile column names and default expressions as data", async () => {
