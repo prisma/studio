@@ -322,13 +322,15 @@ describe("PopoverCell", () => {
     const onSave = vi.fn(() => true);
     const editor = await renderKeyboardEditor({ onNavigate, onSave });
 
-    // The browser's own handling of Enter (confirming the composition)
-    // must not be prevented.
-    expect(editor.pressKey("Enter", { isComposing: true, keyCode: 229 })).toBe(
+    // `isComposing` alone, with each key's ordinary key code, so this test
+    // fails if the `isComposing` check is dropped; the keyCode 229 check has
+    // its own test below. The browser's own handling of Enter (confirming
+    // the composition) must not be prevented.
+    expect(editor.pressKey("Enter", { isComposing: true, keyCode: 13 })).toBe(
       false,
     );
-    editor.pressKey("Escape", { isComposing: true, keyCode: 229 });
-    editor.pressKey("Tab", { isComposing: true, keyCode: 229 });
+    editor.pressKey("Escape", { isComposing: true, keyCode: 27 });
+    editor.pressKey("Tab", { isComposing: true, keyCode: 9 });
 
     expect(onSave).not.toHaveBeenCalled();
     expect(onNavigate).not.toHaveBeenCalled();

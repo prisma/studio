@@ -79,6 +79,248 @@ describe("restoreLineBreaks", () => {
     );
   });
 
+  it("keeps an untouched line break between two separate edits", () => {
+    expect(restoreLineBreaks("a\r\nb\nc", "A\nb\nC")).toBe("A\r\nb\nC");
+    expect(restoreLineBreaks("a\r\nb\rc\nd", "A\nb\nc\nD")).toBe(
+      "A\r\nb\rc\nD",
+    );
+  });
+
+  it("never lets a kept \\r and a following \\n merge into one line break", () => {
+    // Deleting `b` leaves the original `\r` right before the original `\n`;
+    // written side by side they would read as a single `\r\n`.
+    expect(restoreLineBreaks("a\rb\nc", "a\n\nc")).toBe("a\r\n\nc");
+
+    for (const [original, draft] of [
+      ["x\ry\nz", "x\n\nz"],
+      ["a\rb\n", "a\n\n"],
+      ["\rb\n", "\n\n"],
+      ["a\rb\nc", "a\n\nb\nc"],
+      ["a\rb\r\nc", "a\n\nb\nc"],
+      ["\r\n\ra", "\n\n\na"],
+      ["abb\na\r", "abb\na\n\nx"],
+    ] as const) {
+      expect(normalizeLineBreaks(restoreLineBreaks(original, draft))).toBe(
+        draft,
+      );
+    }
+  });
+
+  it("always keeps the draft's lines, and returns an unchanged value exactly", () => {
+    // A seeded random walk over small mixed-break values and edits, so the
+    // cases are the same on every run.
+    let seed = 1239;
+    const random = () => {
+      seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
+      return seed / 2_147_483_648;
+    };
+    const pick = <T>(items: readonly T[]): T =>
+      items[Math.floor(random() * items.length)]!;
+
+    for (let run = 0; run < 5000; run += 1) {
+      const lineCount = 1 + Math.floor(random() * 6);
+      let original = pick(["", "x", "y", "zz"]);
+
+      for (let line = 1; line < lineCount; line += 1) {
+        original += pick(["\r\n", "\r", "\n"]) + pick(["", "x", "y", "zz"]);
+      }
+
+      const draftCharacters = normalizeLineBreaks(original).split("");
+
+      for (let edit = Math.floor(random() * 4); edit > 0; edit -= 1) {
+        const position = Math.floor(random() * (draftCharacters.length + 1));
+
+        if (random() < 0.4 && draftCharacters.length > 0) {
+          draftCharacters.splice(
+            Math.min(position, draftCharacters.length - 1),
+            1,
+          );
+        } else {
+          draftCharacters.splice(position, 0, pick(["\n", "q"]));
+        }
+      }
+
+      const draft = draftCharacters.join("");
+      const restored = restoreLineBreaks(original, draft);
+
+      expect([original, draft, normalizeLineBreaks(restored)]).toEqual([
+        original,
+        draft,
+        draft,
+      ]);
+
+      if (draft === normalizeLineBreaks(original)) {
+        expect(restored).toBe(original);
+      }
+    }
+  });
+
+  it("keeps untouched line breaks around Enter, Backspace and paste", () => {
+    // Enter in the middle of a line.
+    expect(restoreLineBreaks("a\r\nbc\nd", "a\nb\nc\nd")).toBe("a\r\nb\nc\nd");
+    // Backspace joining two lines.
+    expect(restoreLineBreaks("a\nb\r\nc\nd", "ab\nc\nd")).toBe("ab\r\nc\nd");
+    // A line edited and a line added after it.
+    expect(restoreLineBreaks("a\r\nb\nc", "a\nB\nX\nc")).toBe("a\r\nB\nX\nc");
+    // Two lines pasted over one.
+    expect(
+      restoreLineBreaks(
+        "head\r\nold\nmid\r\ntail",
+        "head\nnew1\nnew2\nmid\ntail",
+      ),
+    ).toBe("head\r\nnew1\nnew2\nmid\r\ntail");
+  });
+
+  it("keeps untouched line breaks around repeated lines", () => {
+    expect(restoreLineBreaks("a\r\nx\nx\r\nb", "A\nx\nX\nb")).toBe(
+      "A\r\nx\nX\r\nb",
+    );
+    expect(restoreLineBreaks("a\r\n\n\r\nb", "A\n\nX\nb")).toBe(
+      "A\r\n\nX\r\nb",
+    );
+  });
+
+  it("keeps every line break exactly when only text between them changes", () => {
+    // Deleting letters and typing a letter the value doesn't contain never
+    // makes it ambiguous which line break is which, so every one must come
+    // back exactly as stored. Seeded, so the cases are the same every run.
+    let seed = 1240;
+    const random = () => {
+      seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
+      return seed / 2_147_483_648;
+    };
+    const pick = <T>(items: readonly T[]): T =>
+      items[Math.floor(random() * items.length)]!;
+
+    for (let run = 0; run < 3000; run += 1) {
+      // The stored value as tokens: single letters and whole line breaks.
+      const tokens: string[] = [];
+
+      for (
+        let length = 1 + Math.floor(random() * 30);
+        length > 0;
+        length -= 1
+      ) {
+        const token = pick(["x", "y", "z", "\r\n", "\r", "\n"]);
+
+        // A `\r` before an `\n` would be stored as one `\r\n` line break.
+        if (!(token === "\n" && tokens.at(-1) === "\r")) {
+          tokens.push(token);
+        }
+      }
+
+      const original = tokens.join("");
+
+      for (let edit = 1 + Math.floor(random() * 4); edit > 0; edit -= 1) {
+        const letters = tokens.flatMap((token, index) =>
+          token.length === 1 && !"\r\n".includes(token) ? [index] : [],
+        );
+
+        if (random() < 0.5 && letters.length > 0) {
+          tokens.splice(pick(letters), 1);
+        } else {
+          tokens.splice(Math.floor(random() * (tokens.length + 1)), 0, "Q");
+        }
+      }
+
+      const isBreak = (token: string | undefined) =>
+        token === "\r\n" || token === "\r" || token === "\n";
+      // What the user sees: every line break as one `\n`.
+      const draft = tokens
+        .map((token) => (isBreak(token) ? "\n" : token))
+        .join("");
+      // Every line break as stored, except a lone `\r` left straight before
+      // an `\n`: written as is, the two would read as one line break.
+      const expected = tokens
+        .map((token, index) =>
+          token === "\r" && tokens[index + 1]?.startsWith("\n")
+            ? "\r\n"
+            : token,
+        )
+        .join("");
+
+      expect([original, draft, restoreLineBreaks(original, draft)]).toEqual([
+        original,
+        draft,
+        expected,
+      ]);
+    }
+  });
+
+  it("keeps a line break when text moves across it", () => {
+    expect(
+      restoreLineBreaks(
+        "The quick brown\r\nfox jumps\nover",
+        "The quick \nbrown fox jumps\nover",
+      ),
+    ).toBe("The quick \r\nbrown fox jumps\nover");
+    expect(
+      restoreLineBreaks("name: Ann\r\nage: 3\nok", "name: \nAnn age: 3\nok"),
+    ).toBe("name: \r\nAnn age: 3\nok");
+  });
+
+  it("keeps every untouched line break between edits far apart in a long value", () => {
+    const original = Array.from(
+      { length: 10_000 },
+      (_, index) => `line ${index}${index % 2 === 0 ? "\r\n" : "\n"}`,
+    ).join("");
+    const typed = "x".repeat(60);
+
+    expect(
+      restoreLineBreaks(
+        original,
+        `${typed}${normalizeLineBreaks(original)}${typed}`,
+      ),
+    ).toBe(`${typed}${original}${typed}`);
+
+    const note = "Title\r\nline one\nline two\r\nline three\nend";
+
+    expect(
+      restoreLineBreaks(
+        note,
+        `${"P".repeat(1001)}${normalizeLineBreaks(note)}!`,
+      ),
+    ).toBe(`${"P".repeat(1001)}${note}!`);
+  });
+
+  it("stays fast and keeps the draft's lines when an edit is too large to diff", () => {
+    // Identical lines (nothing to anchor on), a line added and 1,500
+    // characters typed: past the diff's limits, so the run's line breaks are
+    // written as new ones.
+    const original = Array.from(
+      { length: 3000 },
+      (_, index) => `x${index % 2 === 0 ? "\r\n" : "\n"}`,
+    ).join("");
+    const draft = `new\n${normalizeLineBreaks(original)}${"P".repeat(1500)}`;
+    const started = performance.now();
+    const restored = restoreLineBreaks(original, draft);
+
+    expect(normalizeLineBreaks(restored)).toBe(draft);
+    expect(performance.now() - started).toBeLessThan(2000);
+  });
+
+  it("restores a large value quickly", () => {
+    // One stored `\r` and 80,000 lines; the user appends a character.
+    const original = `first\r${Array.from({ length: 80_000 }, (_, index) => `line ${index}`).join("\n")}`;
+    const draft = `${normalizeLineBreaks(original)}!`;
+    const started = performance.now();
+
+    expect(restoreLineBreaks(original, draft)).toBe(`${original}!`);
+    expect(performance.now() - started).toBeLessThan(2000);
+
+    // 100,000 mixed-style lines, edited at both ends.
+    const mixed = Array.from(
+      { length: 100_000 },
+      (_, index) => `row ${index}${index % 2 === 0 ? "\r\n" : "\n"}`,
+    ).join("");
+    const mixedStarted = performance.now();
+
+    expect(restoreLineBreaks(mixed, `X${normalizeLineBreaks(mixed)}Y`)).toBe(
+      `X${mixed}Y`,
+    );
+    expect(performance.now() - mixedStarted).toBeLessThan(2000);
+  });
+
   it("handles an empty draft and an empty original", () => {
     expect(restoreLineBreaks("a\r\nb", "")).toBe("");
     expect(restoreLineBreaks("", "a\nb")).toBe("a\nb");

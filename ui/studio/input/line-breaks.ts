@@ -1,5 +1,12 @@
 const LINE_BREAK = /\r\n|\r|\n/g;
 
+// Myers' diff costs about (length × edit size) steps and (edit size)²
+// memory. Past these limits a diff gives up: whole lines that it can't
+// align are handled as one changed run, and line breaks in a run of
+// characters it can't align are written as new.
+const MAX_DIFF_STEPS = 20_000_000;
+const MAX_EDIT_SIZE = 1000;
+
 export function hasLineBreak(value: string): boolean {
   return /[\r\n]/.test(value);
 }
@@ -14,71 +21,470 @@ export function normalizeLineBreaks(value: string): string {
 
 /**
  * Turns a textarea draft (line breaks as `\n`) back into text that keeps the
- * original value's line breaks wherever the user did not edit.
+ * original value's line breaks wherever the user did not touch them.
  *
- * The draft shares a prefix and a suffix with the original; only the part in
- * between was edited. A line break in the shared prefix or suffix is written
- * back exactly as the original had it (`\r\n`, `\r` or `\n`). A line break in
- * the edited part uses the original's line-break style when it used only one,
- * and `\n` otherwise.
+ * Lines the user didn't change are matched first: the common first and last
+ * lines, then, in between, lines that appear exactly once on each side and
+ * keep their order. A line break between two matched lines that were
+ * neighbours in the original is written back
+ * exactly as stored (`\r\n`, `\r` or `\n`). Between unchanged lines, each run
+ * of changed lines is matched on its own: when it has as many line breaks as
+ * before, they keep their stored forms in order (so text moved across a line
+ * break keeps that break); otherwise a character diff of the run decides
+ * which line breaks were already there. A line break the user typed uses the
+ * original's style when it used only one, and `\n` otherwise.
+ *
+ * The result always has the draft's lines:
+ * `normalizeLineBreaks(result) === draft`. A kept lone `\r` that would land
+ * right before an `\n`, which would read as one `\r\n` line break, is written
+ * as `\r\n`.
  */
 export function restoreLineBreaks(original: string, draft: string): string {
   if (!original.includes("\r")) {
     return draft;
   }
 
-  const normalizedOriginal = normalizeLineBreaks(original);
-  // The exact line break behind each `\n` of the normalized original, keyed
-  // by its index in the normalized original.
-  const originalBreaks = new Map<number, string>();
-  const breakStyles = new Set<string>();
-  let normalizedIndex = 0;
+  const originalLines: string[] = [];
+  const originalBreaks: string[] = [];
 
-  for (const part of original.split(/(\r\n|\r|\n)/)) {
-    if (part === "\r\n" || part === "\r" || part === "\n") {
-      originalBreaks.set(normalizedIndex, part);
-      breakStyles.add(part);
-      normalizedIndex += 1;
+  for (const [index, part] of original.split(/(\r\n|\r|\n)/).entries()) {
+    if (index % 2 === 0) {
+      originalLines.push(part);
     } else {
-      normalizedIndex += part.length;
+      originalBreaks.push(part);
     }
   }
 
-  const newBreak = breakStyles.size === 1 ? [...breakStyles][0]! : "\n";
-  const maxShared = Math.min(normalizedOriginal.length, draft.length);
+  const newBreak = originalBreaks.every(
+    (lineBreak) => lineBreak === originalBreaks[0],
+  )
+    ? originalBreaks[0]!
+    : "\n";
+  const draftLines = draft.split("\n");
+  // The stored line break each draft line break keeps, or undefined for a
+  // new one. Index j is the break between draft lines j and j + 1.
+  const keptBreaks: Array<string | undefined> = Array.from({
+    length: draftLines.length - 1,
+  });
+  const lineMatches = matchUnchangedLines(originalLines, draftLines);
+  let previousOriginal = -1;
+  let previousDraft = -1;
+
+  // Walk the unchanged lines, plus a virtual one past the end.
+  for (let draftLine = 0; draftLine <= draftLines.length; draftLine += 1) {
+    const originalLine =
+      draftLine === draftLines.length
+        ? originalLines.length
+        : lineMatches[draftLine]!;
+
+    if (originalLine === -1) {
+      continue;
+    }
+
+    if (
+      originalLine === previousOriginal + 1 &&
+      draftLine === previousDraft + 1
+    ) {
+      if (previousDraft >= 0 && draftLine < draftLines.length) {
+        keptBreaks[previousDraft] = originalBreaks[previousOriginal];
+      }
+    } else {
+      keepBreaksInChangedRun(
+        { breaks: originalBreaks, lines: originalLines },
+        { breaks: keptBreaks, lines: draftLines },
+        previousOriginal + 1,
+        originalLine,
+        previousDraft + 1,
+        draftLine,
+      );
+    }
+
+    previousOriginal = originalLine;
+    previousDraft = draftLine;
+  }
+
+  const parts: string[] = [draftLines[0]!];
+
+  for (let index = 0; index < keptBreaks.length; index += 1) {
+    const lineBreak = keptBreaks[index] ?? newBreak;
+
+    // A lone `\r` straight before a break that starts with `\n` would read
+    // as one `\r\n` line break and lose a line.
+    if (
+      lineBreak.startsWith("\n") &&
+      draftLines[index] === "" &&
+      parts[parts.length - 2] === "\r"
+    ) {
+      parts[parts.length - 2] = "\r\n";
+    }
+
+    parts.push(lineBreak, draftLines[index + 1]!);
+  }
+
+  return parts.join("");
+}
+
+/**
+ * Finds which line breaks of a run of changed lines were already there.
+ * The run is original lines [originalStart, originalEnd) and draft lines
+ * [draftStart, draftEnd), between unchanged lines (or the start and end).
+ * Its line breaks include the ones joining it to the unchanged lines.
+ */
+function keepBreaksInChangedRun(
+  original: { breaks: string[]; lines: string[] },
+  draft: { breaks: Array<string | undefined>; lines: string[] },
+  originalStart: number,
+  originalEnd: number,
+  draftStart: number,
+  draftEnd: number,
+) {
+  const originalBreaks = breakRange(
+    originalStart,
+    originalEnd,
+    original.lines.length,
+  );
+  const draftBreaks = breakRange(draftStart, draftEnd, draft.lines.length);
+  const originalCount = originalBreaks.last - originalBreaks.first + 1;
+  const draftCount = draftBreaks.last - draftBreaks.first + 1;
+
+  if (originalCount <= 0 || draftCount <= 0) {
+    return;
+  }
+
+  if (originalCount === draftCount) {
+    for (let offset = 0; offset < draftCount; offset += 1) {
+      draft.breaks[draftBreaks.first + offset] =
+        original.breaks[originalBreaks.first + offset];
+    }
+
+    return;
+  }
+
+  // Different numbers of line breaks: diff the run's text, with the
+  // unchanged lines at either end left empty, as they match anyway.
+  const originalText = runText(
+    original.lines,
+    originalBreaks,
+    originalStart,
+    originalEnd,
+  );
+  const draftText = runText(draft.lines, draftBreaks, draftStart, draftEnd);
+  const matches = matchSequences(originalText, draftText);
+  // The ordinal of each line break of the original run, by text index.
+  const breakOrdinal = new Map<number, number>();
+  let ordinal = 0;
+
+  for (let index = 0; index < originalText.length; index += 1) {
+    if (originalText[index] === "\n") {
+      breakOrdinal.set(index, ordinal);
+      ordinal += 1;
+    }
+  }
+
+  ordinal = 0;
+
+  for (let index = 0; index < draftText.length; index += 1) {
+    if (draftText[index] !== "\n") {
+      continue;
+    }
+
+    const match = breakOrdinal.get(matches[index]!);
+
+    if (match !== undefined) {
+      draft.breaks[draftBreaks.first + ordinal] =
+        original.breaks[originalBreaks.first + match];
+    }
+
+    ordinal += 1;
+  }
+}
+
+/** The line breaks touching lines [start, end): first and last index. */
+function breakRange(start: number, end: number, lineCount: number) {
+  return {
+    first: start > 0 ? start - 1 : 0,
+    last: end < lineCount ? end - 1 : end - 2,
+  };
+}
+
+/**
+ * The text spanning a run's line breaks, written with `\n`, with the
+ * unchanged line at either end left empty.
+ */
+function runText(
+  lines: string[],
+  breaks: { first: number; last: number },
+  start: number,
+  end: number,
+): string {
+  const parts: string[] = [];
+
+  for (let line = breaks.first; line <= breaks.last + 1; line += 1) {
+    parts.push(line < start || line >= end ? "" : lines[line]!);
+  }
+
+  return parts.join("\n");
+}
+
+/**
+ * For each draft line, the index of the same unchanged original line, or -1.
+ * Matches the common first and last lines, then lines that appear exactly
+ * once in the rest of both and keep their order (a longest increasing
+ * subsequence). Repeated lines are left to `keepBreaksInChangedRun`, so a
+ * line like an empty one or a repeated heading never pairs with the wrong
+ * copy.
+ */
+function matchUnchangedLines(
+  originalLines: string[],
+  draftLines: string[],
+): Int32Array {
+  const matches = new Int32Array(draftLines.length).fill(-1);
+  const shared = Math.min(originalLines.length, draftLines.length);
   let prefix = 0;
 
-  while (prefix < maxShared && normalizedOriginal[prefix] === draft[prefix]) {
+  while (prefix < shared && originalLines[prefix] === draftLines[prefix]) {
+    matches[prefix] = prefix;
     prefix += 1;
   }
 
   let suffix = 0;
 
   while (
-    suffix < maxShared - prefix &&
-    normalizedOriginal[normalizedOriginal.length - 1 - suffix] ===
-      draft[draft.length - 1 - suffix]
+    suffix < shared - prefix &&
+    originalLines[originalLines.length - 1 - suffix] ===
+      draftLines[draftLines.length - 1 - suffix]
   ) {
+    matches[draftLines.length - 1 - suffix] = originalLines.length - 1 - suffix;
     suffix += 1;
   }
 
-  const suffixStart = draft.length - suffix;
-  const offset = normalizedOriginal.length - draft.length;
-  let result = "";
+  // As many lines on both sides: the edits stayed within lines, so every
+  // line keeps its place. (A line added in one place and another removed
+  // elsewhere also looks like this; then the breaks between those two
+  // edits shift by one line.)
+  if (originalLines.length === draftLines.length) {
+    for (let index = prefix; index < draftLines.length - suffix; index += 1) {
+      matches[index] = index;
+    }
 
-  for (let index = 0; index < draft.length; index += 1) {
-    const character = draft[index]!;
+    return matches;
+  }
 
-    if (character !== "\n") {
-      result += character;
-    } else if (index < prefix) {
-      result += originalBreaks.get(index) ?? "\n";
-    } else if (index >= suffixStart) {
-      result += originalBreaks.get(index + offset) ?? "\n";
-    } else {
-      result += newBreak;
+  // Lines in the middle that appear exactly once on each side.
+  const counts = new Map<
+    string,
+    {
+      draft: number;
+      draftIndex: number;
+      original: number;
+      originalIndex: number;
+    }
+  >();
+  const countOf = (line: string) => {
+    let count = counts.get(line);
+
+    if (!count) {
+      count = { draft: 0, draftIndex: -1, original: 0, originalIndex: -1 };
+      counts.set(line, count);
+    }
+
+    return count;
+  };
+
+  for (let index = prefix; index < originalLines.length - suffix; index += 1) {
+    const count = countOf(originalLines[index]!);
+    count.original += 1;
+    count.originalIndex = index;
+  }
+
+  for (let index = prefix; index < draftLines.length - suffix; index += 1) {
+    const count = countOf(draftLines[index]!);
+    count.draft += 1;
+    count.draftIndex = index;
+  }
+
+  // In draft order: the original index of each line unique on both sides.
+  const unique: Array<{ draftIndex: number; originalIndex: number }> = [];
+
+  for (let index = prefix; index < draftLines.length - suffix; index += 1) {
+    const count = counts.get(draftLines[index]!)!;
+
+    if (count.draft === 1 && count.original === 1) {
+      unique.push({ draftIndex: index, originalIndex: count.originalIndex });
     }
   }
 
-  return result;
+  // Longest run of those whose original indexes increase too.
+  const tails: number[] = [];
+  const previous = new Int32Array(unique.length).fill(-1);
+
+  for (let index = 0; index < unique.length; index += 1) {
+    const originalIndex = unique[index]!.originalIndex;
+    let low = 0;
+    let high = tails.length;
+
+    while (low < high) {
+      const middle = (low + high) >> 1;
+
+      if (unique[tails[middle]!]!.originalIndex < originalIndex) {
+        low = middle + 1;
+      } else {
+        high = middle;
+      }
+    }
+
+    previous[index] = low > 0 ? tails[low - 1]! : -1;
+    tails[low] = index;
+  }
+
+  for (
+    let index = tails.length > 0 ? tails[tails.length - 1]! : -1;
+    index !== -1;
+    index = previous[index]!
+  ) {
+    matches[unique[index]!.draftIndex] = unique[index]!.originalIndex;
+  }
+
+  return matches;
+}
+
+/**
+ * For each item of `b`, the index of the matching item in `a`, or -1:
+ * a common start and end, then Myers' diff of the rest. When the diff would
+ * cost more than the limits above, only the common start and end match.
+ */
+function matchSequences(
+  a: ArrayLike<unknown>,
+  b: ArrayLike<unknown>,
+): Int32Array {
+  const matches = new Int32Array(b.length).fill(-1);
+  const shared = Math.min(a.length, b.length);
+  let prefix = 0;
+
+  while (prefix < shared && a[prefix] === b[prefix]) {
+    matches[prefix] = prefix;
+    prefix += 1;
+  }
+
+  let suffix = 0;
+
+  while (
+    suffix < shared - prefix &&
+    a[a.length - 1 - suffix] === b[b.length - 1 - suffix]
+  ) {
+    matches[b.length - 1 - suffix] = a.length - 1 - suffix;
+    suffix += 1;
+  }
+
+  diffMiddle(
+    a,
+    b,
+    prefix,
+    a.length - suffix,
+    prefix,
+    b.length - suffix,
+    matches,
+  );
+
+  return matches;
+}
+
+/**
+ * Myers' diff of a[aStart, aEnd) and b[bStart, bEnd), writing matches into
+ * `matches`. Does nothing when it would cost more than the limits above.
+ */
+function diffMiddle(
+  a: ArrayLike<unknown>,
+  b: ArrayLike<unknown>,
+  aStart: number,
+  aEnd: number,
+  bStart: number,
+  bEnd: number,
+  matches: Int32Array,
+) {
+  const aLength = aEnd - aStart;
+  const bLength = bEnd - bStart;
+  const total = aLength + bLength;
+
+  if (aLength === 0 || bLength === 0) {
+    return;
+  }
+
+  const maxEdits = Math.min(
+    total,
+    MAX_EDIT_SIZE,
+    Math.floor(MAX_DIFF_STEPS / total),
+  );
+  // furthest[center + k]: the furthest x reached on diagonal k = x - y.
+  const center = maxEdits + 1;
+  const furthest = new Int32Array(2 * maxEdits + 3);
+  // Before each step, the part of `furthest` that step reads (diagonals
+  // -edits - 1 to edits + 1), for walking the path back afterwards.
+  const history: Int32Array[] = [];
+
+  for (let edits = 0; edits <= maxEdits; edits += 1) {
+    history.push(furthest.slice(center - edits - 1, center + edits + 2));
+
+    for (let k = -edits; k <= edits; k += 2) {
+      let x =
+        k === -edits ||
+        (k !== edits && furthest[center + k - 1]! < furthest[center + k + 1]!)
+          ? furthest[center + k + 1]!
+          : furthest[center + k - 1]! + 1;
+      let y = x - k;
+
+      while (x < aLength && y < bLength && a[aStart + x] === b[bStart + y]) {
+        x += 1;
+        y += 1;
+      }
+
+      furthest[center + k] = x;
+
+      if (x >= aLength && y >= bLength) {
+        walkBack(history, edits, aLength, bLength, (matchX, matchY) => {
+          matches[bStart + matchY] = aStart + matchX;
+        });
+
+        return;
+      }
+    }
+  }
+}
+
+function walkBack(
+  history: Int32Array[],
+  edits: number,
+  endX: number,
+  endY: number,
+  onMatch: (x: number, y: number) => void,
+) {
+  let x = endX;
+  let y = endY;
+
+  for (let step = edits; step > 0; step -= 1) {
+    // Diagonal k of the snapshot taken before this step.
+    const before = history[step]!;
+    const at = (k: number) => before[k + step + 1]!;
+    const k = x - y;
+    const previousK =
+      k === -step || (k !== step && at(k - 1) < at(k + 1)) ? k + 1 : k - 1;
+    const previousX = at(previousK);
+    const previousY = previousX - previousK;
+
+    while (x > previousX && y > previousY) {
+      x -= 1;
+      y -= 1;
+      onMatch(x, y);
+    }
+
+    x = previousX;
+    y = previousY;
+  }
+
+  // The first stretch of the path, before any edit, is all matches.
+  while (x > 0 && y > 0) {
+    x -= 1;
+    y -= 1;
+    onMatch(x, y);
+  }
 }
