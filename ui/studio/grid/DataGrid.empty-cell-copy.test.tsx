@@ -230,6 +230,16 @@ describe("DataGrid keyboard copy of empty and NULL cells", () => {
     expect(setData).not.toHaveBeenCalled();
   });
 
+  it("lets the browser copy a whitespace-only text selection instead of the empty focused cell", () => {
+    createSelection({ isCollapsed: false, text: " " });
+    renderGrid({ focusedCell: { columnId: "note", rowIndex: 0 } });
+
+    const { copyEvent, setData } = dispatchCopyEvent();
+
+    expect(copyEvent.defaultPrevented).toBe(false);
+    expect(setData).not.toHaveBeenCalled();
+  });
+
   it("leaves the clipboard alone when keyboard focus is on a control outside the grid", () => {
     createSelection({ isCollapsed: true });
     renderGrid({ focusedCell: { columnId: "note", rowIndex: 0 } });

@@ -1711,7 +1711,10 @@ export function DataGrid(props: DataGridProps) {
             ? getFocusedCellClipboardText()
             : null;
 
-      if (text == null) {
+      // `hasNativeTextSelection()` ignores whitespace-only selections. When
+      // the grid has only an empty value to offer, let a whitespace selection
+      // on the page win instead of replacing it with "".
+      if (text == null || (text === "" && hasAnyNativeTextSelection())) {
         return;
       }
 
@@ -3535,6 +3538,19 @@ function hasNativeTextSelection(): boolean {
   }
 
   return selection.toString().trim().length > 0;
+}
+
+/**
+ * Like `hasNativeTextSelection()`, but counts whitespace-only selections too.
+ */
+function hasAnyNativeTextSelection(): boolean {
+  const selection = window.getSelection();
+
+  if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
+    return false;
+  }
+
+  return selection.toString().length > 0;
 }
 
 function clearNativeTextSelection(): void {
