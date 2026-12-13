@@ -89,7 +89,8 @@ beforeAll(async () => {
       "created_at" timestamptz not null default now(),
       "token" uuid not null default gen_random_uuid(),
       "display_name" text not null,
-      "nickname" text
+      "nickname" text,
+      "note" text default 'hello'
     )
   `);
 }, DEMO_START_TIMEOUT_MS + 30_000);
@@ -210,5 +211,61 @@ describe("insert row database defaults", () => {
       ["row-empty-name"],
     );
     expect(rows).toEqual([{ display_name: "", weight: 0 }]);
+  });
+
+  it("clearing a typed value with the keyboard leaves the column untouched again", async () => {
+    await newPage();
+    await openTable();
+    await insertRow();
+    await typeInto("id", "row-cleared-name");
+    await typeInto("display_name", "typo");
+    await expect(insertCell("display_name").innerText()).resolves.toBe("typo");
+
+    // Real input: reopen the cell, click into the box, select the text,
+    // delete it and press Enter. (Reopening doesn't focus the box yet:
+    // PRS-1569.)
+    await insertCell("display_name").dblclick();
+    await editor().locator("input").click();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.press("Backspace");
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(200);
+
+    await expect(insertCell("display_name").innerText()).resolves.toBe(
+      "(required)",
+    );
+
+    await save();
+    const failure = page.getByText('"insert" operation failed');
+    await failure.or(page.getByText("Row saved successfully")).waitFor();
+
+    const rows = await runSql(
+      `select "display_name" from "public"."${table}" where "id" = $1`,
+      ["row-cleared-name"],
+    );
+    expect(rows).toEqual([]);
+  });
+
+  it("stores NULL over a column default when the user chooses Set to NULL", async () => {
+    await newPage();
+    await openTable();
+    await insertRow();
+    await expect(insertCell("note").innerText()).resolves.toBe(
+      "(default) 'hello'",
+    );
+    await typeInto("id", "row-null-note");
+    await typeInto("display_name", "Notes");
+    await insertCell("note").dblclick();
+    await editor().getByRole("button", { name: "Set to NULL" }).click();
+    await expect(insertCell("note").innerText()).resolves.toBe("NULL");
+    await save();
+
+    await page.getByText("row-null-note").first().waitFor();
+
+    const rows = await runSql(
+      `select "note" from "public"."${table}" where "id" = $1`,
+      ["row-null-note"],
+    );
+    expect(rows).toEqual([{ note: null }]);
   });
 });
