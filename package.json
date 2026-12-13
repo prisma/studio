@@ -166,7 +166,7 @@
     "test": "vitest --passWithNoTests",
     "test:checkpoint": "vitest --project checkpoint",
     "test:data": "vitest --project data",
-    "test:data:mysql": "STUDIO_MYSQL_TEST_URL=${STUDIO_MYSQL_TEST_URL:-mysql://root@localhost:15306/studio} vitest --project data data/mysql-core/adapter.test.ts data/mysql-core/dml.test.ts data/mysql-core/introspection.test.ts",
+    "test:data:mysql": "STUDIO_MYSQL_TEST_URL=${STUDIO_MYSQL_TEST_URL:-mysql://root@localhost:15306/studio} vitest --project data data/mysql-core/adapter.test.ts data/mysql-core/dml.test.ts data/mysql-core/introspection.test.ts data/mysql-core/temporal-writes.test.ts",
     "test:demo": "vitest --project demo",
     "test:e2e": "STUDIO_RUN_E2E=1 vitest --passWithNoTests --project e2e",
     "streams:use-local": "node scripts/dev/install-local-streams.mjs",
