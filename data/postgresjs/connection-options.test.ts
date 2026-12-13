@@ -114,6 +114,107 @@ describe("createPostgresJSConnectionConfig", () => {
     );
   });
 
+  it("strips the Prisma ORM schema parameter from the documented connection string format", () => {
+    // Prisma ORM's documented PostgreSQL connection strings end with
+    // "?schema=<name>". postgres.js does not know the parameter and forwards
+    // it to the server as a runtime configuration parameter, which the server
+    // rejects with `unrecognized configuration parameter "schema"`
+    // (prisma/studio#1363). Studio picks the schema from introspection
+    // instead, so the parameter is consumed client-side.
+    const config = createPostgresJSConnectionConfig(
+      "postgresql://janedoe:mypassword@localhost:5432/mydb?schema=sample",
+    );
+
+    expect(config.connectionString).toBe(
+      "postgresql://janedoe:mypassword@localhost:5432/mydb",
+    );
+    expect(config.options).toEqual({});
+  });
+
+  it("strips all Prisma ORM-specific parameters before postgres.js sees them", () => {
+    const config = createPostgresJSConnectionConfig(
+      "postgres://user:pass@db.example.com:5432/mydb?connection_limit=5&pgbouncer=true&pool_timeout=20&schema=public&socket_timeout=5000&statement_cache_size=100",
+    );
+
+    expect(config.connectionString).toBe(
+      "postgres://user:pass@db.example.com:5432/mydb",
+    );
+    expect(config.options).toEqual({});
+
+    const client = postgres(config.connectionString, config.options);
+    const connection = (
+      client.options as { connection: Record<string, unknown> }
+    ).connection;
+
+    for (const parameter of [
+      "connection_limit",
+      "pgbouncer",
+      "pool_timeout",
+      "schema",
+      "socket_timeout",
+      "statement_cache_size",
+    ]) {
+      expect(connection[parameter]).toBeUndefined();
+    }
+  });
+
+  it("strips the Prisma ORM TLS parameters sslaccept and sslidentity", () => {
+    const config = createPostgresJSConnectionConfig(
+      "postgres://user@db.example.com/mydb?sslaccept=accept_invalid_certs&sslidentity=AABBCCDD",
+    );
+
+    expect(config.connectionString).toBe("postgres://user@db.example.com/mydb");
+    expect(config.options).toEqual({});
+  });
+
+  it("removes repeated ORM parameters entirely", () => {
+    const config = createPostgresJSConnectionConfig(
+      "postgres://user@db.example.com/mydb?schema=a&schema=b",
+    );
+
+    expect(config.connectionString).toBe("postgres://user@db.example.com/mydb");
+  });
+
+  it("strips ORM parameters alongside client-side SSL file parameters", () => {
+    const readFile = createReadFileMock({ "/certs/ca.pem": "CA-PEM" });
+
+    const config = createPostgresJSConnectionConfig(
+      "postgres://user@db.example.com/mydb?schema=public&sslmode=require&sslrootcert=/certs/ca.pem",
+      { readFile },
+    );
+
+    expect(config.connectionString).toBe("postgres://user@db.example.com/mydb");
+
+    const ssl = config.options.ssl as TlsSslOptions;
+
+    expect(ssl.ca).toBe("CA-PEM");
+    expect(ssl.rejectUnauthorized).toBe(true);
+    expect(ssl.checkServerIdentity?.()).toBeUndefined();
+  });
+
+  it("keeps server parameters next to stripped ORM parameters, including search_path via options", () => {
+    const config = createPostgresJSConnectionConfig(
+      "postgres://user@db.example.com/mydb?application_name=studio&connect_timeout=10&connection_limit=5&options=-c%20search_path%3Dapp&schema=public",
+    );
+
+    expect(config.connectionString).toBe(
+      "postgres://user@db.example.com/mydb?application_name=studio&connect_timeout=10&options=-c+search_path%3Dapp",
+    );
+
+    const client = postgres(config.connectionString, config.options);
+    const connection = (
+      client.options as { connection: Record<string, unknown> }
+    ).connection;
+
+    expect(connection.schema).toBeUndefined();
+    expect(connection.connection_limit).toBeUndefined();
+    expect(connection.application_name).toBe("studio");
+    // libpq's and the server's documented way of setting the default schema
+    // via the connection string.
+    expect(connection.options).toBe("-c search_path=app");
+    expect(client.options.connect_timeout).toBe(10);
+  });
+
   it("leaves connection strings without client-side ssl file parameters untouched", () => {
     const readFile = createReadFileMock({});
 

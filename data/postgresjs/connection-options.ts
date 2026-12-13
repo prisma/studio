@@ -16,6 +16,35 @@ const SSL_FILE_PARAMETERS = [
 type SslFileParameter = (typeof SSL_FILE_PARAMETERS)[number];
 
 /**
+ * Prisma ORM-specific connection parameters. They configure Prisma ORM's
+ * client-side behavior and are neither libpq keywords nor server settings:
+ *
+ * - `schema` selects the schema Prisma ORM works against. Studio introspects
+ *   all schemas and tracks the selected one per query instead.
+ * - `connection_limit`, `pool_timeout`, `socket_timeout` configure Prisma
+ *   ORM's connection pool and sockets.
+ * - `pgbouncer` and `statement_cache_size` configure Prisma ORM's prepared
+ *   statement handling.
+ * - `sslaccept` and `sslidentity` configure Prisma ORM's TLS verification.
+ *
+ * postgres.js forwards every query parameter it does not know to the server
+ * as a runtime configuration parameter, so leaving them in the string makes
+ * the server reject the connection with `unrecognized configuration
+ * parameter "..."` (prisma/studio#1363). They are consumed client-side and
+ * never reach the server.
+ */
+const ORM_SPECIFIC_PARAMETERS = [
+  "connection_limit",
+  "pgbouncer",
+  "pool_timeout",
+  "schema",
+  "socket_timeout",
+  "sslaccept",
+  "sslidentity",
+  "statement_cache_size",
+] as const;
+
+/**
  * The `sslmode` values accepted by libpq.
  */
 const SSL_MODES = [
@@ -44,8 +73,9 @@ export interface PostgresJSSslOptions {
 
 export interface PostgresJSConnectionConfig {
   /**
-   * The connection string with client-side SSL parameters removed so
-   * postgres.js does not forward them to the server.
+   * The connection string with client-side SSL parameters and Prisma
+   * ORM-specific parameters removed so postgres.js does not forward them to
+   * the server.
    */
   connectionString: string;
   /**
@@ -61,13 +91,17 @@ export interface PostgresJSConnectionConfigDependencies {
 
 /**
  * Translates a PostgreSQL connection string into postgres.js client options,
- * consuming the standard libpq SSL parameters (`sslrootcert`, `sslcert`,
- * `sslkey`, `sslpassword`, and `sslmode` when needed) client-side instead of
- * letting postgres.js forward them to the server as runtime configuration
- * parameters.
+ * consuming client-side parameters instead of letting postgres.js forward
+ * them to the server as runtime configuration parameters:
  *
- * Connection strings without client-side SSL file parameters are returned
- * unchanged; postgres.js already consumes `sslmode` on its own.
+ * - the standard libpq SSL parameters (`sslrootcert`, `sslcert`, `sslkey`,
+ *   `sslpassword`, and `sslmode` when needed), and
+ * - the Prisma ORM-specific parameters (`schema`, `connection_limit`,
+ *   `pool_timeout`, `pgbouncer`, `statement_cache_size`, `socket_timeout`,
+ *   `sslaccept`, and `sslidentity`).
+ *
+ * Connection strings without such parameters are returned unchanged;
+ * postgres.js already consumes `sslmode` on its own.
  */
 export function createPostgresJSConnectionConfig(
   connectionString: string,
@@ -87,6 +121,15 @@ export function createPostgresJSConnectionConfig(
     connectionString.slice(questionMarkIndex + 1),
   );
 
+  let changed = false;
+
+  for (const parameter of ORM_SPECIFIC_PARAMETERS) {
+    if (parameters.has(parameter)) {
+      parameters.delete(parameter);
+      changed = true;
+    }
+  }
+
   const sslFileValues = new Map<SslFileParameter, string>();
 
   for (const parameter of SSL_FILE_PARAMETERS) {
@@ -95,11 +138,21 @@ export function createPostgresJSConnectionConfig(
 
     if (value !== undefined) {
       sslFileValues.set(parameter, value);
+      changed = true;
     }
   }
 
-  if (sslFileValues.size === 0) {
+  if (!changed) {
     return { connectionString, options: {} };
+  }
+
+  if (sslFileValues.size === 0) {
+    const remainingQuery = parameters.toString();
+
+    return {
+      connectionString: remainingQuery ? `${base}?${remainingQuery}` : base,
+      options: {},
+    };
   }
 
   for (const parameter of SSL_FILE_PARAMETERS) {
