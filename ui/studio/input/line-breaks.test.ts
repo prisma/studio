@@ -299,6 +299,29 @@ describe("restoreLineBreaks", () => {
     expect(performance.now() - started).toBeLessThan(2000);
   });
 
+  it("shares one diff budget across all changed runs in a save", () => {
+    // 1,000 unique lines kept as anchors, each followed by a 1,000-character
+    // line that the draft replaces with two unrelated 500-character lines:
+    // 1,000 separate runs, each too large to diff.
+    const originalLines: string[] = [];
+    const draftLines: string[] = [];
+
+    for (let index = 0; index < 1000; index += 1) {
+      originalLines.push(`anchor ${index}`, "a".repeat(1000));
+      draftLines.push(`anchor ${index}`, "b".repeat(500), "c".repeat(500));
+    }
+
+    const original = originalLines
+      .map((line, index) => `${line}${index % 2 === 0 ? "\r\n" : "\n"}`)
+      .join("");
+    const draft = `${draftLines.join("\n")}\n`;
+    const started = performance.now();
+    const restored = restoreLineBreaks(original, draft);
+
+    expect(normalizeLineBreaks(restored)).toBe(draft);
+    expect(performance.now() - started).toBeLessThan(2000);
+  });
+
   it("restores a large value quickly", () => {
     // One stored `\r` and 80,000 lines; the user appends a character.
     const original = `first\r${Array.from({ length: 80_000 }, (_, index) => `line ${index}`).join("\n")}`;

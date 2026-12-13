@@ -1,11 +1,16 @@
 const LINE_BREAK = /\r\n|\r|\n/g;
 
 // Myers' diff costs about (length × edit size) steps and (edit size)²
-// memory. Past these limits a diff gives up: whole lines that it can't
-// align are handled as one changed run, and line breaks in a run of
-// characters it can't align are written as new.
+// memory. One save gets MAX_DIFF_STEPS in all, shared by every run of
+// changed lines it diffs, and one diff stops at MAX_EDIT_SIZE edits. A diff
+// past either limit gives up, and that run's line breaks are written as new.
 const MAX_DIFF_STEPS = 20_000_000;
 const MAX_EDIT_SIZE = 1000;
+
+/** What is left of the save's MAX_DIFF_STEPS. */
+interface DiffBudget {
+  steps: number;
+}
 
 export function hasLineBreak(value: string): boolean {
   return /[\r\n]/.test(value);
@@ -67,6 +72,7 @@ export function restoreLineBreaks(original: string, draft: string): string {
     length: draftLines.length - 1,
   });
   const lineMatches = matchUnchangedLines(originalLines, draftLines);
+  const budget: DiffBudget = { steps: MAX_DIFF_STEPS };
   let previousOriginal = -1;
   let previousDraft = -1;
 
@@ -96,6 +102,7 @@ export function restoreLineBreaks(original: string, draft: string): string {
         originalLine,
         previousDraft + 1,
         draftLine,
+        budget,
       );
     }
 
@@ -137,6 +144,7 @@ function keepBreaksInChangedRun(
   originalEnd: number,
   draftStart: number,
   draftEnd: number,
+  budget: DiffBudget,
 ) {
   const originalBreaks = breakRange(
     originalStart,
@@ -169,7 +177,7 @@ function keepBreaksInChangedRun(
     originalEnd,
   );
   const draftText = runText(draft.lines, draftBreaks, draftStart, draftEnd);
-  const matches = matchSequences(originalText, draftText);
+  const matches = matchSequences(originalText, draftText, budget);
   // The ordinal of each line break of the original run, by text index.
   const breakOrdinal = new Map<number, number>();
   let ordinal = 0;
@@ -351,11 +359,12 @@ function matchUnchangedLines(
 /**
  * For each item of `b`, the index of the matching item in `a`, or -1:
  * a common start and end, then Myers' diff of the rest. When the diff would
- * cost more than the limits above, only the common start and end match.
+ * go past the limits above, only the common start and end match.
  */
 function matchSequences(
   a: ArrayLike<unknown>,
   b: ArrayLike<unknown>,
+  budget: DiffBudget,
 ): Int32Array {
   const matches = new Int32Array(b.length).fill(-1);
   const shared = Math.min(a.length, b.length);
@@ -384,6 +393,7 @@ function matchSequences(
     prefix,
     b.length - suffix,
     matches,
+    budget,
   );
 
   return matches;
@@ -391,7 +401,8 @@ function matchSequences(
 
 /**
  * Myers' diff of a[aStart, aEnd) and b[bStart, bEnd), writing matches into
- * `matches`. Does nothing when it would cost more than the limits above.
+ * `matches`, and charging its work to `budget`. Does nothing when it would
+ * go past the limits above.
  */
 function diffMiddle(
   a: ArrayLike<unknown>,
@@ -401,6 +412,7 @@ function diffMiddle(
   bStart: number,
   bEnd: number,
   matches: Int32Array,
+  budget: DiffBudget,
 ) {
   const aLength = aEnd - aStart;
   const bLength = bEnd - bStart;
@@ -410,11 +422,7 @@ function diffMiddle(
     return;
   }
 
-  const maxEdits = Math.min(
-    total,
-    MAX_EDIT_SIZE,
-    Math.floor(MAX_DIFF_STEPS / total),
-  );
+  const maxEdits = Math.min(total, MAX_EDIT_SIZE);
   // furthest[center + k]: the furthest x reached on diagonal k = x - y.
   const center = maxEdits + 1;
   const furthest = new Int32Array(2 * maxEdits + 3);
@@ -423,6 +431,13 @@ function diffMiddle(
   const history: Int32Array[] = [];
 
   for (let edits = 0; edits <= maxEdits; edits += 1) {
+    // This step's diagonals and the copy of them for walking back.
+    budget.steps -= 2 * edits + 3;
+
+    if (budget.steps < 0) {
+      return;
+    }
+
     history.push(furthest.slice(center - edits - 1, center + edits + 2));
 
     for (let k = -edits; k <= edits; k += 2) {
@@ -433,10 +448,14 @@ function diffMiddle(
           : furthest[center + k - 1]! + 1;
       let y = x - k;
 
+      const snakeStart = x;
+
       while (x < aLength && y < bLength && a[aStart + x] === b[bStart + y]) {
         x += 1;
         y += 1;
       }
+
+      budget.steps -= x - snakeStart;
 
       furthest[center + k] = x;
 
