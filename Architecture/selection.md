@@ -149,6 +149,14 @@ Because `useUiState` is backed by a TanStack DB local collection (`uiLocalStateC
 - Paste targets the cell range. With no range and no row selection, it targets the focused cell, under the same focus rules as typing to edit (`isKeyboardFocusInGrid` and `isFocusedCellInView` in `focused-cell.ts`), only when `canWriteToCell` allows that cell, and only for a single-value clipboard (a 1x1 matrix from `parseClipboardMatrix`), so it never spreads into cells the user didn't select. Otherwise paste does nothing. Focused cells on staged insert rows are outside the grid's rows, so they get no fallback.
 - Pasting into a selection that would change more than `LARGE_PASTE_CELL_COUNT` (20) writable cells asks for confirmation first (`usePasteConfirmation` in the table view), because a single copied value fills the whole selection.
 
+## Copying Empty Values
+
+- The clipboard text getters in `DataGrid` (focused cell, cell range, selected rows) and `buildSerializedSelectionExport` in `SelectionExportMenu` return `null` when there is nothing to copy, and a string otherwise. "Nothing to copy" includes a cell range or export that no longer covers any row, for example a range kept from an earlier, longer SQL result.
+- An empty-string or NULL cell serializes to `""` (`stringifyCellValue`). That is a value to copy, not "nothing": copy handlers check `text == null`, never `!text`, so an empty cell still calls `preventDefault()` and replaces the clipboard. Returning early would let the browser's native copy run with nothing selected, which leaves the previous clipboard content in place.
+- Selected rows always keep one line each, even when every cell in the row is empty, so in a one-column grid pasted values land on the right rows.
+- The focused cell is an implicit copy target: keyboard copy uses it only while keyboard focus is in the grid or on the page itself (`document.body`), never while focus is on another control such as a toolbar button, the sidebar or a dialog. Explicit selections (cell ranges, selected rows) copy wherever focus is, unless it is in an editable element or there is a native text selection.
+- The window `copy` listener is only attached while the grid has a focused cell, a cell range or selected rows.
+
 ## Row Selector Column
 
 - The grid owns the row-selector (`__ps_select`) cell's content: `DataGrid` renders a decorative `Checkbox` marker into it, so every view gets the same marker without defining it in its column defs.
