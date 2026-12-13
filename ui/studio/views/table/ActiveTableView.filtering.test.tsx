@@ -3487,7 +3487,7 @@ describe("ActiveTableView filtering", () => {
 
       expect(dialog).not.toBeNull();
       expect(dialog?.querySelector("p")?.textContent?.trim()).toBe(
-        "Commit 1 updated row to the database?",
+        "Update 1 row in the database?",
       );
       expect(dialog?.className).toContain("border-border");
       expect(dialog?.className).toContain("bg-card");
@@ -4277,7 +4277,7 @@ describe("ActiveTableView filtering", () => {
     await flush();
 
     expect(document.body.textContent).toContain(
-      "Commit 1 updated row to the database?",
+      "Update 1 row in the database?",
     );
     expect(document.body.textContent).toContain("yes, write to db");
 

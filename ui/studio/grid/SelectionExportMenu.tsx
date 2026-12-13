@@ -11,6 +11,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "../../components/ui/dropdown-menu";
+import { type ColumnDatatypesById } from "../../lib/format-bytes";
 import { cn } from "../../lib/utils";
 import type { GridSelectionRange } from "./cell-selection";
 import {
@@ -26,6 +27,7 @@ import {
 interface SelectionExportMenuProps {
   cellSelectionRange: GridSelectionRange | null;
   columnIds: string[];
+  columns?: ColumnDatatypesById;
   filenameBase: string;
   rows: Record<string, unknown>[];
   rowSelectionState: RowSelectionState;
@@ -40,6 +42,7 @@ export function SelectionExportMenu(props: SelectionExportMenuProps) {
   const {
     cellSelectionRange,
     columnIds,
+    columns,
     filenameBase,
     rowSelectionState,
     rows,
@@ -67,6 +70,7 @@ export function SelectionExportMenu(props: SelectionExportMenuProps) {
     if (cellSelectionRange) {
       return buildCellSelectionExportTable({
         columnIds,
+        columns,
         range: cellSelectionRange,
         rows,
       });
@@ -75,6 +79,7 @@ export function SelectionExportMenu(props: SelectionExportMenuProps) {
     if (selectedRowCount > 0) {
       return buildRowSelectionExportTable({
         columnIds,
+        columns,
         rowSelectionState,
         rows,
       });

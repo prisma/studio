@@ -347,7 +347,7 @@ export function SqlView(_props: ViewProps) {
   const sqlValidationAbortControllerRef = useRef<AbortController | null>(null);
   const editorViewRef = useRef<EditorView | null>(null);
   const aiPromptInputRef = useRef<HTMLInputElement | null>(null);
-  const isMountedRef = useRef(true);
+  const isMountedRef = useRef(false);
   const runCurrentSqlRef = useRef<() => void>(() => undefined);
   const sqlFeedbackPanelRef = useRef<HTMLDivElement | null>(null);
   const persistedSqlDraftRef = useRef<string | null>(initialPersistedSqlDraft);
@@ -530,6 +530,11 @@ export function SqlView(_props: ViewProps) {
   ]);
 
   useEffect(() => {
+    // Re-arm on setup: React StrictMode runs this effect's cleanup and then
+    // re-runs the effect on the same component instance, so the cleanup's
+    // `false` would otherwise stick and make every run discard its outcome.
+    isMountedRef.current = true;
+
     return () => {
       isMountedRef.current = false;
       abortControllerRef.current?.abort();

@@ -8,6 +8,7 @@ import {
   RefreshCw,
   Trash2,
   Undo2,
+  Workflow,
 } from "lucide-react";
 import {
   type Dispatch,
@@ -21,7 +22,6 @@ import {
   useState,
 } from "react";
 import { flushSync } from "react-dom";
-import { isDeepEqual } from "remeda";
 import { toast } from "sonner";
 
 import type { Adapter, Column, FilterGroup } from "../../../../data/adapter";
@@ -75,7 +75,7 @@ import { getCell } from "../../cell/get-cell";
 import { Link, RelationLink } from "../../cell/Link";
 import { WriteableCell } from "../../cell/WriteableCell";
 import { useRegisterCommandPaletteActions } from "../../CommandPalette";
-import { type TableUiState, useStudio } from "../../context";
+import { useStudio } from "../../context";
 import type {
   GridCellCoordinate,
   GridPasteChange,
@@ -87,6 +87,8 @@ import {
   clampFocusedCell,
   focusedCellsAreEqual,
   type GridFocusedCell,
+  isFocusedCellInView,
+  isKeyboardFocusInGrid,
   moveFocusedCell,
 } from "../../grid/focused-cell";
 import { getSelectionExportColumnIds } from "../../grid/selection-export";
@@ -125,6 +127,11 @@ import {
   InlineTableFilterAddButton,
   InlineTableFiltersHeaderRow,
 } from "./InlineTableFilters";
+import { getSaveConfirmationPrompt } from "./save-confirmation";
+import {
+  upsertStagedCellUpdate,
+  upsertStagedRowUpdates,
+} from "./staged-updates";
 import { StagedRows } from "./StagedRows";
 import { applyAiTableFilterRequest } from "./table-ai-filter";
 import { useActiveTableRowSearch } from "./use-active-table-row-search";
@@ -134,13 +141,14 @@ const FOCUSED_CELL_REPEAT_DELAY_MS = 50;
 
 export function ActiveTableView(_props: ViewProps) {
   const isMutating = Boolean(useIsMutating());
-  const { adapter, hasAiFilter, requestLlm } = useStudio();
+  const { adapter, hasAiFilter, requestLlm, temporalUrl } = useStudio();
   const {
     metadata: { activeTable },
     createUrl,
     searchParam,
     setPageIndexParam,
     setSearchParam,
+    temporalNsParam,
   } = useNavigation();
   const supportsFullTableSearch =
     adapter.capabilities?.fullTableSearch === true;
@@ -439,6 +447,55 @@ export function ActiveTableView(_props: ViewProps) {
       ? `Open history for selected ${activeTable.schema}.${activeTable.name} row`
       : `Open history for ${activeTable.schema}.${activeTable.name}`;
   }, [activeTable, hasPrismaWalStream, selectedRowHistoryClause]);
+
+  // Reverse jump from a selected Postgres row into Temporal Workflows matching its single-column PK value.
+  const selectedRowWorkflowUrl = useMemo(() => {
+    if (!activeTable || !temporalUrl) {
+      return null;
+    }
+    const selectedRowIds = Object.entries(rowSelectionState)
+      .filter(([, selected]) => Boolean(selected))
+      .map(([rowId]) => rowId);
+    if (selectedRowIds.length !== 1) {
+      return null;
+    }
+    const selectedId = selectedRowIds[0]!;
+    const row =
+      rows.find(
+        (candidate) => String(candidate.__ps_rowid ?? "") === selectedId,
+      ) ?? rows[Number(selectedId)];
+    if (!row) {
+      return null;
+    }
+    const pkCols = Object.values(activeTable.columns).filter(
+      (col) => col.pkPosition !== null,
+    );
+    if (pkCols.length !== 1) {
+      return null;
+    }
+    const pkCol = pkCols[0]!;
+    const rawVal = row[pkCol.name];
+    if (
+      rawVal === null ||
+      rawVal === undefined ||
+      String(rawVal).trim() === ""
+    ) {
+      return null;
+    }
+    return createUrl({
+      searchParam: String(rawVal).trim(),
+      ...(temporalNsParam ? { temporalNsParam } : {}),
+      temporalSectionParam: "workflows",
+      viewParam: "temporal",
+    });
+  }, [
+    activeTable,
+    createUrl,
+    rowSelectionState,
+    rows,
+    temporalNsParam,
+    temporalUrl,
+  ]);
   const cellSelectionRange = getCellSelectionRange(gridSelectionState);
   const hasSelectionExport = cellSelectionRange != null || selectedRowCount > 0;
   const deleteSelectionLabel = getDeleteSelectionLabel(selectedRowCount);
@@ -504,7 +561,10 @@ export function ActiveTableView(_props: ViewProps) {
   const hasStagedChanges = stagedRows.length > 0 || stagedUpdates.length > 0;
   const stagedExistingRowCount = stagedUpdates.length;
   const totalStagedRowCount = stagedRows.length + stagedExistingRowCount;
-  const saveConfirmationPrompt = getSaveConfirmationPrompt(totalStagedRowCount);
+  const saveConfirmationPrompt = getSaveConfirmationPrompt({
+    stagedRows,
+    stagedUpdates,
+  });
   const discardWiggleAnimationClassName =
     discardWiggleCount === 0
       ? null
@@ -983,6 +1043,7 @@ export function ActiveTableView(_props: ViewProps) {
 
     setStagedUpdates((previous) =>
       upsertStagedCellUpdate(previous, {
+        column,
         columnName: column.name,
         row,
         rowId,
@@ -1005,6 +1066,23 @@ export function ActiveTableView(_props: ViewProps) {
       rowKind: params.rowKind,
       rows: editorRows,
     });
+
+    // The grid only scrolls its focused cell into view, and an editor whose
+    // cell is scrolled out of the rendered columns never appears. Wrapping
+    // to the far end of a wide row (Shift+Tab from the first column, Tab
+    // from the last) would otherwise open an editor the user cannot see.
+    if (nextTarget) {
+      const targetRowIndex = editorRows.findIndex(
+        (row) =>
+          row.rowKey === nextTarget.rowKey &&
+          row.rowKind === nextTarget.rowKind,
+      );
+
+      handleFocusedCellChange({
+        columnId: nextTarget.columnId,
+        rowIndex: targetRowIndex,
+      });
+    }
 
     setActiveEditorCellKey(
       nextTarget
@@ -1358,7 +1436,11 @@ export function ActiveTableView(_props: ViewProps) {
     }
 
     setStagedUpdates((previous) =>
-      upsertStagedRowUpdates(previous, [...rowChangesById.values()]),
+      upsertStagedRowUpdates(
+        previous,
+        [...rowChangesById.values()],
+        activeTable.columns,
+      ),
     );
 
     toast.success(
@@ -1615,6 +1697,27 @@ export function ActiveTableView(_props: ViewProps) {
           <>
             {/* Ghost icon actions, each named on hover; schema and rows read differently. */}
             <TooltipProvider delayDuration={200}>
+              {selectedRowWorkflowUrl ? (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      aria-label="Find Workflows for selected row"
+                      data-testid="table-find-workflows-btn"
+                      variant="ghost"
+                      size="icon"
+                      className="size-8 text-muted-foreground hover:text-foreground"
+                      asChild
+                    >
+                      <a href={selectedRowWorkflowUrl}>
+                        <Workflow data-icon="inline-start" />
+                      </a>
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent side="bottom" align="end">
+                    Find Workflows for selected row
+                  </TooltipContent>
+                </Tooltip>
+              ) : null}
               {tableHistoryUrl ? (
                 <Tooltip>
                   <TooltipTrigger asChild>
@@ -1724,6 +1827,7 @@ export function ActiveTableView(_props: ViewProps) {
         <SelectionExportMenu
           cellSelectionRange={cellSelectionRange}
           columnIds={selectionExportColumnIds}
+          columns={activeTable?.columns}
           filenameBase={`${activeTable.schema}-${activeTable.name}`}
           rows={displayRows}
           rowSelectionState={rowSelectionState}
@@ -1857,7 +1961,7 @@ export function ActiveTableView(_props: ViewProps) {
         primaryLabel="yes, write to db"
         prompt={saveConfirmationPrompt}
         secondaryLabel="no, keep editing"
-        title="Confirm staged row save"
+        title="Confirm save"
       />
       <BinaryAlertDialog
         onOpenChange={setDiscardDialogOpen}
@@ -1886,45 +1990,8 @@ export function ActiveTableView(_props: ViewProps) {
   );
 }
 
-/** Typing only edits a cell while keyboard focus is inside the grid. */
-function isKeyboardFocusInGrid(): boolean {
-  return (
-    document.activeElement?.closest('[data-grid-scroll-container="true"]') !=
-    null
-  );
-}
-
 /** Typing within this long after focus enters the grid does not edit a cell. */
 const TYPE_TO_EDIT_FOCUS_GRACE_MS = 300;
-
-function isFocusedCellInView(focusedCell: GridFocusedCell): boolean {
-  const cell = document.querySelector<HTMLElement>(
-    `td[data-grid-visual-row-index="${focusedCell.rowIndex}"][data-grid-column-id="${CSS.escape(focusedCell.columnId)}"]`,
-  );
-  const scrollContainer = cell?.closest<HTMLElement>(
-    '[data-grid-scroll-container="true"]',
-  );
-
-  if (!cell) {
-    return false;
-  }
-
-  const cellRect = cell.getBoundingClientRect();
-  // The grid's own scroll area, or the window when there is none.
-  const viewRect = scrollContainer?.getBoundingClientRect() ?? {
-    bottom: window.innerHeight,
-    left: 0,
-    right: window.innerWidth,
-    top: 0,
-  };
-
-  return (
-    cellRect.bottom > viewRect.top &&
-    cellRect.top < viewRect.bottom &&
-    cellRect.right > viewRect.left &&
-    cellRect.left < viewRect.right
-  );
-}
 
 function getDeleteSelectionLabel(selectedRowCount: number) {
   return `Delete ${selectedRowCount} ${selectedRowCount === 1 ? "row" : "rows"}`;
@@ -2007,7 +2074,7 @@ function buildEditorRows(args: {
   ];
 }
 
-function getAdjacentEditorTarget(args: {
+export function getAdjacentEditorTarget(args: {
   columnId: string;
   direction: CellEditNavigationDirection;
   editableColumnIds: string[];
@@ -2047,6 +2114,30 @@ function getAdjacentEditorTarget(args: {
       columnId: editableColumnIds[0]!,
       rowKey: nextRow.rowKey,
       rowKind: nextRow.rowKind,
+    };
+  }
+
+  if (direction === "shift-tab") {
+    const previousColumnIndex = columnIndex - 1;
+
+    if (previousColumnIndex >= 0) {
+      return {
+        columnId: editableColumnIds[previousColumnIndex]!,
+        rowKey,
+        rowKind,
+      };
+    }
+
+    const previousRow = rows[rowIndex - 1];
+
+    if (!previousRow) {
+      return null;
+    }
+
+    return {
+      columnId: editableColumnIds[editableColumnIds.length - 1]!,
+      rowKey: previousRow.rowKey,
+      rowKind: previousRow.rowKind,
     };
   }
 
@@ -2163,92 +2254,12 @@ function BackRelationHeaderCell(props: { name: string }) {
   );
 }
 
-function upsertStagedCellUpdate(
-  stagedUpdates: NonNullable<TableUiState["stagedUpdates"]>,
-  args: {
-    columnName: string;
-    row: Record<string, unknown>;
-    rowId: string;
-    value: unknown;
-  },
-) {
-  const { columnName, row, rowId, value } = args;
-  const nextStagedUpdates = [...stagedUpdates];
-  const existingIndex = nextStagedUpdates.findIndex(
-    (stagedUpdate) => stagedUpdate.rowId === rowId,
-  );
-  const existing = nextStagedUpdates[existingIndex];
-  const baseRow = existing?.row ?? row;
-  const nextChanges = { ...(existing?.changes ?? {}) };
-
-  if (isDeepEqual(baseRow[columnName], value)) {
-    delete nextChanges[columnName];
-  } else {
-    nextChanges[columnName] = value;
-  }
-
-  if (Object.keys(nextChanges).length === 0) {
-    if (existingIndex !== -1) {
-      nextStagedUpdates.splice(existingIndex, 1);
-    }
-
-    return nextStagedUpdates;
-  }
-
-  const nextStagedUpdate = {
-    changes: nextChanges,
-    row: baseRow,
-    rowId,
-  };
-
-  if (existingIndex === -1) {
-    nextStagedUpdates.push(nextStagedUpdate);
-    return nextStagedUpdates;
-  }
-
-  nextStagedUpdates[existingIndex] = nextStagedUpdate;
-  return nextStagedUpdates;
-}
-
-function upsertStagedRowUpdates(
-  stagedUpdates: NonNullable<TableUiState["stagedUpdates"]>,
-  updates: Array<{
-    changes: Record<string, unknown>;
-    row: Record<string, unknown>;
-  }>,
-) {
-  let nextStagedUpdates = stagedUpdates;
-
-  for (const update of updates) {
-    const rowId = String(update.row.__ps_rowid ?? "");
-
-    if (!rowId) {
-      continue;
-    }
-
-    for (const [columnName, value] of Object.entries(update.changes)) {
-      nextStagedUpdates = upsertStagedCellUpdate(nextStagedUpdates, {
-        columnName,
-        row: update.row,
-        rowId,
-        value,
-      });
-    }
-  }
-
-  return nextStagedUpdates;
-}
-
 function getSaveStagedRowsLabel(rowCount: number) {
   return `Save ${rowCount} ${rowCount === 1 ? "row" : "rows"}`;
 }
 
 function getDiscardConfirmationPrompt(cellCount: number) {
   return `Discard edits to ${cellCount} ${cellCount === 1 ? "cell" : "cells"}?`;
-}
-
-function getSaveConfirmationPrompt(rowCount: number) {
-  return `Commit ${rowCount} updated ${rowCount === 1 ? "row" : "rows"} to the database?`;
 }
 
 function getSaveStagedRowsSuccessMessage(rowCount: number) {

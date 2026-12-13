@@ -3,12 +3,38 @@ import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import type { Executor } from "../executor";
 import type { Query } from "../query";
 
+// node:sqlite throws ERR_OUT_OF_RANGE when a returned INTEGER exceeds the
+// 64-bit float's safe range, which made any row holding such a value
+// unreadable even though the write had already committed. Reading integers
+// as bigints and converting them per value keeps the read alive: in-range
+// integers become numbers, out-of-range integers become exact strings.
+function normalizeInteger(row: Record<string, unknown>) {
+  for (const column in row) {
+    const value = row[column];
+
+    if (typeof value !== "bigint") {
+      continue;
+    }
+
+    row[column] =
+      value >= Number.MIN_SAFE_INTEGER && value <= Number.MAX_SAFE_INTEGER
+        ? Number(value)
+        : value.toString();
+  }
+}
+
 export function createNodeSQLiteExecutor(database: DatabaseSync): Executor {
   function executeQuery(query: Query<unknown>) {
     const { parameters, sql, transformations } = query;
     const statement = database.prepare(sql);
 
+    statement.setReadBigInts(true);
+
     const rows = statement.all(...(parameters as SQLInputValue[]));
+
+    for (const row of rows) {
+      normalizeInteger(row);
+    }
 
     if (!transformations || Object.keys(transformations).length === 0) {
       return rows;
