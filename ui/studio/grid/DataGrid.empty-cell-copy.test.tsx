@@ -229,6 +229,20 @@ describe("DataGrid keyboard copy of empty and NULL cells", () => {
     expect(copyEvent.defaultPrevented).toBe(false);
     expect(setData).not.toHaveBeenCalled();
   });
+
+  it("leaves the clipboard alone when keyboard focus is on a control outside the grid", () => {
+    createSelection({ isCollapsed: true });
+    renderGrid({ focusedCell: { columnId: "note", rowIndex: 0 } });
+    const toolbarButton = document.createElement("button");
+    toolbarButton.textContent = "Add filter";
+    document.body.appendChild(toolbarButton);
+    toolbarButton.focus();
+
+    const { copyEvent, setData } = dispatchCopyEvent();
+
+    expect(copyEvent.defaultPrevented).toBe(false);
+    expect(setData).not.toHaveBeenCalled();
+  });
 });
 
 describe("DataGrid context menu copy of empty and NULL cells", () => {

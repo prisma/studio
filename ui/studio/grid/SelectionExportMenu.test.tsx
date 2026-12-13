@@ -263,4 +263,38 @@ describe("SelectionExportMenu", () => {
       view.cleanup();
     },
   );
+
+  it("leaves the clipboard alone when the selected range no longer covers any row", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+
+    vi.stubGlobal("navigator", {
+      ...navigator,
+      clipboard: { writeText },
+    });
+
+    // A range kept from an earlier, longer result: rows 5 to 7 are gone.
+    const view = renderMenu({
+      cellSelectionRange: {
+        columnEnd: 1,
+        columnStart: 1,
+        rowEnd: 7,
+        rowStart: 5,
+      },
+    });
+
+    dispatchPointerClick(findButtonByText("Copy as"));
+    await flush();
+
+    const headerToggle = Array.from(
+      document.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]'),
+    ).find((item) => item.textContent?.trim() === "include column header");
+    dispatchPointerClick(headerToggle);
+    await flush();
+
+    dispatchPointerClick(findMenuItemByText("copy csv"));
+
+    expect(writeText).not.toHaveBeenCalled();
+
+    view.cleanup();
+  });
 });

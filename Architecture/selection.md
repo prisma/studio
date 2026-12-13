@@ -151,10 +151,11 @@ Because `useUiState` is backed by a TanStack DB local collection (`uiLocalStateC
 
 ## Copying Empty Values
 
-- The clipboard text getters in `DataGrid` (focused cell, cell range, selected rows) and `buildSerializedSelectionExport` in `SelectionExportMenu` return `null` when there is nothing to copy, and a string otherwise.
+- The clipboard text getters in `DataGrid` (focused cell, cell range, selected rows) and `buildSerializedSelectionExport` in `SelectionExportMenu` return `null` when there is nothing to copy, and a string otherwise. "Nothing to copy" includes a cell range or export that no longer covers any row, for example a range kept from an earlier, longer SQL result.
 - An empty-string or NULL cell serializes to `""` (`stringifyCellValue`). That is a value to copy, not "nothing": copy handlers check `text == null`, never `!text`, so an empty cell still calls `preventDefault()` and replaces the clipboard. Returning early would let the browser's native copy run with nothing selected, which leaves the previous clipboard content in place.
-- Selected rows always keep one line each, even when every cell in the row is empty, so pasted values land on the right rows.
-- The window `copy` listener is only attached while the grid has a focused cell, a cell range or selected rows, so a copy with nothing to copy never touches the clipboard.
+- Selected rows always keep one line each, even when every cell in the row is empty, so in a one-column grid pasted values land on the right rows.
+- The focused cell is an implicit copy target: keyboard copy uses it only while keyboard focus is in the grid or on the page itself (`document.body`), never while focus is on another control such as a toolbar button, the sidebar or a dialog. Explicit selections (cell ranges, selected rows) copy wherever focus is, unless it is in an editable element or there is a native text selection.
+- The window `copy` listener is only attached while the grid has a focused cell, a cell range or selected rows.
 
 ## Row Selector Column
 

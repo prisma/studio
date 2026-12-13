@@ -95,7 +95,9 @@ export function SelectionExportMenu(props: SelectionExportMenuProps) {
   ): string | null {
     const table = buildSelectionExportTable();
 
-    if (!table) {
+    // No rows (for example a range kept from an earlier, longer result) or no
+    // columns: there is nothing to export, so leave the clipboard alone.
+    if (!table || table.rows.length === 0 || table.columnIds.length === 0) {
       return null;
     }
 

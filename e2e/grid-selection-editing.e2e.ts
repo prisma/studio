@@ -1013,4 +1013,65 @@ describe("copying empty and NULL cells (PRS-1265)", () => {
     await page.waitForTimeout(300);
     expect(await stagedCellCount()).toBe(0);
   });
+
+  // A range left over from a bigger result: the rows it covered are gone.
+  async function selectRangeThenShrinkResult() {
+    await runSql("select n from generate_series(1, 10) n");
+    await cell(5, "n").hover();
+    await page.mouse.down();
+    await cell(7, "n").hover();
+    await page.mouse.up();
+
+    const editor = page.locator(".cm-content");
+    await editor.click();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.type("select 1 as n");
+    await page.getByRole("button", { name: "Run SQL" }).click();
+    await page
+      .locator('td[data-grid-row-index="1"][data-grid-column-id="n"]')
+      .waitFor({ state: "detached" });
+  }
+
+  it("Cmd/Ctrl+C on a range whose rows are gone leaves the clipboard alone", async () => {
+    await newPage();
+    await selectRangeThenShrinkResult();
+    await writeClipboard(STALE);
+
+    await page.keyboard.press("ControlOrMeta+c");
+    await page.waitForTimeout(300);
+
+    expect(await readClipboard()).toBe(STALE);
+  });
+
+  it("Copy as on a range whose rows are gone leaves the clipboard alone", async () => {
+    await newPage();
+    await selectRangeThenShrinkResult();
+    await writeClipboard(STALE);
+
+    const copyAs = page.getByRole("button", { name: "Copy selection as" });
+
+    if ((await copyAs.count()) > 0) {
+      await copyAs.click();
+      await page
+        .getByRole("menuitemcheckbox", { name: "include column header" })
+        .click();
+      await page.getByRole("menuitem", { name: "copy csv" }).click();
+      await page.waitForTimeout(300);
+    }
+
+    expect(await readClipboard()).toBe(STALE);
+  });
+
+  it("Cmd/Ctrl+C with focus on a toolbar button does not copy the grid's focused cell", async () => {
+    await newPage();
+    const row = await openIncidents();
+
+    await focusCell(row, "resolved_at");
+    await page.getByRole("button", { name: "Add filter" }).focus();
+    await writeClipboard(STALE);
+    await page.keyboard.press("ControlOrMeta+c");
+    await page.waitForTimeout(300);
+
+    expect(await readClipboard()).toBe(STALE);
+  });
 });

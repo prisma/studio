@@ -1464,6 +1464,18 @@ export function DataGrid(props: DataGridProps) {
       return null;
     }
 
+    // A range kept from an earlier, longer result can cover no rows at all.
+    // There is nothing to copy then, so leave the clipboard alone.
+    if (
+      getRangeCellCount({
+        columnCount: selectableColumnIds.length,
+        range: selectionRange,
+        rowCount: rows.length,
+      }) === 0
+    ) {
+      return null;
+    }
+
     return buildClipboardText({
       columnIds: selectableColumnIds,
       columns: columnDatatypesById,
@@ -1688,11 +1700,16 @@ export function DataGrid(props: DataGridProps) {
         return;
       }
 
+      // The focused cell is only an implicit target: copy it while keyboard
+      // focus is in the grid or on nothing in particular, never while it is
+      // on another control such as a toolbar button or the sidebar.
       const text = hasRowSelection
         ? getSelectedRowClipboardText()
         : hasCellSelection
           ? getSelectedClipboardText()
-          : getFocusedCellClipboardText();
+          : isKeyboardFocusInGridOrNowhere()
+            ? getFocusedCellClipboardText()
+            : null;
 
       if (text == null) {
         return;
@@ -3495,6 +3512,19 @@ function isEditableElement(target: EventTarget | null): boolean {
   }
 
   return target.isContentEditable;
+}
+
+/**
+ * Keyboard focus is in the grid, or on no control at all (the page itself).
+ */
+function isKeyboardFocusInGridOrNowhere(): boolean {
+  const activeElement = document.activeElement;
+
+  return (
+    activeElement == null ||
+    activeElement === document.body ||
+    isKeyboardFocusInGrid()
+  );
 }
 
 function hasNativeTextSelection(): boolean {
