@@ -36,10 +36,13 @@ function HeaderTooltipIcon(props: { children: ReactNode; tooltip: ReactNode }) {
  */
 function ColumnTypeText(props: { datatype: Column["datatype"] }) {
   const { affinity, declaredType, label } = describeColumnType(props.datatype);
+  // `flex-1` (flex-basis 0) gives the type only the width the column name
+  // leaves over, so a long declared type (`character varying(64)`) truncates
+  // first and never takes width from the name.
   const text = (
     <span
       data-column-type-label=""
-      className="min-w-0 truncate lowercase text-muted-foreground"
+      className="min-w-0 flex-1 truncate lowercase text-muted-foreground"
     >
       {label}
     </span>

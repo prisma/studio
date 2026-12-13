@@ -10,70 +10,18 @@
  *
  * First run on a new machine: `pnpm exec playwright install chromium`.
  */
-import { type ChildProcess, spawn } from "node:child_process";
-import { createServer } from "node:net";
-
 import { type Browser, chromium, type Locator, type Page } from "playwright";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
-const DEMO_START_TIMEOUT_MS = 120_000;
+import { DEMO_START_TIMEOUT_MS, type RunningDemo, startDemo } from "./demo";
+
 // Fail fast (instead of the 30 s default) when a label is not a tooltip.
 const ACTION_TIMEOUT_MS = 5_000;
 
 let baseUrl = process.env.STUDIO_SQLITE_E2E_URL ?? "";
-let demo: ChildProcess | undefined;
+let demo: RunningDemo | undefined;
 let browser: Browser;
 let page: Page;
-
-function getFreePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const server = createServer();
-    server.once("error", reject);
-    server.listen(0, () => {
-      const address = server.address();
-      server.close(() => {
-        if (address && typeof address === "object") {
-          resolve(address.port);
-        } else {
-          reject(new Error("Could not find a free port"));
-        }
-      });
-    });
-  });
-}
-
-async function startDemo(): Promise<string> {
-  const port = await getFreePort();
-  const child = spawn("pnpm", ["demo:sqlite"], {
-    detached: true,
-    env: { ...process.env, STUDIO_DEMO_PORT: String(port) },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  demo = child;
-
-  return await new Promise((resolve, reject) => {
-    let output = "";
-    const timer = setTimeout(() => {
-      reject(new Error(`SQLite demo did not start in time:\n${output}`));
-    }, DEMO_START_TIMEOUT_MS);
-    const onData = (chunk: Buffer) => {
-      output += chunk.toString();
-      const match = /Studio demo running at (http:\/\/\S+)/.exec(output);
-
-      if (match?.[1]) {
-        clearTimeout(timer);
-        resolve(match[1]);
-      }
-    };
-
-    child.stdout?.on("data", onData);
-    child.stderr?.on("data", onData);
-    child.once("exit", (code) => {
-      clearTimeout(timer);
-      reject(new Error(`SQLite demo exited early (${code}):\n${output}`));
-    });
-  });
-}
 
 const header = (column: string): Locator =>
   page.locator(`th[data-grid-header-column-id="${column}"]`);
@@ -87,7 +35,8 @@ async function closeTooltip() {
 
 beforeAll(async () => {
   if (!baseUrl) {
-    baseUrl = await startDemo();
+    demo = await startDemo({}, { script: "demo:sqlite" });
+    baseUrl = demo.url;
   }
 
   browser = await chromium.launch();
@@ -98,10 +47,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await browser?.close();
-
-  if (demo?.pid) {
-    process.kill(-demo.pid, "SIGTERM");
-  }
+  demo?.stop();
 });
 
 afterEach(async () => {
@@ -121,6 +67,7 @@ describe("SQLite column type labels", () => {
       notes: "text",
       price: "decimal(10,2)",
       quantity: "integer",
+      stripe_customer_id: "character varying(64)",
       updated_at: "datetime",
     };
 
@@ -172,5 +119,132 @@ describe("SQLite column type labels", () => {
     await expect(page.getByRole("tooltip").innerText()).resolves.toContain(
       "SQLite affinity: BLOB",
     );
+  });
+
+  it("keeps the column name readable when the declared type is long", async () => {
+    // In a default-width (200 px) column, a long declared type must give way
+    // to the column name instead of both being cut off.
+    const nameIsClipped = await header("stripe_customer_id").evaluate((th) => {
+      const name = Array.from(th.querySelectorAll("span")).find(
+        (span) => span.textContent === "stripe_customer_id",
+      );
+
+      if (!name) {
+        throw new Error("column name span not found");
+      }
+
+      return name.scrollWidth > name.clientWidth;
+    });
+
+    expect(nameIsClipped).toBe(false);
+  });
+});
+
+/**
+ * The SQLite demo is what reviewers use for QA, so its query endpoint must not
+ * silently change or drop what Studio asked for, and must not be writable from
+ * other origins.
+ */
+describe("SQLite demo query endpoint", () => {
+  type Query = { parameters: unknown[]; sql: string };
+
+  const query = (sql: string, parameters: unknown[] = []): Query => ({
+    parameters,
+    sql,
+  });
+
+  async function post(
+    body: unknown,
+    headers: Record<string, string> = {},
+  ): Promise<Response> {
+    return await fetch(`${baseUrl}/api/query`, {
+      body: typeof body === "string" ? body : JSON.stringify(body),
+      headers: { "Content-Type": "application/json", ...headers },
+      method: "POST",
+    });
+  }
+
+  it("rejects requests from another origin", async () => {
+    const response = await post(
+      { procedure: "query", query: query("select 1 as one") },
+      { Origin: "https://evil.example" },
+    );
+
+    expect(response.status).toBe(403);
+  });
+
+  it("rejects requests that are not JSON", async () => {
+    const response = await post(
+      { procedure: "query", query: query("select 1 as one") },
+      { "Content-Type": "text/plain" },
+    );
+
+    expect(response.status).toBe(415);
+  });
+
+  it("answers malformed JSON with a 400", async () => {
+    const response = await post("{not json");
+
+    expect(response.status).toBe(400);
+  });
+
+  it("refuses several statements in one query instead of running only the first", async () => {
+    const response = await post({
+      procedure: "query",
+      query: query("select 1 as a; select 2 as b"),
+    });
+    const [error, rows] = (await response.json()) as [
+      { message: string } | null,
+      unknown,
+    ];
+
+    expect(rows).toBeUndefined();
+    expect(error?.message).toMatch(/one statement/i);
+  });
+
+  it("keeps integers above 2^53 exact", async () => {
+    const response = await post({
+      procedure: "query",
+      query: query("select 9007199254740993 as big, 42 as small"),
+    });
+    const [error, rows] = (await response.json()) as [
+      unknown,
+      { big: unknown; small: unknown }[],
+    ];
+
+    expect(error).toBeNull();
+    expect(rows[0]).toEqual({ big: "9007199254740993", small: 42 });
+  });
+
+  it("refuses object parameters it cannot bind instead of storing NULL", async () => {
+    const response = await post({
+      procedure: "query",
+      query: query("select ? as value", [{ unexpected: true }]),
+    });
+    const [error] = (await response.json()) as [{ message: string } | null];
+
+    expect(error?.message).toMatch(/parameter/i);
+  });
+
+  it("returns the original error when a transaction already ended", async () => {
+    const response = await post({
+      procedure: "transaction",
+      queries: [query("commit"), query("select * from no_such_table")],
+    });
+
+    expect(response.status).toBe(200);
+    const [error] = (await response.json()) as [{ message: string } | null];
+
+    expect(error?.message).toContain("no_such_table");
+  });
+
+  it("tells the SQLite adapter that sql-lint is not supported, so it falls back to EXPLAIN", async () => {
+    const response = await post({
+      procedure: "sql-lint",
+      sql: "select 1",
+    });
+
+    expect(response.ok).toBe(false);
+    await expect(response.text()).resolves.toMatch(/not supported/i);
   });
 });

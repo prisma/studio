@@ -50,6 +50,9 @@ describe("DataGridHeaderCell", () => {
     expect(name?.className).toContain("truncate");
     expect(type?.className).toContain("min-w-0");
     expect(type?.className).toContain("truncate");
+    // The type gives way before the column name (see the e2e check with a
+    // long SQLite declared type).
+    expect(type?.className).toContain("flex-1");
 
     act(() => {
       root.unmount();

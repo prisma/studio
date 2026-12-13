@@ -472,8 +472,8 @@ The mapping is display-only, so filtering, editing, and SQL generation keep usin
 
 ## SQLite Declared Column Types
 
-In SQLite, the type written in `CREATE TABLE` (`datetime`, `varchar(255)`, `boolean`) is different from the storage affinity SQLite derives from it (`NUMERIC`, `TEXT`). Table header cells show the declared type, so a `datetime` column reads as `datetime` rather than `numeric`.
-When the affinity differs, hovering the type shows the declared type exactly as SQLite reports it plus `SQLite affinity: NUMERIC`, which also reveals long types clipped in narrow columns. Columns declared without a type fall back to their affinity (`blob`) with a "No declared type" tooltip. PostgreSQL and MySQL headers are unchanged.
+In SQLite, a column's declared type (`datetime`, `varchar(255)`, `boolean`, as written in `CREATE TABLE`) is different from the storage affinity SQLite derives from it (`NUMERIC`, `TEXT`). Table header cells show the declared type SQLite reports, so a `datetime` column reads as `datetime` rather than `numeric`. View columns show whatever type SQLite reports for them.
+When the affinity differs, hovering the type shows the declared type exactly as SQLite reports it plus `SQLite affinity: NUMERIC`. That also reveals long types, which truncate before the column name does. Columns declared without a type fall back to their affinity (`blob`) with a "No declared type" tooltip. PostgreSQL and MySQL headers are unchanged.
 
 ## Inline Table Filters
 

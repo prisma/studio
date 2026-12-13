@@ -72,6 +72,7 @@ This architecture governs:
 
 - The datatype label next to the column name MUST come from `describeColumnType` in [`ui/lib/datatype-display.ts`](../ui/lib/datatype-display.ts); header cells MUST NOT pick between `datatype.affinity` and `datatype.name` themselves.
 - The label MUST be the declared type (`datatype.name`, via `formatDatatypeName`), rendered lowercase with CSS like every other dialect.
+- The label MUST only take the width the column name leaves over (`flex-1`, flex-basis 0), so a long declared type truncates before the column name does.
 - When a column has an affinity that differs from its declared type (SQLite: `datetime` -> `NUMERIC`), the label MUST be a standard ShadCN `Tooltip` trigger whose content shows the declared type exactly as introspected and `SQLite affinity: <AFFINITY>`. When they match (ignoring case), the label MUST NOT be a tooltip trigger.
 - A column with no declared type (SQLite allows untyped columns) MUST fall back to its affinity as the label, with a tooltip saying it has no declared type.
 - Dialects that do not set `affinity` (PostgreSQL, MySQL) MUST render exactly as before. SQL view result columns set `affinity` to their inferred type name, so they get no tooltip.

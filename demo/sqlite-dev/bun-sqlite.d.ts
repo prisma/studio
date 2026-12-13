@@ -6,7 +6,10 @@
  */
 declare module "bun:sqlite" {
   export class Database {
-    constructor(filename?: string, options?: { create?: boolean });
+    constructor(
+      filename?: string,
+      options?: { create?: boolean; safeIntegers?: boolean },
+    );
     close(): void;
     exec(sql: string): void;
     prepare(sql: string): {

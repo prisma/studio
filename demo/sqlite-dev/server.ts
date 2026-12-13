@@ -6,7 +6,9 @@
  * SQLite-only behaviour (declared types vs affinity, rowid columns, ...) can be
  * checked in a real browser and covered by Playwright e2e tests.
  *
- * - `STUDIO_DEMO_PORT` picks the port (default 4330).
+ * - `STUDIO_DEMO_PORT` picks the port (default 4330). It listens on 127.0.0.1
+ *   only (`STUDIO_DEMO_HOST` overrides that) and only accepts same-origin JSON
+ *   requests, because the query endpoint runs any SQL it is given.
  * - `STUDIO_SQLITE_DEMO_DB` opens an existing database file instead of the
  *   default in-memory one. The in-memory database is seeded from `seed.sql`
  *   and is gone when the process stops.
@@ -21,6 +23,7 @@ import postcss, { type AcceptedPlugin } from "postcss";
 
 import { serializeError, type StudioBFFRequest } from "../../data/bff";
 import type { Query } from "../../data/query";
+import { splitTopLevelSqlStatements } from "../../data/sql-statements";
 import pkg from "../../package.json" with { type: "json" };
 
 declare const Bun: {
@@ -49,35 +52,107 @@ declare const Bun: {
 const DEMO_ROOT = fileURLToPath(new URL(".", import.meta.url));
 const PROJECT_ROOT = resolve(DEMO_ROOT, "../..");
 const PORT = Number.parseInt(process.env.STUDIO_DEMO_PORT ?? "4330", 10);
+const HOST = process.env.STUDIO_DEMO_HOST?.trim() || "127.0.0.1";
 const DATABASE_PATH = process.env.STUDIO_SQLITE_DEMO_DB ?? ":memory:";
 
-const database = new Database(DATABASE_PATH, { create: true });
+// `safeIntegers` returns INTEGER values as bigint, so values above 2^53 are not
+// silently rounded; `toJsonValue` turns them back into numbers when safe.
+const database = new Database(DATABASE_PATH, {
+  create: true,
+  safeIntegers: true,
+});
 
 if (DATABASE_PATH === ":memory:") {
   database.exec(readFileSync(resolve(DEMO_ROOT, "seed.sql"), "utf8"));
 }
 
+const COMMENTS_REGEX = /--[^\n]*|\/\*[\s\S]*?\*\//g;
+
+/**
+ * `bun:sqlite` compiles only the first statement of `sql` and silently ignores
+ * the rest, so refuse input with more than one statement instead of reporting
+ * success for work that never ran.
+ */
+function assertSingleStatement(sql: string): void {
+  const statements = splitTopLevelSqlStatements(sql, {
+    dialect: "sqlite",
+  }).filter(
+    (segment) => segment.statement.replace(COMMENTS_REGEX, "").trim() !== "",
+  );
+
+  if (statements.length > 1) {
+    throw new Error(
+      `The SQLite demo runs one statement per query, but got ${statements.length}. Run them one at a time.`,
+    );
+  }
+}
+
+/**
+ * Converts a JSON query parameter into a value `bun:sqlite` binds as-is.
+ * Unknown objects are refused: `bun:sqlite` would otherwise read them as named
+ * bindings and store NULL without an error.
+ */
+function toBindValue(value: unknown, index: number): unknown {
+  if (
+    value === null ||
+    typeof value === "string" ||
+    typeof value === "number" ||
+    typeof value === "boolean"
+  ) {
+    return value;
+  }
+
+  if (
+    typeof value === "object" &&
+    (value as { type?: unknown }).type === "Buffer" &&
+    Array.isArray((value as { data?: unknown }).data)
+  ) {
+    return Uint8Array.from((value as { data: number[] }).data);
+  }
+
+  throw new Error(
+    `Unsupported query parameter at position ${index + 1}: ${JSON.stringify(value)}`,
+  );
+}
+
+/** Makes a result value safe to send as JSON without changing it. */
+function toJsonValue(value: unknown): unknown {
+  if (typeof value === "bigint") {
+    const asNumber = Number(value);
+
+    return Number.isSafeInteger(asNumber) ? asNumber : value.toString();
+  }
+
+  // BLOBs come back as Uint8Array; send them the way the Postgres demo sends
+  // bytea (Buffer JSON), which Studio already renders.
+  if (value instanceof Uint8Array) {
+    return Buffer.from(value);
+  }
+
+  return value;
+}
+
 function runQuery(query: Query<unknown>): unknown[] {
-  const rows = database.prepare(query.sql).all(...query.parameters);
+  assertSingleStatement(query.sql);
+
+  const rows = database
+    .prepare(query.sql)
+    .all(...query.parameters.map(toBindValue));
   const transformations = (query.transformations ?? {}) as Record<
     string,
     "json-parse" | undefined
   >;
 
   for (const row of rows) {
+    for (const [column, value] of Object.entries(row)) {
+      row[column] = toJsonValue(value);
+    }
+
     for (const [column, transformation] of Object.entries(transformations)) {
       const value = row[column];
 
       if (transformation === "json-parse" && typeof value === "string") {
         row[column] = JSON.parse(value);
-      }
-    }
-
-    for (const [column, value] of Object.entries(row)) {
-      // BLOBs come back as Uint8Array; send them the way the Postgres demo
-      // sends bytea (Buffer JSON), which Studio already renders.
-      if (value instanceof Uint8Array) {
-        row[column] = Buffer.from(value);
       }
     }
   }
@@ -93,8 +168,45 @@ function execute(query: Query<unknown>): [unknown, unknown?] {
   }
 }
 
+/**
+ * Refuses requests a browser page on another origin could send: a foreign
+ * `Origin`, or a body that isn't JSON (a `text/plain` POST needs no CORS
+ * preflight).
+ */
+function rejectUntrustedRequest(request: Request): Response | null {
+  const origin = request.headers.get("origin");
+
+  if (origin && new URL(origin).host !== request.headers.get("host")) {
+    return new Response("Cross-origin requests are not allowed", {
+      status: 403,
+    });
+  }
+
+  const contentType = request.headers.get("content-type") ?? "";
+
+  if (!contentType.toLowerCase().startsWith("application/json")) {
+    return new Response("Expected an application/json request body", {
+      status: 415,
+    });
+  }
+
+  return null;
+}
+
 async function handleQuery(request: Request): Promise<Response> {
-  const payload = (await request.json()) as StudioBFFRequest;
+  const rejection = rejectUntrustedRequest(request);
+
+  if (rejection) {
+    return rejection;
+  }
+
+  let payload: StudioBFFRequest;
+
+  try {
+    payload = (await request.json()) as StudioBFFRequest;
+  } catch {
+    return new Response("Invalid JSON payload", { status: 400 });
+  }
 
   switch (payload.procedure) {
     case "query":
@@ -115,13 +227,23 @@ async function handleQuery(request: Request): Promise<Response> {
 
         return Response.json([null, results]);
       } catch (error: unknown) {
-        database.exec("ROLLBACK");
+        try {
+          database.exec("ROLLBACK");
+        } catch {
+          // A statement in the transaction already ended it; report the
+          // original error rather than the failed rollback.
+        }
 
         return Response.json([serializeError(error)]);
       }
+    case "sql-lint":
+      // The SQLite adapter treats "not supported" as its cue to lint with
+      // EXPLAIN instead (`shouldFallbackToExplainLint`).
+      return new Response("sql-lint is not supported by the SQLite demo", {
+        status: 501,
+      });
     default:
-      // e.g. `sql-lint`: the SQLite adapter falls back to EXPLAIN-based lint.
-      return new Response("Unsupported procedure", { status: 400 });
+      return new Response("Unknown procedure", { status: 400 });
   }
 }
 
@@ -185,7 +307,7 @@ const html = `<!doctype html>
 </html>`;
 
 Bun.serve({
-  hostname: "0.0.0.0",
+  hostname: HOST,
   port: PORT,
   async fetch(request) {
     const { pathname } = new URL(request.url);
