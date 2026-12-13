@@ -118,10 +118,15 @@ describePlain("uselibpqcompat against a real PostgreSQL server", () => {
 describeTls("uselibpqcompat with TLS against a real PostgreSQL server", () => {
   const sslInUse = "select ssl from pg_stat_ssl where pid = pg_backend_pid()";
   const rootcert = encodeURIComponent(TLS_ROOTCERT ?? "");
-  const tlsUrlByOtherName = (TLS_URL ?? "").replace(
-    "@localhost",
-    "@studio-test.localhost",
-  );
+  const tlsUrlByOtherName = (() => {
+    if (!TLS_URL) {
+      return "";
+    }
+
+    const url = new URL(TLS_URL);
+    url.hostname = "studio-test.localhost";
+    return url.toString();
+  })();
 
   it("encrypts without verifying for sslmode=require&uselibpqcompat=true", async () => {
     // The server's CA is private, so this only connects because libpq's

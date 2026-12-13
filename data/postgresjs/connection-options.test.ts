@@ -681,6 +681,24 @@ describe("createPostgresJSConnectionConfig URL parsing", () => {
     expect(resolved.connection.uselibpqcompat).toBeUndefined();
   });
 
+  it("reads tabs, newlines and surrounding whitespace the way postgres.js does", () => {
+    const readFile = createReadFileMock({});
+
+    for (const url of [
+      "postgres://user@db.example.com/mydb?sslmode=require&uselibpqcompat=true\n",
+      "postgres://user@db.example.com/mydb?sslmode=require&uselibpqcompat=tr\tue",
+      "postgres://user@db.example.com/mydb?sslmode=require&uselibpq\r\ncompat=true",
+      "  postgres://user@db.example.com/mydb?sslmode=require&uselibpqcompat=true \t",
+    ]) {
+      const resolved = resolvePostgresJSOptions(
+        createPostgresJSConnectionConfig(url, { readFile }),
+      );
+
+      expect(resolved.ssl).toBe("require");
+      expect(resolved.connection.uselibpqcompat).toBeUndefined();
+    }
+  });
+
   it("returns a connection string unchanged when postgres.js reads no query from it", () => {
     const url =
       "postgres://user@db.example.com/mydb#x?uselibpqcompat=true&sslrootcert=/certs/ca.pem";

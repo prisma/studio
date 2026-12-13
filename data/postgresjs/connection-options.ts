@@ -118,6 +118,26 @@ export interface PostgresJSConnectionConfigDependencies {
 }
 
 /**
+ * Applies the input clean-up `new URL` does before parsing: it trims leading
+ * and trailing spaces and control characters, and removes ASCII tabs and
+ * newlines anywhere in the string.
+ */
+function normalizeLikeUrlParser(value: string): string {
+  let start = 0;
+  let end = value.length;
+
+  while (start < end && value.charCodeAt(start) <= 0x20) {
+    start += 1;
+  }
+
+  while (end > start && value.charCodeAt(end - 1) <= 0x20) {
+    end -= 1;
+  }
+
+  return value.slice(start, end).replace(/[\t\n\r]/g, "");
+}
+
+/**
  * Translates a PostgreSQL connection string into postgres.js client options,
  * consuming the standard libpq SSL parameters (`sslrootcert`, `sslcert`,
  * `sslkey`, `sslpassword`, and `sslmode` when needed) client-side instead of
@@ -136,19 +156,18 @@ export function createPostgresJSConnectionConfig(
     dependencies.readFile ?? ((path: string) => readFileSync(path, "utf8"));
 
   // Match postgres.js, which parses connection strings with `new URL`.
-  const queryEnd = connectionString.includes("#")
-    ? connectionString.indexOf("#")
-    : connectionString.length;
-  const questionMarkIndex = connectionString.indexOf("?");
+  const url = normalizeLikeUrlParser(connectionString);
+  const queryEnd = url.includes("#") ? url.indexOf("#") : url.length;
+  const questionMarkIndex = url.indexOf("?");
 
   if (questionMarkIndex === -1 || questionMarkIndex > queryEnd) {
     return { connectionString, options: {} };
   }
 
-  const base = connectionString.slice(0, questionMarkIndex);
-  const suffix = connectionString.slice(queryEnd);
+  const base = url.slice(0, questionMarkIndex);
+  const suffix = url.slice(queryEnd);
   const parameters = new URLSearchParams(
-    connectionString.slice(questionMarkIndex + 1, queryEnd),
+    url.slice(questionMarkIndex + 1, queryEnd),
   );
 
   applyNodePostgresSslMode(parameters);
