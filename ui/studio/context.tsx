@@ -284,6 +284,7 @@ interface StudioContextValue {
   llm?: StudioLlm;
   queryInsights?: Adapter["queryInsights"];
   streamsUrl?: string;
+  temporalUrl?: string;
   hasAiFilter: boolean;
   hasAiQueryRecommendations: boolean;
   hasAiSql: boolean;
@@ -335,6 +336,7 @@ export type StudioContextProviderProps = PropsWithChildren<{
   onEvent?: (event: StudioEvent) => void;
   onThemeModeChange?: (themeMode: StudioThemeMode) => void;
   streamsUrl?: string;
+  temporalUrl?: string;
   theme?: CustomTheme | string;
   themeMode?: StudioThemeMode;
 }>;
@@ -350,6 +352,7 @@ export function StudioContextProvider(props: StudioContextProviderProps) {
     llm,
     onThemeModeChange,
     streamsUrl,
+    temporalUrl,
     theme,
     themeMode: hostThemeMode,
   } = props;
@@ -826,6 +829,7 @@ export function StudioContextProvider(props: StudioContextProviderProps) {
           llm,
           queryInsights,
           streamsUrl,
+          temporalUrl,
           hasAiFilter,
           hasAiQueryRecommendations,
           hasAiSql,

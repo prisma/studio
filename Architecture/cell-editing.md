@@ -65,7 +65,7 @@ Do not move editor draft values into unrelated global stores.
 Selection rules MUST remain centralized here:
 
 - arrays/json -> `JsonInput`
-- datetime -> `DateInput`
+- datetime -> `DateInput` (typed values are read without guessing and blocked when impossible or ambiguous; see [postgres-temporal-values.md](postgres-temporal-values.md))
 - time -> `TimeInput`
 - boolean -> `BooleanInput`
 - enum -> `EnumInput`

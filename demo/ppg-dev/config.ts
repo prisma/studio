@@ -19,6 +19,10 @@ export interface DemoConfig {
   streams?: {
     url: string;
   };
+  temporal?: {
+    address?: string;
+    url: string;
+  };
 }
 
 const TRUE_ENV_VALUES = new Set(["1", "true", "yes", "on"]);
@@ -101,6 +105,8 @@ export function buildDemoConfig(args: {
   queryInsightsEnabled?: boolean;
   seededAt?: string | null;
   streamsUrl?: string;
+  temporalAddress?: string;
+  temporalUrl?: string;
 }): DemoConfig {
   const {
     aiEnabled,
@@ -111,6 +117,8 @@ export function buildDemoConfig(args: {
     queryInsightsEnabled = databaseEnabled,
     seededAt,
     streamsUrl,
+    temporalAddress,
+    temporalUrl,
   } = args;
 
   return {
@@ -135,6 +143,14 @@ export function buildDemoConfig(args: {
       ? {
           streams: {
             url: streamsUrl,
+          },
+        }
+      : {}),
+    ...(temporalUrl
+      ? {
+          temporal: {
+            ...(temporalAddress ? { address: temporalAddress } : {}),
+            url: temporalUrl,
           },
         }
       : {}),

@@ -15,6 +15,7 @@ import {
 
 function createColumn(args: {
   affinity?: string;
+  format?: string;
   group: Column["datatype"]["group"];
   isArray?: boolean;
   name: string;
@@ -24,6 +25,7 @@ function createColumn(args: {
   return {
     datatype: {
       affinity: args.affinity,
+      format: args.format,
       group: args.group,
       isArray: args.isArray ?? false,
       isNative: true,
@@ -513,6 +515,122 @@ describe("filter syntax validation", () => {
         code: "invalid-uuid",
       }),
     );
+  });
+
+  it("accepts only date/time filter values Postgres reads without guessing (PRS-1212)", () => {
+    // Filter values reach Postgres as typed. Postgres reads these forms
+    // differently from JavaScript (`GMT+0100` became 8 March 14:00 UTC) or
+    // not at all, so they are rejected instead of silently misread.
+    for (const value of [
+      "2026-03-04 10:00 GMT+0100",
+      "Wed Mar 04 2026 10:00:00 GMT+0100 (Central European Standard Time)",
+      "Mar 4 2026",
+      "04/03/2026",
+      "2026-02-30",
+    ]) {
+      expect(
+        getEditingFilterSyntaxIssue(
+          makeFilter("created_at", "=", value),
+          table.columns,
+        ),
+      ).toEqual(expect.objectContaining({ code: "invalid-datetime" }));
+    }
+
+    for (const value of [
+      "2026-03-04",
+      "2026-03-04 10:00",
+      "2026-09-01T12:11:00.000Z",
+      "2026-03-04 10:00+02:00",
+    ]) {
+      expect(
+        getEditingFilterSyntaxIssue(
+          makeFilter("created_at", "=", value),
+          table.columns,
+        ),
+      ).toBeNull();
+    }
+  });
+
+  it("checks a date/time filter value against the column's own range (PRS-1212)", () => {
+    const columns = {
+      day: createColumn({
+        format: "YYYY-MM-DD",
+        group: "datetime",
+        name: "day",
+        typeName: "date",
+      }),
+      starts_at: createColumn({
+        format: "YYYY-MM-DD HH:mm:ss.SSS",
+        group: "datetime",
+        name: "starts_at",
+        typeName: "timestamp",
+      }),
+    };
+
+    // A date can hold year 300000; a timestamp only goes up to 294276.
+    expect(
+      getEditingFilterSyntaxIssue(
+        makeFilter("day", "=", "300000-01-01"),
+        columns,
+      ),
+    ).toBeNull();
+    expect(
+      getEditingFilterSyntaxIssue(
+        makeFilter("starts_at", "=", "300000-01-01"),
+        columns,
+      ),
+    ).toEqual(expect.objectContaining({ code: "invalid-datetime" }));
+    expect(
+      getEditingFilterSyntaxIssue(
+        makeFilter("starts_at", ">", "2026-03-04"),
+        columns,
+      ),
+    ).toBeNull();
+  });
+
+  it("checks a date/time filter value against the column's own kind, like the cell editor (PRS-1212)", () => {
+    const columns = {
+      day: createColumn({
+        format: "YYYY-MM-DD",
+        group: "datetime",
+        name: "day",
+        typeName: "date",
+      }),
+      starts_at: createColumn({
+        format: "YYYY-MM-DD HH:mm:ss.SSS",
+        group: "datetime",
+        name: "starts_at",
+        typeName: "timestamp",
+      }),
+      starts_at_tz: createColumn({
+        format: "YYYY-MM-DD HH:mm:ss.SSSZZ",
+        group: "datetime",
+        name: "starts_at_tz",
+        typeName: "timestamptz",
+      }),
+    };
+    const issueFor = (column: string, value: string) =>
+      getEditingFilterSyntaxIssue(makeFilter(column, "=", value), columns);
+    const invalid: unknown = expect.objectContaining({
+      code: "invalid-datetime",
+    });
+
+    // A timestamp column has no timezone: Postgres would silently drop it.
+    expect(issueFor("starts_at", "2026-03-04 10:00+02:00")).toEqual(invalid);
+    // The offset doesn't bring this back into a timestamp's range.
+    expect(issueFor("starts_at", "294277-01-01 00:00+15:00")).toEqual(invalid);
+    expect(issueFor("starts_at", "2026-03-04")).toBeNull();
+    expect(issueFor("starts_at", "2026-03-04 10:00")).toBeNull();
+
+    // A date column holds no time.
+    expect(issueFor("day", "2026-03-04 10:00")).toEqual(invalid);
+    expect(issueFor("day", "2026-03-04")).toBeNull();
+
+    // timestamptz filters may omit the offset; Postgres reads them in the
+    // session's zone (how filters treat that is PRS-1460).
+    expect(issueFor("starts_at_tz", "2026-03-04 10:00+02:00")).toBeNull();
+    expect(issueFor("starts_at_tz", "2026-03-04 10:00")).toBeNull();
+    expect(issueFor("starts_at_tz", "2026-03-04")).toBeNull();
   });
 
   it("drops syntactically invalid filters when serializing applied filters with column metadata", () => {
