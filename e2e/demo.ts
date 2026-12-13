@@ -1,17 +1,17 @@
 /**
- * Starts a throwaway `pnpm demo:ppg` for real-browser tests.
+ * Starts `pnpm demo:ppg` on a free port for real-browser tests.
  *
- * Tests use STUDIO_E2E_URL instead when it is set (e.g. a `main` build, to
- * show a test fails there). Each started demo gets its own free port and its
- * own ephemeral database.
+ * Set STUDIO_E2E_URL (e.g. http://localhost:4321) to run against a demo that
+ * is already running instead, for example a `main` build to show a test fails
+ * there.
  */
 import { type ChildProcess, spawn } from "node:child_process";
 import { createServer } from "node:net";
 
 export const DEMO_START_TIMEOUT_MS = 240_000;
 
-export interface Demo {
-  stop(): void;
+export interface RunningDemo {
+  stop: () => void;
   url: string;
 }
 
@@ -32,23 +32,23 @@ function getFreePort(): Promise<number> {
   });
 }
 
-/** Returns STUDIO_E2E_URL, or starts a demo on a free port. */
-export async function getDemo(): Promise<Demo> {
-  const existingUrl = process.env.STUDIO_E2E_URL;
-
-  if (existingUrl) {
-    return { stop() {}, url: existingUrl };
-  }
-
+/** Starts the demo with extra environment variables, e.g. `STUDIO_DEMO_DATABASE_LABEL`. */
+export async function startDemo(
+  env: Record<string, string> = {},
+): Promise<RunningDemo> {
   const port = await getFreePort();
   const child: ChildProcess = spawn("pnpm", ["demo:ppg"], {
     detached: true,
-    env: { ...process.env, STUDIO_DEMO_PORT: String(port) },
+    env: { ...process.env, ...env, STUDIO_DEMO_PORT: String(port) },
     stdio: ["ignore", "pipe", "pipe"],
   });
   const stop = () => {
-    if (child.pid) {
-      process.kill(-child.pid, "SIGTERM");
+    if (child.pid && child.exitCode === null && child.signalCode === null) {
+      try {
+        process.kill(-child.pid, "SIGTERM");
+      } catch {
+        // Already gone; the reason it exited is in the startup error.
+      }
     }
   };
 
@@ -73,6 +73,9 @@ export async function getDemo(): Promise<Demo> {
       clearTimeout(timer);
       reject(new Error(`Demo exited early (${code}):\n${output}`));
     });
+  }).catch((error: unknown) => {
+    stop();
+    throw error;
   });
 
   return { stop, url };

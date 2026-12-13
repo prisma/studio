@@ -53,7 +53,7 @@ The system must avoid "stringify every column blindly" scans.
 - String and enum columns are searched with case-insensitive substring matching.
   - PostgreSQL uses `ILIKE`.
   - MySQL and SQLite use `LOWER(CAST(column AS text/char)) LIKE LOWER('%term%')`.
-- UUID columns are excluded from text `ILIKE` and handled as typed equality.
+- UUID columns are excluded from text `ILIKE` and handled as typed equality. On SQLite a column declared `UUID` has NUMERIC affinity, so this typed equality is the only predicate that can match it.
 - PostgreSQL additionally applies cast-to-text `ILIKE` fallback predicates across non-text datatype families (arrays, json/jsonb, raw/native built-ins) to support full built-in type coverage.
 - MySQL and SQLite continue to exclude array/raw/json fallback casts by default.
 - Text search activates only when query length is at least 2 characters.
@@ -65,7 +65,7 @@ When parsing succeeds, typed OR predicates are added:
 
 - numeric term -> numeric column equality
 - boolean term -> boolean equality
-- UUID term -> UUID equality
+- UUID term -> UUID equality (a term parses as a UUID under the shared `isUuidLiteral` rule in `data/uuid.ts`, the same rule the column filter uses: any 8-4-4-4-12 hex string, version and variant bits unchecked)
 - `YYYY[-MM[-DD]]` term -> datetime range (`>= startInclusive` and `< endExclusive`)
 - `YYYY-MM-DD[T| ]HH[:mm[:ss[.SSS]]][Z]` term -> datetime range at provided precision (`hour`, `minute`, `second`, or `millisecond`)
 - `HH[:mm[:ss[.SSS]]]` term -> time equality (missing parts are normalized to `00`)

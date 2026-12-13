@@ -3,6 +3,7 @@ import { JSX } from "react";
 
 import type { Adapter, AdapterError, Query } from "../../data";
 import type { StudioLlm } from "../../data/llm";
+import { useDatabaseDocumentTitle } from "../hooks/use-database-identity";
 import type { IntrospectionErrorState } from "../hooks/use-introspection";
 import { useIntrospection } from "../hooks/use-introspection";
 import { useNavigation } from "../hooks/use-navigation";
@@ -24,6 +25,7 @@ import { SchemaView } from "./views/schema/SchemaView";
 import { SqlView } from "./views/sql/SqlView";
 import { StreamView } from "./views/stream/StreamView";
 import { ActiveTableView } from "./views/table/ActiveTableView";
+import { TemporalView } from "./views/temporal/TemporalView";
 import { BasicView, ViewProps } from "./views/View";
 
 export type StudioLaunchedEventBase = {
@@ -54,14 +56,16 @@ export type StudioOperationSuccessEventBase = {
 };
 
 export type StudioOperationEventBase =
-  StudioOperationSuccessEventBase | StudioOperationErrorEventBase;
+  | StudioOperationSuccessEventBase
+  | StudioOperationErrorEventBase;
 export type StudioOperationEvent = StudioOperationEventBase & {
   eventId: string;
   timestamp: string;
 };
 
 export type StudioEventBase =
-  StudioLaunchedEventBase | StudioOperationEventBase;
+  | StudioLaunchedEventBase
+  | StudioOperationEventBase;
 export type StudioEvent = StudioEventBase & {
   eventId: string;
   timestamp: string;
@@ -69,6 +73,19 @@ export type StudioEvent = StudioEventBase & {
 
 export interface StudioProps {
   adapter: Adapter;
+  /**
+   * Names the database this Studio is connected to, e.g. `Acme / production`
+   * or a connection URL. Shown in the sidebar instead of the name the
+   * database reports. Credentials and query parameters are always stripped;
+   * still, prefer passing `formatDatabaseLabel(url)` from the server so the
+   * raw URL never reaches the browser.
+   */
+  databaseLabel?: string;
+  /**
+   * Put the database label in the browser tab title. Off by default because
+   * many embedders own `document.title`.
+   */
+  documentTitle?: boolean;
   hasDatabase?: boolean;
   llm?: StudioLlm;
   onEvent?: (error: StudioEvent) => void;
@@ -78,6 +95,7 @@ export interface StudioProps {
    */
   onThemeModeChange?: (themeMode: StudioThemeMode) => void;
   streamsUrl?: string;
+  temporalUrl?: string;
   /**
    * Custom theme configuration or CSS string from shadcn
    * Supports both parsed theme object and raw CSS string
@@ -96,11 +114,14 @@ export interface StudioProps {
 export function Studio(props: StudioProps) {
   const {
     adapter,
+    databaseLabel,
+    documentTitle,
     hasDatabase = true,
     llm,
     onEvent,
     onThemeModeChange,
     streamsUrl,
+    temporalUrl,
     theme,
     themeMode,
   } = props;
@@ -113,11 +134,14 @@ export function Studio(props: StudioProps) {
   return (
     <StudioContextProvider
       adapter={adapter}
+      databaseLabel={databaseLabel}
+      documentTitle={documentTitle}
       hasDatabase={hasDatabase}
       llm={llm}
       onEvent={onEvent}
       onThemeModeChange={onThemeModeChange}
       streamsUrl={streamsUrl}
+      temporalUrl={temporalUrl}
       theme={theme}
       themeMode={themeMode}
     >
@@ -131,6 +155,7 @@ const views: Record<string, (props: ViewProps) => JSX.Element | null> = {
   table: ActiveTableView,
   queries: QueriesView,
   stream: StreamView,
+  temporal: TemporalView,
   console: ConsoleView,
   sql: SqlView,
   migrations: MigrationsView,
@@ -138,13 +163,15 @@ const views: Record<string, (props: ViewProps) => JSX.Element | null> = {
 };
 
 function StudioContent() {
-  const { hasDatabase, isNavigationOpen, streamsUrl } = useStudio();
+  const { hasDatabase, isNavigationOpen, streamsUrl, temporalUrl } =
+    useStudio();
   const {
     metadata: { activeTable },
     viewParam,
   } = useNavigation();
   const { errorState, hasResolvedIntrospection, isRefetching, refetch } =
     useIntrospection();
+  useDatabaseDocumentTitle();
 
   const containerClasses = cn(
     "flex min-w-0 max-w-full flex-col w-full h-full min-h-0 overflow-hidden font-sans",
@@ -158,7 +185,7 @@ function StudioContent() {
     errorState != null &&
     !hasResolvedIntrospection;
   const shouldShowDatabaseUnavailableView =
-    !hasDatabase && viewParam !== "stream";
+    !hasDatabase && viewParam !== "stream" && viewParam !== "temporal";
 
   return (
     <div
@@ -203,6 +230,9 @@ function StudioContent() {
               ) : shouldShowDatabaseUnavailableView ? (
                 <DatabaseUnavailableView
                   hasStreamsServer={typeof streamsUrl === "string"}
+                  hasTemporalServer={
+                    typeof temporalUrl === "string" && temporalUrl.length > 0
+                  }
                 />
               ) : (
                 <View />
@@ -215,10 +245,18 @@ function StudioContent() {
   );
 }
 
-function DatabaseUnavailableView(props: { hasStreamsServer: boolean }) {
-  const description = props.hasStreamsServer
-    ? "This Studio session was started without a database URL. Select a stream from the sidebar to browse stream data."
-    : "This Studio session was started without a database URL.";
+function DatabaseUnavailableView(props: {
+  hasStreamsServer: boolean;
+  hasTemporalServer: boolean;
+}) {
+  const description =
+    props.hasStreamsServer && props.hasTemporalServer
+      ? "This Studio session was started without a database URL. Select a stream or Temporal workflow view from the sidebar."
+      : props.hasStreamsServer
+        ? "This Studio session was started without a database URL. Select a stream from the sidebar to browse stream data."
+        : props.hasTemporalServer
+          ? "This Studio session was started without a database URL. Select Workflows from the sidebar to inspect workflow executions."
+          : "This Studio session was started without a database URL.";
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">

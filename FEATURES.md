@@ -13,7 +13,7 @@ A standalone `sslmode` without SSL file parameters is left in the connection str
 
 ## Live Introspection and Schema Discovery
 
-Studio introspects connected databases to build schemas, tables, columns, relationships, filter operators, and timezone metadata.
+Studio introspects connected databases to build schemas, tables, columns, relationships, filter operators, timezone metadata, and the name of the connected database.
 This gives users an accurate live model of the database and keeps table navigation grounded in current structure.
 A fresh Studio mount performs this discovery once, while actual adapter or database-availability changes invalidate cached metadata and load it again.
 Introspection is refreshable, not frozen: cached schema is allowed to go stale and is re-introspected when the user returns to Studio (window focus), when the user clicks "Refresh schema", or when a row write fails with a PostgreSQL type-mismatch error.
@@ -35,6 +35,204 @@ The shared `llm` hook contract is unchanged, so the rest of the demo and the emb
 
 Studio can run without a database connection when a Streams server is configured, which makes it usable as a focused event-log and stream-search tool.
 In that mode the shell hides schema selection, table navigation, and database-only views, defaults into the stream view, and keeps all Streams browsing, search, aggregation, and live/tail behavior working through the normal `/api/streams` proxy.
+
+## Temporal Workbench
+
+Studio can optionally connect to a Temporal server (`slate-temporal-next` or standard Temporal servers like `temporal server start-dev`) via a same-origin gRPC BFF configured through `temporalUrl`, adding a `Temporal` service to the sidebar with a namespace picker, the views `Workflow Types`, `Workflows` (with `Needs Attention` and built-in and saved workflow views beneath it), `Schedules`, `Task Queues`, `Workers` (when pollers are reported), and (when Admin HTTP is enabled) `Cluster & Shards`.
+The Workflows Grid and Execution Debugger provide Visibility search, live status count pills with icon-differentiated states, inline row expansion, confirmed bulk actions, cross-surface links to Streams and Tables, a failure/retry diagnostic strip, synchronized Gantt timeline, grouped spans or raw history events, Replay JSON export, a live Query/Signal/Update inspector, and a Start / Clone & Re-run sheet.
+Schedules add multi-select bulk pause (with shared maintenance note), bulk resume/trigger/delete, upcoming fire previews, and a visual backfill runner that previews exact matching times before firing; Task Queues expose live pollers or transparent synthesized queue health with sticky-queue reset; and Cluster & Shards surfaces live `slate-temporal-next` readiness, SlateDB storage/compaction, shard load, TTL-bounded admission overrides, shard handoff, and sampled traces.
+The Workflows search field takes a Temporal List Filter or plain text: pasting a workflow ID, a run ID or the start of a workflow type finds the matching workflows without any filter syntax, and an invalid filter shows the server's message at once.
+Workflow rows and status counts load as separate requests, so the list appears at once on servers where counting a large namespace takes seconds, and a failed workflow names its root cause (for example the declined card behind a failed Activity) instead of only the wrapping failure.
+Every Temporal screen shows the active namespace, and actions that stop, delete, or start work in bulk (terminate, cancel, delete, bulk trigger, backfill, closing an admission class) ask for confirmation and name what they affect. Raw history events show decoded payloads, and the Workflows keyboard shortcuts (`j`/`k`, Space, Enter, `/`) leave Space and Enter to whichever button or field has focus.
+
+## Temporal Workflow Sorting and Paging
+
+The Workflows grid sorts by Status, Type, Workflow ID, Task Queue, Started, Ended, Duration, or Events (Run ID, Memo, and Search Attribute columns are not sortable) and pages through every match, with 50, 100 or 250 rows per page and a "Rows 51–100 of 6,012" counter.
+In the Workflows grid, j and k move the cursor, the right arrow opens the cursor row's fold-out and the left arrow or Escape closes it. While a fold-out is open, j and k move it to the next run, so the runs' input, result and steps can be read one after another. The fold-out shows input and result as the same field list as the run screen.
+Temporal servers sort by at most one fixed order, so Studio's BFF reads every matching run (up to 10,000), sorts them, and keeps the result for a few seconds; above that limit the grid says so and lists the runs in the server's order.
+The default order depends on the server: standard Temporal servers report `open-first`, which the grid uses without a sort arrow, while `slate-temporal-next` reports `newest-first` (by start time) when visibility records are present (or when no Admin URL is configured to probe) and `workflow-id` when the admin probe finds no visibility records (in which case the grid defaults to sorting by Start Time descending). An explicit sort is part of the URL, and Type and Workflow ID are separate columns.
+
+## Temporal Attention
+
+The Attention view lists the running workflows that will not finish without help: Workflow Tasks that keep failing, tasks that no Worker picks up, Activities that are retrying (with attempt count, last error and next attempt), and runs that have lasted longer than the greater of three times the 95th-percentile duration and that baseline plus 60 seconds, computed from `Completed` and `ContinuedAsNew` runs of their type (at least 20 such runs). It also lists the failures of the last hour.
+No Temporal filter can find these, so the BFF describes up to the 150 oldest running workflows and caches the answer for at least 30 seconds (longer when the previous fetch was slow). The sidebar shows the count.
+
+## Temporal One-Click Queries, Signals and Updates
+
+The workflow page asks the Worker which Queries, Signals and Updates the workflow handles, and shows each as a row with its description. A Query runs in one click and shows its result inline; a Signal or an Update asks for its arguments first.
+Inputs, results, outputs and memos show as lists of fields, with nested objects indented and folded past two levels; the copy button still copies the JSON. A button at the right end of the run header closes the side panel, so the timeline and history views take the full width; the browser remembers the choice. The status in the header shows the workflow's summary and current details text when hovered. The panel also has a Stack tab with the call stack, and falls back to a name field when no Worker answers.
+
+## Temporal Timeline
+
+The workflow page draws every Activity, Timer, Child Workflow, Signal and Update on one time axis. "Shorten idle time" gives a long stretch in which nothing happens a small fixed width, so one 30-minute Timer no longer turns every Activity into a dot.
+The timeline zooms (buttons, or Ctrl or Cmd with the wheel), filters by kind, resizes by its lower edge, lets you set the width of the name column by dragging its edge (or with the arrow keys on it; a double-click restores the automatic width), shows the time an Activity waited or spent on earlier attempts as a thin line, and shows a Child Workflow's own spans inline when its row is expanded.
+Every sleep of a run that sleeps between short Activities is shortened, and a bar that crosses a shortened stretch is striped there. Moving the pointer over the bars shows the exact time under it and a card with the span's start, duration, attempts and failure.
+
+## Temporal Search Field Autocomplete
+
+The Workflows search field completes a List Filter while the user types: "Ta" offers `TaskQueue = ""`, and Tab writes it with the cursor inside the quotes.
+There it offers the values it knows: the Task Queues and Workflow Types of the namespace with their counts, the statuses, and time presets. After a complete comparison it offers AND and OR.
+When no suggestion is highlighted, Enter runs the search as typed, so plain text and pasted IDs work as before; after selecting a suggestion with an arrow key, Enter accepts that suggestion instead of running the search.
+
+## Temporal Status Presets and Recent Filters
+
+The row of status presets above the Workflows grid stays the same under every filter: it always shows every status with the count of the whole namespace, and marks the preset that the current filter matches.
+Any other filter or search shows as one more selected item to the right of the presets, with its number of matches. That item opens the last ten filters the user ran, so an earlier filter is one click away.
+
+## Temporal Start Workflow Form
+
+Workflow Type and Task Queue are fields with a list of the known values: typing narrows the list, and a value that is not in it stays allowed, with a note that no run uses it yet. Choosing a type fills in the Task Queue its runs use, a Workflow ID, and the input of its newest completed run.
+The input editor completes keys and values from the inputs of the ten newest runs of the type, and a menu holds those inputs whole. Notes under the editor name a key that every recent run passes and this input lacks, and a key that no recent run passes.
+Cmd+Enter or Ctrl+Enter starts the run. A field the user changed is never filled in again.
+
+## Temporal Run Path
+
+The header of a run is a path from the general to the particular: the Workflow Type, the Workflow ID, and the run. The type opens its diagram, the Workflow ID opens the Runs tab when the ID has several runs, and the run opens a list of the runs of the ID to move to another one. A workflow has one link, the same wherever it was opened from, and the left menu marks Workflows while one is open. Before the path, two arrows (and the j and k keys) open the previous and next row of the list the workflow was opened from. It says "2 of 3" for a run of several. Beside the path, the status shows how long the run took and when it closed; hovering it shows how the run ended (the start of its result, or its failure), its Type, Queue, times and history size. The actions menu clones the run and starts it again, opens the parent run, and searches in Streams and Tables.
+The Related tab shows the parent, this run and its Child Workflows as a tree. Where there is nothing, it says so in a sentence.
+
+## Temporal Workflows and Runs
+
+A Workflow ID names one business object, such as an order or a subscription, and can have many runs: one per retry, cron tick or continue-as-new. The left menu lists Workflows, with Needs Attention and the saved views beneath it; a Workflow ID is found by pasting it in the search or the command palette.
+A workflow page shows its latest run, or the run its link pins. When the ID has several runs, a Runs tab lists them newest first, numbered from the oldest, with a filter by status. A chain of more than 100 runs is counted and filtered by the server and shown in pages.
+
+## Temporal Timers and the Run Diagram
+
+A Timer is named by its length ("Timer 5m 50s") in the timeline, the span list and the diagrams. An open Timer's row counts down the time it has left, and its details show the length, the time it fires, a progress bar, and what recent runs of the type do before and after it.
+The run screen has a Diagram tab: the diagram of the run's Workflow Type with this run marked on it. The steps and arrows the run took stand out, the others are faint, and the step the run is at says so, with the time a Timer has left. The steps that can come next have a dashed border and say how many recent runs went there.
+A stepper beside the Grouped Spans, Raw Events and Diagram tabs steps through the run's history, with buttons, a slider and the arrow keys, and every view follows it: the timeline marks the step's span, Grouped Spans opens its row, Raw Events marks its events with a coloured left border, and the Diagram shows the run as it was when that step started, scrolling the step into view. The line under the Diagram has small Input and Output buttons that show the step's data in a popover. Clicking a span on the timeline or a step on the diagram moves the stepper there. An info button beside the tabs explains the Diagram, links to the type's own diagram and redraws it from more runs.
+
+## Temporal Failure Panel
+
+A failure of a Workflow or of a step shows what failed (the failure type and its message), where the user's own code threw it (the function, file and line from the stack trace), and why the server did not retry. The stack trace is behind one button, as a list of frames in which library code is fainter than the user's code.
+Studio does not have the Worker's source, so it names the file and line and does not show the code.
+
+## Temporal Query Status
+
+While the Workflows grid waits for a filter, a search, a sort, a page or a refresh, its refresh button is a status: it says whether the server loads the rows or counts the matches, and for how long.
+When the query ends, the button shows for a moment how long it took. A failed query leaves a button that runs it again.
+
+## Temporal Run Preview in the Workflows Grid
+
+Unfolding a row of the Workflows grid shows what the run did without leaving the list: its steps on a small timeline, its input, and its result, failure, retrying Activity or what it waits on.
+An Activity that a loop ran 20 times is one step with its count and 20 marks. The row also has the run ID, the start and close times, the history size, links to the previous and next run, and the memo.
+
+## Temporal Run Chains and Related Workflows
+
+A workflow that continued as new, was retried or runs on a cron lists its previous and next run in the run menu of the header. The Related tab shows the root, parent, current run, and Child Workflows this run started with their status; other runs of the same Workflow ID are in the Runs tab.
+
+## Temporal Codec Server Support
+
+Applications that compress or encrypt their payloads need a Codec Server to make them readable. When the host configures one, Studio's BFF decodes a run's history, memo, pending Activities, Query results and Update results through it, and encodes arguments typed in Studio.
+Without one, or when the Codec Server fails, the workflow page says how many payloads are encoded or what went wrong, and shows each as an encoded payload with its encoding and size.
+
+## Temporal Saved Views
+
+A Workflows search can be saved under a name with one click. Saved views appear in the sidebar after the built-in Running, Failed and Timed Out views, keep their sort, and can be deleted there.
+They are stored in the browser (20 at most); a view is shared by copying the page's link, because the URL holds the whole search.
+
+## Temporal Time Formats
+
+Every time on the Temporal screens can be shown as relative ("5m ago"), local, or UTC. The choice is one control, applies everywhere, and is remembered; the tooltip always shows all three.
+
+## Temporal Search in the Command Palette
+
+Typing in the command palette finds workflows by workflow ID, run ID or type, and schedules by ID, in the open namespace. Selecting one opens it.
+
+## Temporal Task Queues
+
+Task Queues lists the queues of the namespace with exact counts of running and failed workflows when all runs fit in Studio's copy. Retrying Activity counts come from the Attention check, which describes at most 150 running workflows, so a retrying Activity outside that sample can be missing even when all runs fit in the copy. It discovers Activity-only queues (with their Activity Types and pending Activities) from sampled runs and their workflow histories, so an Activity-only queue outside that sample can be missing.
+On servers that report them it also shows the Workers polling each queue, and it says so when the server does not.
+In a namespace with more runs than Studio copies, it counts the running runs only. The running counts are exact while the namespace has 10,000 or fewer running runs; above that limit, they come from the first 1,000 running runs, and the screen says so. The failed and total counts stay empty. Each count links to the same runs in Workflows.
+
+## Temporal Workflow Type Diagrams
+
+Workflow Types draws one diagram per Workflow Type: the Activities, Timers and Child Workflows that its runs take, top to bottom, with an arrow where one step followed another and the number of runs that went that way. Temporal stores no definition of a Workflow, so Studio draws the diagram from up to 40 sampled run histories chosen by status-balanced and progress-based selection (`pickTypeMapSample` reserves slots for every status, progressed open runs, and a balance of recent closed and open runs, so older runs can displace newer ones and diagram counts reflect that sample rather than strictly the 40 newest runs). An info button beside the type's name in the header explains this, counts the sampled runs by status, says when the diagram was drawn, and redraws it from more runs: 100, then 200. The header's refresh button redraws it now, and "View All N Runs" opens the type's runs in Workflows.
+A step is named by the summary the Workflow code gave it (the SDK's `summary` option), so one Activity Type used for four business steps draws four steps. Signals and Updates are listed on the step a run was waiting at when they arrived, not drawn as steps. A result field such as `status` with a few values splits the Completed end, such as "resolved" and "abandoned". When the sampled runs ran on several versions of the code (Worker Build IDs), the diagram draws the newest, and the info button draws the others.
+Each step shows how many runs are at it now, in how many it failed or was retried, and its median duration. Selecting a step lists those runs; a run's Workflow Type name links to its diagram.
+
+## Temporal Browser History
+
+Opening a run or a schedule adds an entry to the browser history, and so does closing one. The browser's Back button returns from a run to the list it was opened from, with its filter.
+
+## Temporal Shard Health
+
+Cluster & Shards names the load state of the server and of each shard (`ok`, `busy`, `shedding`, `overworked`, `critical`, `fault`), says in a sentence what the state means for requests, and lists the measurements the server gives as its cause.
+`busy` is shown as information, not as a warning: a busy shard refuses no requests.
+
+## Temporal Bulk Actions on Every Match
+
+After selecting every row of a page, one click selects every running workflow that matches the search. Signal, cancel and terminate then run as a background job with a progress bar, a failure list and a Stop button.
+The job acts on up to 10,000 matches, counts every workflow it could not change, and retains and displays up to the first 20 failed workflow entries.
+
+## Temporal Filter Builder and Grid Columns
+
+The Filter button builds a search from rows of attribute, operator and value, with suggestions for workflow types, task queues, statuses and time ranges, for people who do not know the List Filter syntax. Custom Search Attributes are offered where the server has them.
+The Columns menu chooses the grid's columns, including any memo field or Search Attribute found on the rows, and every column resizes by dragging its header edge. The browser remembers both.
+
+## Temporal Event History Tools
+
+Raw events can be filtered by event type, and the page's link always points at the open event, so one event can be shared. "Download Replay JSON" writes the history in the form SDK replayers and the Temporal CLI read.
+"Open a history file" shows a downloaded history, from Studio, the Temporal CLI or the Temporal UI, with the same timeline and spans and without any connection to the server it ran on.
+
+## Temporal Reset, Activity Pause and Workflow Pause
+
+On servers that support them, a workflow can be reset to any completed Workflow Task (from the event or the actions menu), a pending Activity can be paused, unpaused or reset to its first attempt, and a workflow can be paused and resumed.
+Studio hides each control on a server that does not have the feature.
+
+## Temporal Workflow Task Failure and Non-Determinism Diagnostics
+
+When a workflow is stuck on a failing or timed-out Workflow Task, the Execution Debugger decodes `WorkflowTaskFailed` and `WorkflowTaskTimedOut` events into a dedicated top-of-run diagnostic callout so operators do not have to hunt through raw history events.
+It names the plain-English failure cause, highlights Worker Build ID drift (`previousBuildId → workerBuildId`), provides a one-click jump to the referenced event ID, and offers a copyable Vitest `Worker.runReplayHistory` snippet to reproduce the failure locally.
+
+## Temporal Unified In-Run Payload and Error Search
+
+Operators can search across a run's Workflow Input, Result, Memo, Grouped Spans, and Raw Events from one search bar with zero additional network requests.
+Matches automatically unfold nested payload trees along unambiguous paths, highlight matching text with `<mark>`, highlight affected spans on the timeline, and support `Prev`/`Next` stepping as well as jumping straight to an exact event ID.
+
+## Temporal Deep Run Comparison
+
+Every run (Running, Completed, Failed, or Timed Out) can be compared against the previous run in its chain, sibling runs of the same Workflow ID, recent completed runs of the same type, or any pasted Run ID so regressions stand out immediately.
+Comparison aligns steps with Longest Common Subsequence (LCS) matching plus bounded resynchronization for long histories, and recursively diffs JSON paths across workflow input, result, memo, Worker Build ID, and per-step input, output, error cause chains, and timing deltas.
+
+## Temporal Fingerprinted Incident Clustering in Attention
+
+Needs Attention automatically groups duplicate failures into fingerprinted incident clusters by normalizing volatile tokens such as UUIDs, numbers, hex IDs, IP addresses, and timestamps, preventing a single broken deploy from flooding the list.
+Each cluster shows distinct affected run counts, real root-cause errors extracted from `CLOSE_EVENT` history, `Thrown in` user source frames, one-click `Open Sample` and `Open in Workflows` actions, a `Select Cluster` action when the cluster has running or paused runs, and a `Grouped | Flat` toggle.
+
+## Temporal Bidirectional Database and Streams Correlation
+
+Studio correlates scalar workflow payload fields and `workflowId` prefixes against the introspected database schema (UUID, integer, or compact text primary keys and foreign-key aliases) so engineers can jump straight from a workflow to its underlying database rows.
+Matches render as inline database chips inside `TemporalPayloadView` and in a "Correlated Data & Streams" section in the Related tab; conversely, selecting a row in a database Table view offers a one-click "Find Workflows for selected row" action.
+
+## Temporal Per-Run and Cluster Action Economics
+
+To help operators understand Temporal Cloud cost drivers and history limits without leaving Studio, the run status hover card shows estimated billable Temporal Actions, top payload byte hotspots, Worker Build ID, and Continue-As-New headroom warnings.
+Cluster & Shards adds a **Usage & Action Economics** table backed by `GET /v1/cluster/usage` (from `slate-temporal-next` `/v1/usage`), aggregating per-namespace actions, active and retained storage GB-hours, and reference Temporal Cloud list-price equivalents.
+
+## Temporal Full-Fidelity Clone and Codegen Snippets
+
+Cloning a workflow preserves its Memo and Execution/Run timeouts so re-running a production execution stays faithful to the original configuration.
+The Execution Debugger actions menu also generates copyable, shell-safe Temporal CLI start commands, TypeScript SDK `client.workflow.start` snippets (including configured timeouts), and ESM-safe Vitest `Worker.runReplayHistory` test scaffolds.
+
+## Temporal Namespace Configuration Popover
+
+Clicking the info button beside the Namespace selector opens a compact configuration popover so operators can verify namespace settings without switching to the CLI.
+It displays namespace state, description, retention period, blob and memo size limits, and whether Workflow Updates are supported.
+
+## Temporal High-Scale BFF and UI Hardening
+
+To keep Studio responsive against large Temporal namespaces and high-volume clusters, the BFF splits Visibility traffic across dedicated concurrency lanes (`list: 4`, `count: 2`, `backgroundList: 1`), gates sorting with `O(1)` count checks, surfaces `>100,000` scan-limit indicators, and fast-paths exact plain-text `WorkflowId` probes.
+It also uses `open-first` default ordering for `slate-temporal-next` Visibility records, delta live history tailing, streaming full Replay JSON downloads for truncated histories (`GET /v1/namespaces/:ns/workflows/:wfId/runs/:runId/history.json`), chunked Codec Server batches (`<=250` payloads / `<=4 MiB`), lazy cached Schedule describes, neutral `"unknown"` health with backlog age and add/dispatch rates for unsampled Task Queues, and server-ID-keyed Cluster sparklines that remain reachable even when `/readyz` returns HTTP 503.
+
+## Temporal Schedule Editing
+
+A schedule can be edited in the same form that creates one: cadence, time zone, catch-up window, overlap policy, workflow, arguments and notes. Studio sends the change with the schedule's conflict token, so a change made elsewhere in the meantime is not overwritten.
+Cron schedules show their cron expression on every server, and a link or the command palette can open one schedule.
+
+## Temporal Workers, Deployments and Nexus
+
+The Workers view lists the Worker processes polling the namespace with the task queues each one serves, the Worker Deployments with their current and ramping version, and the Nexus Endpoints with their target.
+Each list says so when the server does not offer it, and the view is hidden on servers that do not report Workers.
 
 ## Local Streams Development Override
 
@@ -78,6 +276,26 @@ This makes schema drift visible to the user instead of producing a silently wron
 View, schema, table, filter, sort, pagination, and row-search state are encoded in URL hash parameters.
 Users can share links into a precise Studio state, and stale params are resolved back to valid schema/table defaults.
 
+## One Data Service at a Time in the Sidebar
+
+Studio can be connected to a database, a Streams server, and a Temporal server at once, and the sidebar shows one of them at a time, so one service's long list never pushes another service's items off screen.
+Every service uses the same sidebar structure: a scope picker (schema or namespace), its fixed views, and its scrolling object list where applicable (tables or streams; Temporal nests its built-in and saved workflow views under `Workflows`). Only the object list scrolls.
+A switcher row above the zones appears only when two or more services are connected, so a session with one service looks like a tool built for that service. The switcher shows icons and labels when they fit, then labels only, then icons with a label on the open service.
+The database service is named after the connected engine (Postgres, MySQL, or SQLite), and the Temporal service shows a dot while workflows have failed and another service is open.
+
+## Links Between Data Services
+
+Every location in every service is one URL, so a link can lead from any service to any other: a workflow links to its stream events and table rows, and a table links to its change history in Streams.
+Following such a link, or pasting it into a new tab, opens the target service in the sidebar and scrolls its list to the target without moving the rest of the sidebar.
+Studio remembers the last location of each service for the session. Switching to another service and back returns to the same table, stream, or workflow run, and the browser Back button returns across services too.
+
+## Connected Database Label
+
+People run Studio against local, dev, staging and production databases, often in several tabs at once, so the sidebar names the database each tab is connected to under a `Database` heading above the schema picker (`template1 · localhost:51214`, database name first so it survives truncation), with the full cleaned label, engine and the database's own name in a tooltip that opens on hover or keyboard focus.
+The name comes from introspection at no extra cost (`current_database()` on PostgreSQL, `database()` on MySQL, the file name on SQLite), and embedders can pass a `databaseLabel` such as a host and port or a Console project and branch, which takes priority because many databases share a name like `postgres`.
+Labels never show credentials: `formatDatabaseLabel` reduces connection URLs and key=value connection strings (`Host=db;Password=…`) to `host:port/database`, and cuts other text at the first secret: a `password`, `pass`, `pw`, `secret`, `token`, `auth`, `key`, `credentials`, `access_key` or `api_key` key, a user-name key, a `Bearer` token, or a keyless token such as a JWT (the format of Prisma API keys); invisible and look-alike characters can't hide a secret, labels without secrets are shown exactly as written (emoji, full-width letters and every script intact, minus direction overrides), and labels over 2,000 characters are dropped, both on the embedder's server and again inside Studio.
+Embedders that own their page can pass `documentTitle` to put the database in the browser tab title, database name first (`template1 · localhost:51214 · Prisma Studio`) so narrow tabs still show the part that differs; the previous title comes back when Studio unmounts.
+
 ## Sidebar Schema and Table Navigation
 
 The sidebar provides schema switching and active-table navigation so users can move through large databases quickly.
@@ -99,7 +317,7 @@ Choosing a filtered table, whether by `Enter` or mouse click, closes the search 
 
 ## Sidebar Streams Navigation
 
-Studio can optionally connect to a Prisma Streams server alongside the database connection and show a `Streams` section directly under `Tables` in the sidebar.
+Studio can optionally connect to a Prisma Streams server alongside the database connection and show a `Streams` service in the sidebar, with the stream list as its object list.
 The list reuses the same compact navigation shell as table browsing, loads live stream names from the configured Streams base URL, and disappears entirely when Studio is embedded without Streams configured.
 Streams also reuse the same inline filter disclosure as tables, so the `Streams` header can open an in-place search field with the same keyboard flow, real-time local filtering, and `ArrowUp` / `ArrowDown` plus `Enter` selection behavior instead of introducing a second sidebar filtering pattern.
 That shared hover affordance also adds a stream-list refresh button beside search, so the current Streams server can be queried again on demand without opening the field first or adding permanent chrome to the sidebar header.
@@ -225,6 +443,11 @@ When Studio reads PostgreSQL data through the `postgres.js` executor, `date` and
 This keeps table cells, copies, and other row-backed UI surfaces from drifting with the host machine timezone, so a stored PostgreSQL timestamp is shown as the value that was actually written.
 Values outside the JavaScript `Date` range, such as `infinity`, `-infinity` and BC dates, keep their exact Postgres text, so one of them can never blank a table or break a SQL query. You can type them into the cell editor, and date filters accept `infinity` and `-infinity` with any comparison operator.
 
+## Binary Values Shown as Hex
+
+Binary columns (PostgreSQL `bytea`, the MySQL/MariaDB `blob` and `binary` family, and SQLite `BLOB`) show their bytes as `\x`-prefixed hex, like `\x48656c6c6f`, in the table view; SQL query results keep the value as the driver delivers it. That is the same form psql and pgAdmin use, so values can be compared directly, and it is lossless.
+Long values are cut short in the cell with the total byte count. Cell, range and row copies carry the full hex, as do CSV and Markdown selection exports; JSON export keeps the raw Buffer JSON, so scripts get the machine-readable form. Studio decides by the column type, so a JSON column that merely contains a Buffer-shaped object is shown as JSON. The hex formatting is display-only: editing other columns of the row leaves the bytes untouched.
+
 ## Command Palette
 
 `Cmd/Ctrl+K` opens a compact Studio command palette that immediately focuses search and filters available actions as you type.
@@ -258,6 +481,11 @@ That SQL lint does not block the initial apply, so advanced filters can execute 
 The picker keeps readable database type names like `timestamptz`, and the pill row stays in place while the data grid scrolls, wraps across lines when needed, and keeps applied filters encoded in the URL hash for shareable views.
 Filter pill controls also declare their own sizing, font, and control resets so embedded host products cannot distort the pill layout with global button/input CSS.
 When users switch to a different table and later come back, the inline pills resync from the current URL state instead of reviving stale per-table drafts that are no longer applied.
+
+## Filtering and Searching by UUID
+
+If you can see a UUID in the grid, you can filter and search by it. Studio accepts any UUID in the standard 8-4-4-4-12 hex form, in any letter case and with surrounding spaces ignored, including the nil UUID `00000000-0000-0000-0000-000000000000`, the max UUID, UUIDv7 and IDs from tools that do not set the RFC version bits.
+On Postgres, an `=` or `!=` filter on a uuid column compares it as a uuid rather than as text, so letter case does not affect the comparison: `=` includes the row with the supplied UUID and `!=` excludes it, and the primary-key index can serve the lookup. SQLite has no native uuid type, so matching there is an exact text comparison: enter the value in the letter case it is stored with. Values that are not UUIDs, such as `not-a-uuid` or one a character short, still get a clear warning on the filter pill.
 
 ## AI-Assisted Table Filters
 
@@ -329,7 +557,7 @@ Screen readers hear the same state: each row's first cell reads "Selected" or "N
 ## Clipboard and Context Menu Workflows
 
 Studio supports copy for individual cells, row-level selections, and rectangular cell ranges using tabular clipboard formats.
-Paste operations map matrix values into selected writable cells, enabling spreadsheet-style bulk update workflows.
+Paste operations map matrix values into selected writable cells, enabling spreadsheet-style bulk update workflows. With no cells or rows selected, pasting a single value goes into the focused cell, so pasting after clicking or arrowing to a cell works like a spreadsheet. That only happens while keyboard focus is in the grid, the focused cell is on screen and writable, and the clipboard holds one value: text with line breaks or tabs would spread into cells you never selected, so it still needs a selected range. A plain click outside a range clears the range as the mouse button goes down, so a paste never lands in cells you have already clicked away from.
 
 ## Selection Export Formats
 
@@ -347,16 +575,22 @@ PostgreSQL user-defined enum arrays also persist through that same staged-edit f
 SQLite columns with date-like declared types (`date`, `datetime`, `timestamp`) are edited as text and stored as-is despite their NUMERIC affinity, matching how SQLite itself stores date strings.
 Numeric editing never writes `NaN`: input is only coerced to a number when it actually parses as one, and non-numeric text is passed through so SQLite NUMERIC-affinity columns keep it as text while stricter databases reject it with a clear error.
 
+## Dates Saved Exactly as Typed
+
+Typing a date or timestamp into a cell saves exactly what you typed: Studio never shifts it by any timezone or rolls an impossible date over, so a booking at 10:00 stays 10:00 wherever Studio runs.
+Studio doesn't guess either. Dates are written year-month-day (`2026-03-04`); an ambiguous `04/03/2026` is refused with both possible spellings, and a `timestamptz` needs an offset, with your own offset for that date suggested.
+The editor stays quiet while you type and never changes size; a one-line reason ("February 2026 has 28 days.") appears only if you try to save a value that can't be saved.
+
 ## Staged Multi-Cell Editing
 
 Existing rows can stage edits across multiple cells and rows before anything is written to the database.
-Staged cells stay visible with a warm staged tint and preserved amber border, `Tab` and `Cmd/Ctrl` + arrow keys move editing directly into neighboring cells, and the toolbar promotes a shared `Save x rows` action once edits are pending.
+Staged cells stay visible with a warm staged tint and preserved amber border, `Tab`, `Shift+Tab` and `Cmd/Ctrl` + arrow keys move editing directly into neighboring cells (`Tab` forward and `Shift+Tab` back, wrapping between rows like a spreadsheet), and the toolbar promotes a shared `Save x rows` action once edits are pending.
 Clicking away from an edited cell still stages that change, so you can move around the grid with the mouse without having to press `Enter` first.
 A muted blue focused-cell border keeps keyboard navigation anchored even outside edit mode: arrow keys move that focus like a spreadsheet, `Shift` + arrow starts cell-range selection from it, and insert-row drafts focus their first cell immediately.
 Editing works like a spreadsheet: the first click only focuses a cell, so clicking around to read, copy or select never opens an editor by accident. Click the focused cell again, double-click, press `Enter` or `F2`, or just start typing to edit, and `Backspace` or `Delete` opens the editor empty (boolean and enum cells open their usual pick list), so you can clear a cell or retype it; the change is staged when you save the edit as usual (`Enter`, `Tab` or clicking away) and `Escape` cancels it. Typing only counts when the focused cell is on screen and focus didn't just arrive from elsewhere, so stray keystrokes stay out of cells. `Escape` cancels an edit without staging it.
 Shift-click on a cell selects the block from the focused cell, `Cmd/Ctrl+A` selects every cell on the page for copying, and `Cmd/Ctrl+Shift` + arrow extends a range to the edge of the loaded data. Because one copied value fills the whole selection, a paste that would change more than 20 cells asks first.
 That same focused-cell model also powers keyboard copy fallback, so `Cmd/Ctrl+C` still copies the current cell value even when focus has moved with arrow keys but no explicit cell range is selected.
-Committing those staged edits is guarded by a compact confirmation dialog, so batch writes stay explicit before Studio sends the transaction to the database.
+Saving those staged edits is guarded by a compact confirmation dialog that says in plain words what will be written, counting new rows and changed rows separately (for example "Insert 1 row and update 2 rows in the database?"), so a new row is never described as an update and batch writes stay explicit before Studio sends them to the database.
 While staged edits exist, row-changing controls like filter, search, sort, and pagination lock in place so the visible result set cannot drift away from the staged cells. An applied global search stays applied (read-only) until the edits are saved or discarded. Those blocked interactions kick the yellow `Discard edits` button into a short CSS wiggle instead of silently doing nothing.
 When a cell is staged from page 2+ and the active row-search term has not changed, Studio now keeps that same page index instead of jumping back to page 1, so the edited row stays visible and the shared save action can commit immediately.
 The same staged-edit actions also appear in `Cmd/Ctrl+K`, so you can save or discard without leaving the keyboard and without learning a second set of labels.

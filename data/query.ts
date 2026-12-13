@@ -34,6 +34,7 @@ import type {
   SqlFilter,
   Table,
 } from "./adapter";
+import { isUuidColumn, isUuidLiteral } from "./uuid";
 
 export interface BuilderRequirements {
   Adapter: { new (): DialectAdapter };
@@ -503,6 +504,21 @@ const TEXT_MATCH_OPERATORS = new Set([
   "not like",
 ]);
 
+/**
+ * The trimmed UUID a filter on a uuid column compares against, or `null` when
+ * the column is not a uuid column or the value is not a UUID literal (those
+ * keep the generic comparison, so a malformed value cannot error the query).
+ */
+function getUuidFilterValue(column: Column, value: unknown): string | null {
+  if (!isUuidColumn(column) || typeof value !== "string") {
+    return null;
+  }
+
+  const trimmedValue = value.trim();
+
+  return isUuidLiteral(trimmedValue) ? trimmedValue : null;
+}
+
 // Helper to build an expression builder for a single filter or a group
 function buildBaseExpressionBuilder(
   spec: ColumnFilter | FilterGroup | SqlFilter,
@@ -520,6 +536,14 @@ function buildBaseExpressionBuilder(
           typeof value === "string" ? value : String(value ?? "");
 
         return eb(eb.cast(column, "text"), operator, searchPattern);
+      }
+
+      const uuidValue = getUuidFilterValue(columnMeta, value);
+
+      if (uuidValue !== null) {
+        // Compare as a uuid rather than as text, so letter case does not
+        // matter and the database can use the column's index.
+        return eb(column, operator, uuidValue);
       }
 
       return eb(

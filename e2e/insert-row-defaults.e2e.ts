@@ -13,10 +13,11 @@ import { randomUUID } from "node:crypto";
 import { type Browser, chromium, type Locator, type Page } from "playwright";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
-import { type Demo, DEMO_START_TIMEOUT_MS, getDemo } from "./demo";
+import { DEMO_START_TIMEOUT_MS, type RunningDemo, startDemo } from "./demo";
 
 let browser: Browser;
-let demo: Demo | undefined;
+let baseUrl = process.env.STUDIO_E2E_URL ?? "";
+let demo: RunningDemo | undefined;
 let page: Page;
 
 // A fresh table per run, so the test can run against a shared demo.
@@ -27,7 +28,7 @@ async function runSql<Row = Record<string, unknown>>(
   sql: string,
   parameters: unknown[] = [],
 ): Promise<Row[]> {
-  const response = await fetch(`${demo!.url}/api/query`, {
+  const response = await fetch(`${baseUrl}/api/query`, {
     body: JSON.stringify({ procedure: "query", query: { parameters, sql } }),
     headers: { "Content-Type": "application/json" },
     method: "POST",
@@ -48,7 +49,7 @@ const insertCell = (column: string): Locator =>
 const editor = (): Locator => page.locator('[data-studio-cell-editor="true"]');
 
 async function openTable() {
-  await page.goto(`${demo!.url}/#table=${table}&schema=public&view=table`);
+  await page.goto(`${baseUrl}/#table=${table}&schema=public&view=table`);
   await page.getByRole("button", { name: "Insert row" }).waitFor();
 }
 
@@ -70,7 +71,10 @@ async function save() {
 }
 
 beforeAll(async () => {
-  demo = await getDemo();
+  if (!baseUrl) {
+    demo = await startDemo();
+    baseUrl = demo.url;
+  }
   browser = await chromium.launch();
 
   await runSql(`create type "public"."${roleType}" as enum ('User', 'Admin')`);

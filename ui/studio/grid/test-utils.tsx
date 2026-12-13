@@ -144,6 +144,26 @@ export function dispatchCopyEvent(): {
   return { copyEvent, setData };
 }
 
+export function dispatchPasteEvent(text: string): ClipboardEvent {
+  const pasteEvent = new Event("paste", {
+    bubbles: true,
+    cancelable: true,
+  }) as ClipboardEvent;
+
+  Object.defineProperty(pasteEvent, "clipboardData", {
+    configurable: true,
+    value: {
+      getData: () => text,
+    },
+  });
+
+  act(() => {
+    window.dispatchEvent(pasteEvent);
+  });
+
+  return pasteEvent;
+}
+
 export function mockClipboardWriteText(): Mock {
   const writeText = vi.fn().mockResolvedValue(undefined);
 
