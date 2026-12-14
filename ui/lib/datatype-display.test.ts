@@ -113,6 +113,13 @@ describe("describeColumnType", () => {
     ).toEqual({ affinity: "BLOB", declaredType: null, label: "BLOB" });
   });
 
+  it("keeps a whitespace-only declared type, which SQLite reports apart from an untyped column", () => {
+    // CREATE TABLE t (w "   ") reports type "   "; an untyped column reports "".
+    expect(
+      describeColumnType({ affinity: "NUMERIC", name: "   ", schema: "main" }),
+    ).toEqual({ affinity: "NUMERIC", declaredType: "   ", label: "   " });
+  });
+
   it("keeps the existing label for dialects without an affinity", () => {
     expect(describeColumnType({ name: "int8", schema: "pg_catalog" })).toEqual({
       affinity: null,

@@ -8,7 +8,8 @@
  *
  * - `STUDIO_DEMO_PORT` picks the port (default 4330). It listens on 127.0.0.1
  *   only (`STUDIO_DEMO_HOST` overrides that) and only accepts same-origin JSON
- *   requests, because the query endpoint runs any SQL it is given.
+ *   requests addressed to localhost or that host, because the query endpoint
+ *   runs any SQL it is given.
  * - `STUDIO_SQLITE_DEMO_DB` opens an existing database file instead of the
  *   default in-memory one. The in-memory database is seeded from `seed.sql`
  *   and is gone when the process stops.
@@ -23,8 +24,8 @@ import postcss, { type AcceptedPlugin } from "postcss";
 
 import { serializeError, type StudioBFFRequest } from "../../data/bff";
 import type { Query } from "../../data/query";
-import { splitTopLevelSqlStatements } from "../../data/sql-statements";
 import pkg from "../../package.json" with { type: "json" };
+import { countSqliteStatements } from "./sqlite-statements";
 
 declare const Bun: {
   build(options: {
@@ -66,23 +67,17 @@ if (DATABASE_PATH === ":memory:") {
   database.exec(readFileSync(resolve(DEMO_ROOT, "seed.sql"), "utf8"));
 }
 
-const COMMENTS_REGEX = /--[^\n]*|\/\*[\s\S]*?\*\//g;
-
 /**
  * `bun:sqlite` compiles only the first statement of `sql` and silently ignores
  * the rest, so refuse input with more than one statement instead of reporting
  * success for work that never ran.
  */
 function assertSingleStatement(sql: string): void {
-  const statements = splitTopLevelSqlStatements(sql, {
-    dialect: "sqlite",
-  }).filter(
-    (segment) => segment.statement.replace(COMMENTS_REGEX, "").trim() !== "",
-  );
+  const count = countSqliteStatements(sql);
 
-  if (statements.length > 1) {
+  if (count > 1) {
     throw new Error(
-      `The SQLite demo runs one statement per query, but got ${statements.length}. Run them one at a time.`,
+      `The SQLite demo runs one statement per query, but got ${count}. Run them one at a time.`,
     );
   }
 }
@@ -168,12 +163,23 @@ function execute(query: Query<unknown>): [unknown, unknown?] {
   }
 }
 
+// Host headers this server answers to. Checking Host (not only Origin) stops
+// DNS rebinding: a page on rebind.example re-pointed at 127.0.0.1 sends
+// matching `Host` and `Origin` headers for rebind.example.
+const ALLOWED_HOSTS = new Set(
+  [HOST, "localhost", "127.0.0.1", "[::1]"].map((host) => `${host}:${PORT}`),
+);
+
 /**
- * Refuses requests a browser page on another origin could send: a foreign
- * `Origin`, or a body that isn't JSON (a `text/plain` POST needs no CORS
- * preflight).
+ * Refuses requests a browser page on another origin could send: a Host this
+ * server isn't, a foreign `Origin`, or a body that isn't JSON (a `text/plain`
+ * POST needs no CORS preflight).
  */
 function rejectUntrustedRequest(request: Request): Response | null {
+  if (!ALLOWED_HOSTS.has(request.headers.get("host") ?? "")) {
+    return new Response("Unexpected Host header", { status: 403 });
+  }
+
   const origin = request.headers.get("origin");
 
   if (origin && new URL(origin).host !== request.headers.get("host")) {

@@ -86,7 +86,8 @@ export interface ColumnTypeDescription {
 export function describeColumnType(
   datatype: Pick<DataType, "affinity" | "name" | "schema">,
 ): ColumnTypeDescription {
-  const declaredType = datatype.name.trim() || null;
+  // Only "" means untyped: SQLite reports a declared type of spaces as written.
+  const declaredType = datatype.name === "" ? null : datatype.name;
   const affinity = datatype.affinity?.trim() || null;
 
   if (!declaredType) {

@@ -10,6 +10,8 @@
  *
  * First run on a new machine: `pnpm exec playwright install chromium`.
  */
+import { request as httpRequest } from "node:http";
+
 import { type Browser, chromium, type Locator, type Page } from "playwright";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
@@ -173,6 +175,53 @@ describe("SQLite demo query endpoint", () => {
     expect(response.status).toBe(403);
   });
 
+  /** Posts with a forged Host header, which `fetch` does not allow. */
+  async function postWithHost(
+    host: string,
+    headers: Record<string, string> = {},
+  ): Promise<number> {
+    const url = new URL(`${baseUrl}/api/query`);
+    const body = JSON.stringify({
+      procedure: "query",
+      query: query("select 1 as one"),
+    });
+
+    return await new Promise((resolve, reject) => {
+      const req = httpRequest(
+        {
+          headers: {
+            "Content-Type": "application/json",
+            ...headers,
+            Host: host,
+          },
+          hostname: url.hostname,
+          method: "POST",
+          path: url.pathname,
+          port: url.port,
+        },
+        (response) => {
+          response.resume();
+          resolve(response.statusCode ?? 0);
+        },
+      );
+
+      req.on("error", reject);
+      req.end(body);
+    });
+  }
+
+  it("rejects requests addressed to another host name (DNS rebinding)", async () => {
+    const { port } = new URL(baseUrl);
+    const rebound = `rebind.example:${port}`;
+
+    await expect(
+      postWithHost(rebound, { Origin: `http://${rebound}` }),
+    ).resolves.toBe(403);
+    await expect(postWithHost(rebound)).resolves.toBe(403);
+    await expect(postWithHost(`localhost:${port}`)).resolves.toBe(200);
+    await expect(postWithHost(`127.0.0.1:${port}`)).resolves.toBe(200);
+  });
+
   it("rejects requests that are not JSON", async () => {
     const response = await post(
       { procedure: "query", query: query("select 1 as one") },
@@ -200,6 +249,34 @@ describe("SQLite demo query endpoint", () => {
 
     expect(rows).toBeUndefined();
     expect(error?.message).toMatch(/one statement/i);
+  });
+
+  it.each([
+    [
+      "a block comment SQLite has already closed",
+      "select 1 /* /* */ ; select 2",
+    ],
+    ["an identifier that ends in $$", "select 1 as x$$; select 2"],
+  ])("refuses a second statement after %s", async (_case, sql) => {
+    const response = await post({ procedure: "query", query: query(sql) });
+    const [error, rows] = (await response.json()) as [
+      { message: string } | null,
+      unknown,
+    ];
+
+    expect(rows).toBeUndefined();
+    expect(error?.message).toMatch(/one statement/i);
+  });
+
+  it.each([
+    ["a bracketed identifier", "select 1 as [a;b]"],
+    ["a backtick identifier", "select 1 as `a;b`"],
+  ])("runs one statement with a semicolon inside %s", async (_case, sql) => {
+    const response = await post({ procedure: "query", query: query(sql) });
+    const [error, rows] = (await response.json()) as [unknown, unknown[]];
+
+    expect(error).toBeNull();
+    expect(rows).toEqual([{ "a;b": 1 }]);
   });
 
   it("keeps integers above 2^53 exact", async () => {
