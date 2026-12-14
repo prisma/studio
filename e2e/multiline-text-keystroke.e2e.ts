@@ -15,13 +15,16 @@
  * from the double-click's second press to the first frame with the editor.
  * It prints medians and asserts nothing about them.
  */
+import { randomUUID } from "node:crypto";
+
 import { type Browser, chromium } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { DEMO_START_TIMEOUT_MS, type RunningDemo, startDemo } from "./demo";
 
-// Its own table per run, so a run never drops a table it didn't create.
-const TABLE = `multiline_keystroke_bench_${process.pid}`;
+// Its own table per run, created without dropping anything first, so a run
+// never touches a table it didn't create.
+const TABLE = `multiline_keystroke_bench_${randomUUID().replaceAll("-", "")}`;
 const LINES = Number(process.env.STUDIO_E2E_BENCH_LINES ?? 5000);
 const RUNS = 4;
 const KEYS = 40;
@@ -62,7 +65,6 @@ describe.skipIf(!enabled)("multi-line text editing benchmark", () => {
     }
 
     browser = await chromium.launch();
-    await runSql(`drop table if exists public.${TABLE}`);
     await runSql(
       `create table public.${TABLE} (id integer primary key, body text)`,
     );
