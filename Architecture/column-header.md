@@ -76,17 +76,21 @@ This architecture governs:
 - Whether the type gets a tooltip, and what it says, MUST come from `getColumnTypeTooltip` in the same file. A tooltip appears only when it adds information the label can't show:
   - the affinity differs from the declared type (SQLite: `datetime` -> `NUMERIC`): the declared type exactly as introspected plus `SQLite affinity: <AFFINITY>`;
   - the label is cut off (every dialect, measured with `useIsTruncated` in [`ui/hooks/use-is-truncated.ts`](../ui/hooks/use-is-truncated.ts)): the full type;
-  - both: one tooltip with both lines.
-    A label that fits and has no differing affinity MUST NOT get a tooltip.
+  - the column name is cut off too: the name as well;
+  - any combination: one tooltip with every line that applies.
+
+  A header whose name and type fit and that has no differing affinity MUST NOT get a tooltip.
+
 - A column with no declared type (SQLite allows untyped columns) MUST fall back to its affinity as the label, with a tooltip saying it has no declared type.
 - SQL view result columns set `affinity` to their inferred type name, so they only get a tooltip when the label is cut off.
-- The column name and type together MUST be the standard ShadCN `Tooltip` trigger. A cut-off type sits at the header's right edge, where the controls pill covers it on hover, so the name is what a pointer can reach.
-- Type tooltip text comes from the database and can be any length, so it MUST wrap and clamp (`max-w-80`, `break-all`, `line-clamp-6`) and MUST be rendered as text, never as HTML.
+- The column name and type together MUST be the standard ShadCN `Tooltip` trigger. A cut-off type sits at the header's right edge, where the controls pill covers it on hover, so the name is what a pointer can reach. Its open delay is 500 ms, so a pointer passing over the header on its way elsewhere does not open it; the header icons keep 120 ms. Radix requests to open while there is nothing to show MUST be ignored, so a tooltip never opens later without a new hover or focus.
+- Tooltip names and types come from the database and can be any length, so they MUST wrap and clamp (`max-w-80`, `break-all`, `line-clamp-3` for the name, `line-clamp-6` for the type) and MUST be rendered as text, never as HTML.
 
 ## Keyboard Access Contract
 
-- Every header detail shown in a tooltip MUST also be reachable with Tab. The key, foreign key, auto-increment, computed and required icons are tab stops with `role="img"` and an `aria-label` that matches their tooltip text, and their tooltip opens on focus.
+- Every header detail shown in a tooltip MUST also be reachable with Tab. The key, foreign key, auto-increment, computed and required icons are tab stops with `role="img"` and a short `aria-label` (`Primary key`, `Foreign key`, `Auto-increment`, `Computed`, `Required`), and their tooltip opens on focus. The labels stay short because the header cell is a `role="button"` drag handle whose spoken name includes them; longer explanations (the foreign key target, what "required" means) belong in the tooltip.
 - The name-and-type trigger MUST be a tab stop only while it has a tooltip, so headers without hidden information add no tab stops.
+- Escape on one of these triggers MUST only dismiss its tooltip: the trigger stops the key from reaching the grid's page-wide Escape handler, which would clear the cell selection.
 - Focus MUST be visible with a subtle inset ring (`focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring`); the header clips anything drawn outside its content.
 - Tooltips do not open on touch (Radix tooltips ignore touch by design); touch access is out of scope for header details.
 
@@ -103,4 +107,4 @@ Changes to header controls MUST include test coverage for:
 - shrink-safe header content that clips instead of forcing width
 - sticky corner-header layering above pinned selector cells
 - declared-type labels, affinity tooltips only when the affinity differs, and the untyped-column fallback (unit tests plus `e2e/sqlite-declared-types.e2e.ts` against `pnpm demo:sqlite`)
-- full-type tooltips for cut-off labels in each dialect, no tooltip or tab stop for labels that fit, and keyboard access to every header tooltip (unit tests plus `e2e/header-type-tooltips.e2e.ts` against the Postgres demo)
+- full-type tooltips for cut-off labels in each dialect, the column name when it is cut off too, no tooltip or tab stop for headers that fit, keyboard access to every header tooltip, and Escape leaving the cell selection alone (unit tests plus `e2e/header-type-tooltips.e2e.ts` against the Postgres demo, including the SQL view)

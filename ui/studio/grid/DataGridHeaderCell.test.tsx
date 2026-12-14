@@ -399,18 +399,83 @@ describe("DataGridHeaderCell", () => {
         header.container.querySelectorAll<HTMLElement>('[role="img"]'),
       );
 
+      // Short names: the header cell is a button whose spoken name includes
+      // these, so the details stay in the tooltips.
       expect(icons.map((icon) => icon.getAttribute("aria-label"))).toEqual([
         "Primary key",
-        "Foreign key - references public.accounts.id",
+        "Foreign key",
         "Auto-increment",
         "Computed",
-        "Required - not nullable, computed, auto-incrementing, and has no default value",
+        "Required",
       ]);
       expect(icons.every((icon) => icon.getAttribute("tabindex") === "0")).toBe(
         true,
       );
       expect(header.focus(icons[0]!)).toBe("Primary key");
+      expect(header.focus(icons[1]!)).toBe(
+        "Foreign key - references public.accounts.id",
+      );
 
+      header.cleanup();
+    });
+
+    it("puts a cut-off column name in the tooltip", () => {
+      vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockReturnValue(
+        200,
+      );
+      vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(40);
+      const header = render({
+        datatype: { name: "text", schema: "pg_catalog" },
+        name: "a_rather_long_column_name_that_is_long_and_longer",
+      } as Partial<Column>);
+
+      const tooltip = header.focus(header.trigger);
+
+      expect(tooltip).toContain(
+        "a_rather_long_column_name_that_is_long_and_longer",
+      );
+      expect(tooltip).toContain("text");
+
+      header.cleanup();
+    });
+
+    it("does not open by itself when a label that was focused without a tooltip gets cut off", () => {
+      const observers: ResizeObserverCallback[] = [];
+
+      vi.stubGlobal(
+        "ResizeObserver",
+        class {
+          constructor(callback: ResizeObserverCallback) {
+            observers.push(callback);
+          }
+
+          observe() {}
+
+          disconnect() {}
+
+          unobserve() {}
+        },
+      );
+
+      const header = render({
+        datatype: { name: "datemultirange", schema: "pg_catalog" },
+      } as Partial<Column>);
+
+      // Focus while the type fits: there is nothing to show.
+      expect(header.focus(header.trigger)).toBeNull();
+
+      // The column is narrowed and the type is now cut off.
+      stubTruncatedTypeLabels();
+      act(() => {
+        for (const callback of observers) {
+          callback([], {} as ResizeObserver);
+        }
+      });
+
+      expect(header.trigger.getAttribute("tabindex")).toBe("0");
+      expect(document.querySelector('[role="tooltip"]')).toBeNull();
+
+      vi.unstubAllGlobals();
       header.cleanup();
     });
 

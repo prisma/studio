@@ -467,8 +467,8 @@ These are the current high-signal places where Studio is bypassing a plausible s
   - `Tooltip` with a `Button` as its trigger
 - Why it stays non-standard:
   - The key, foreign key, auto-increment, computed and required icons and the column name and type are information, not actions. A `Button` trigger would make screen readers announce controls that do nothing, inside a header cell that is already a drag handle.
-  - The icons are `role="img"` with an `aria-label` and `tabIndex={0}`, and the name-and-type text gets `tabIndex={0}` only while it has a tooltip (a cut-off type or a differing SQLite affinity), so keyboard users can open the same tooltips a pointer can. Both carry justified disables for `jsx-a11y/no-noninteractive-tabindex`: the rule's fix (a native control or an interactive role) would announce an action that doesn't exist.
-  - Grid keys pressed while one of these has focus behave as they do with focus on the header cell itself, which was already a tab stop.
+  - The icons are `role="img"` with a short `aria-label` and `tabIndex={0}`, and the name-and-type text gets `tabIndex={0}` only while it has a tooltip (a cut-off type or a differing SQLite affinity), so keyboard users can open the same tooltips a pointer can. Both carry justified disables for `jsx-a11y/no-noninteractive-tabindex`: the rule's fix (a native control or an interactive role) would announce an action that doesn't exist.
+  - Escape on one of these only dismisses its tooltip: an `onKeyDown` keeps it from the grid's page-wide Escape handler, so it doesn't clear the cell selection (justified disables for `jsx-a11y/no-noninteractive-element-interactions` on the icons and `jsx-a11y/no-static-element-interactions` on the name and type). Other grid keys behave as they do with focus on the header cell itself, which was already a tab stop.
 - Required internals:
   - `Tooltip`, `TooltipTrigger`, `TooltipContent`, `TooltipProvider`
 

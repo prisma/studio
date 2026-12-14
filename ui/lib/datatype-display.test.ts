@@ -155,10 +155,12 @@ describe("getColumnTypeTooltip", () => {
     schema: "pg_catalog",
   });
   const mysqlVarchar = describeColumnType({ name: "varchar", schema: "shop" });
+  const fits = { isTypeTruncated: false, truncatedName: null };
+  const typeCutOff = { isTypeTruncated: true, truncatedName: null };
 
-  it("adds nothing when the label fits and there is no differing affinity", () => {
-    expect(getColumnTypeTooltip(postgresMultirange, false)).toBeNull();
-    expect(getColumnTypeTooltip(mysqlVarchar, false)).toBeNull();
+  it("adds nothing when the name and label fit and there is no differing affinity", () => {
+    expect(getColumnTypeTooltip(postgresMultirange, fits)).toBeNull();
+    expect(getColumnTypeTooltip(mysqlVarchar, fits)).toBeNull();
     expect(
       getColumnTypeTooltip(
         describeColumnType({
@@ -166,32 +168,59 @@ describe("getColumnTypeTooltip", () => {
           name: "integer",
           schema: "main",
         }),
-        false,
+        fits,
       ),
     ).toBeNull();
   });
 
   it("shows the full type when the label is truncated, in every dialect", () => {
-    expect(getColumnTypeTooltip(postgresMultirange, true)).toEqual({
+    expect(getColumnTypeTooltip(postgresMultirange, typeCutOff)).toEqual({
       affinity: null,
+      name: null,
       type: "datemultirange",
     });
-    expect(getColumnTypeTooltip(mysqlVarchar, true)).toEqual({
+    expect(getColumnTypeTooltip(mysqlVarchar, typeCutOff)).toEqual({
       affinity: null,
+      name: null,
       type: "varchar",
     });
   });
 
   it("shows the declared type as written and the affinity when they differ", () => {
-    expect(getColumnTypeTooltip(sqliteDatetime, false)).toEqual({
+    expect(getColumnTypeTooltip(sqliteDatetime, fits)).toEqual({
       affinity: "NUMERIC",
+      name: null,
       type: "DateTime",
     });
   });
 
   it("shows one tooltip, not two, when the label is truncated and has an affinity", () => {
-    expect(getColumnTypeTooltip(sqliteDatetime, true)).toEqual({
+    expect(getColumnTypeTooltip(sqliteDatetime, typeCutOff)).toEqual({
       affinity: "NUMERIC",
+      name: null,
+      type: "DateTime",
+    });
+  });
+
+  it("includes the column name when the name is cut off too", () => {
+    expect(
+      getColumnTypeTooltip(postgresMultirange, {
+        isTypeTruncated: true,
+        truncatedName: "a_rather_long_column_name",
+      }),
+    ).toEqual({
+      affinity: null,
+      name: "a_rather_long_column_name",
+      type: "datemultirange",
+    });
+    expect(
+      getColumnTypeTooltip(sqliteDatetime, {
+        isTypeTruncated: true,
+        truncatedName: "created_at_in_the_customers_timezone",
+      }),
+    ).toEqual({
+      affinity: "NUMERIC",
+      name: "created_at_in_the_customers_timezone",
       type: "DateTime",
     });
   });
@@ -200,9 +229,9 @@ describe("getColumnTypeTooltip", () => {
     expect(
       getColumnTypeTooltip(
         describeColumnType({ affinity: "BLOB", name: "", schema: "main" }),
-        false,
+        fits,
       ),
-    ).toEqual({ affinity: "BLOB", type: null });
+    ).toEqual({ affinity: "BLOB", name: null, type: null });
   });
 
   it("uses the label shown in the header for Postgres catalog aliases", () => {
@@ -212,10 +241,11 @@ describe("getColumnTypeTooltip", () => {
           name: "timestamptz",
           schema: "pg_catalog",
         }),
-        true,
+        typeCutOff,
       ),
     ).toEqual({
       affinity: null,
+      name: null,
       type: formatDatatypeName({ name: "timestamptz", schema: "pg_catalog" }),
     });
   });

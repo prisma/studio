@@ -107,10 +107,15 @@ describe("SQLite column type labels", () => {
 
   it("does not add a tooltip when the declared type is the affinity", async () => {
     for (const column of ["quantity", "notes", "avatar"]) {
-      expect(await typeTrigger(column).getAttribute("tabindex")).toBeNull();
+      // The closest tab stop around the type is the header cell itself.
+      expect(
+        await typeLabel(column).evaluate(
+          (element) => element.closest("[tabindex]")?.tagName,
+        ),
+      ).toBe("TH");
 
       await typeLabel(column).hover();
-      await page.waitForTimeout(400);
+      await page.waitForTimeout(900);
       expect(await page.getByRole("tooltip").count(), column).toBe(0);
     }
   });

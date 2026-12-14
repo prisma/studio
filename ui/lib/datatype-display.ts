@@ -108,29 +108,49 @@ export function describeColumnType(
 export interface ColumnTypeTooltip {
   /** The SQLite affinity line, when it differs from the declared type. */
   affinity: string | null;
+  /** The column name, when the header cuts it off. */
+  name: string | null;
   /** The full type, or `null` for a column with no declared type. */
   type: string | null;
 }
 
+/** What the header could show of a column: whether its name and type fit. */
+export interface ColumnHeaderLayout {
+  /** Whether the type label is cut off (narrow column, long type). */
+  isTypeTruncated: boolean;
+  /** The column name when the header cuts it off, otherwise `null`. */
+  truncatedName: string | null;
+}
+
 /**
- * Decides whether a column's type label gets a tooltip, and what it says.
+ * Decides whether a column's name and type get a tooltip, and what it says.
  *
- * A tooltip only appears when it adds something the label can't show: the
+ * A tooltip only appears when it adds something the header can't show: the
  * affinity when it differs from the declared type (SQLite), or the full type
- * when the label is cut off because the column is narrow (every dialect).
- * Both go in one tooltip. A label that fits and has no differing affinity
- * gets no tooltip.
+ * and, if that is cut off too, the column name, when the column is too narrow
+ * (every dialect). It is always one tooltip. A header whose name and type fit
+ * and that has no differing affinity gets no tooltip.
  */
 export function getColumnTypeTooltip(
   description: ColumnTypeDescription,
-  isTruncated: boolean,
+  layout: ColumnHeaderLayout,
 ): ColumnTypeTooltip | null {
+  const { isTypeTruncated, truncatedName } = layout;
+
   if (description.affinity) {
-    return { affinity: description.affinity, type: description.declaredType };
+    return {
+      affinity: description.affinity,
+      name: truncatedName,
+      type: description.declaredType,
+    };
   }
 
-  if (isTruncated && description.label) {
-    return { affinity: null, type: description.label };
+  if ((isTypeTruncated && description.label) || truncatedName) {
+    return {
+      affinity: null,
+      name: truncatedName,
+      type: description.label || null,
+    };
   }
 
   return null;

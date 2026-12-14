@@ -28,8 +28,17 @@ const typeLabel = (column: string): Locator =>
 /** The column name and type together: the tooltip trigger and tab stop. */
 const typeTrigger = (column: string): Locator =>
   header(column).locator("[data-column-type-trigger]");
+// Matches the name span before and after this change, so tests that hover
+// the name also show what happened without it.
 const columnName = (column: string): Locator =>
-  typeTrigger(column).locator("span").first();
+  header(column).locator("span.font-medium").first();
+
+/** Whether the closest focusable element around `locator` is the header cell itself. */
+async function hasNoOwnTabStop(locator: Locator): Promise<boolean> {
+  return await locator.evaluate(
+    (element) => element.closest("[tabindex]")?.tagName === "TH",
+  );
+}
 const tooltip = (): Locator => page.getByRole("tooltip");
 
 /** Whether the element's text is wider than the element (it shows an ellipsis). */
@@ -131,16 +140,33 @@ describe("PostgreSQL column header details", () => {
 
     expect(await isClipped(label)).toBe(true);
 
-    // Move like a person: into the header over the column name. The cut-off
-    // type sits at the right edge, under the pin/sort pill that appears on
-    // hover, so the name is what the pointer can reach.
-    const name = await columnName("datemultirange_col").boundingBox();
+    // Come in the way a person would: over the cut-off type at the right
+    // edge. The pin/sort pill appears there on hover and covers it...
+    const typeBox = (await label.boundingBox())!;
+    const typePoint = {
+      x: typeBox.x + typeBox.width / 2,
+      y: typeBox.y + typeBox.height / 2,
+    };
 
-    await page.mouse.move(name!.x + 5, name!.y + name!.height / 2);
+    await page.mouse.move(typePoint.x, typePoint.y);
+    await page.waitForTimeout(300);
+    expect(
+      await page.evaluate(
+        ({ x, y }) =>
+          document
+            .elementFromPoint(x, y)
+            ?.closest('[data-testid="column-header-controls"]') != null,
+        typePoint,
+      ),
+    ).toBe(true);
+
+    // ...so the reader moves left onto the column name, which shows it.
+    const nameBox = (await columnName("datemultirange_col").boundingBox())!;
+
     await page.mouse.move(
-      name!.x + name!.width / 2,
-      name!.y + name!.height / 2,
-      { steps: 5 },
+      nameBox.x + nameBox.width / 2,
+      nameBox.y + nameBox.height / 2,
+      { steps: 8 },
     );
     await tooltip().waitFor({ timeout: ACTION_TIMEOUT_MS });
 
@@ -171,10 +197,11 @@ describe("PostgreSQL column header details", () => {
     const label = typeLabel("bool_col");
 
     expect(await isClipped(label)).toBe(false);
-    expect(await typeTrigger("bool_col").getAttribute("tabindex")).toBeNull();
+    expect(await hasNoOwnTabStop(label)).toBe(true);
+    expect(await hasNoOwnTabStop(columnName("bool_col"))).toBe(true);
 
     await columnName("bool_col").hover();
-    await page.waitForTimeout(600);
+    await page.waitForTimeout(900);
     expect(await tooltip().count()).toBe(0);
   });
 
@@ -191,5 +218,72 @@ describe("PostgreSQL column header details", () => {
         document.activeElement?.getAttribute("aria-label"),
       ),
     ).toBe("Primary key");
+  });
+
+  it("closes a header tooltip with Escape without clearing the cell selection", async () => {
+    await scrollToColumn("id");
+    const selected = page.locator("td[data-selected]");
+
+    await page
+      .locator('td[data-grid-row-index="0"][data-grid-column-id="bigint_col"]')
+      .click();
+    await page
+      .locator('td[data-grid-row-index="2"][data-grid-column-id="bit_col"]')
+      .click({ modifiers: ["Shift"] });
+    const selectedBefore = await selected.count();
+
+    expect(selectedBefore).toBeGreaterThan(1);
+
+    await tabIntoHeader(
+      "id",
+      header("id").getByRole("img", { name: "Primary key" }),
+    );
+    await tooltip().waitFor({ timeout: ACTION_TIMEOUT_MS });
+    await page.keyboard.press("Escape");
+    await tooltip().waitFor({ state: "detached" });
+
+    expect(await selected.count()).toBe(selectedBefore);
+
+    // Clean up: Escape with focus on a cell still clears the selection.
+    await page
+      .locator('td[data-grid-row-index="0"][data-grid-column-id="bigint_col"]')
+      .click();
+    await page.keyboard.press("Escape");
+  });
+
+  it("shows a cut-off column name and its type in the SQL view", async () => {
+    const sqlPage = await browser.newPage({
+      viewport: { height: 900, width: 1440 },
+    });
+    const longName = "a_rather_long_column_name_that_is_long_and_longer";
+
+    try {
+      await sqlPage.goto(`${baseUrl}/#schema=public&view=sql`);
+      await sqlPage.locator(".cm-content").first().click();
+      await sqlPage.keyboard.press("ControlOrMeta+a");
+      await sqlPage.keyboard.type(`select 1 as a, 'x' as ${longName}, 2 as b`);
+      await sqlPage.getByRole("button", { name: "Run SQL" }).click();
+
+      const name = sqlPage
+        .locator(`th[data-grid-header-column-id="${longName}"]`)
+        .locator("span.font-medium")
+        .first();
+
+      await name.waitFor({ timeout: 15_000 });
+      expect(
+        await name.evaluate(
+          (element) => element.scrollWidth > element.clientWidth,
+        ),
+      ).toBe(true);
+
+      await name.hover();
+      const sqlTooltip = sqlPage.getByRole("tooltip");
+
+      await sqlTooltip.waitFor({ timeout: ACTION_TIMEOUT_MS });
+      expect(await sqlTooltip.textContent()).toContain(longName);
+      expect(await sqlTooltip.textContent()).toContain("text");
+    } finally {
+      await sqlPage.close();
+    }
   });
 });
