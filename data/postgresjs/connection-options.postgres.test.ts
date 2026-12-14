@@ -1,5 +1,7 @@
+import { lookup } from "node:dns/promises";
+
 import postgres from "postgres";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 
 import { createPostgresAdapter } from "../postgres-core/adapter";
 import { createPostgresJSConnectionConfig, createPostgresJSExecutor } from ".";
@@ -14,8 +16,10 @@ import { createPostgresJSConnectionConfig, createPostgresJSExecutor } from ".";
  *   host name `localhost`, whose certificate names only `localhost` and is
  *   signed by a private CA, e.g. postgres://postgres@localhost:5433/postgres.
  *   The host name check is tested by reaching the same server as
- *   `studio-test.localhost`, which resolves to the loopback address on macOS
- *   and most Linux systems.
+ *   `studio-test.localhost`. macOS and systemd-resolved resolve every
+ *   `*.localhost` name to the loopback address; elsewhere, add
+ *   `127.0.0.1 studio-test.localhost` to /etc/hosts. The TLS tests stop with
+ *   that instruction when the name doesn't resolve.
  * - STUDIO_POSTGRES_TLS_TEST_ROOTCERT: the path of that private CA certificate.
  *
  * Without these variables the tests are skipped.
@@ -26,6 +30,7 @@ const TLS_ROOTCERT = process.env.STUDIO_POSTGRES_TLS_TEST_ROOTCERT;
 
 const describePlain = PLAIN_URL ? describe : describe.skip;
 const describeTls = TLS_URL && TLS_ROOTCERT ? describe : describe.skip;
+const OTHER_HOST_NAME = "studio-test.localhost";
 
 function withQuery(url: string, query: string): string {
   return `${url}${url.includes("?") ? "&" : "?"}${query}`;
@@ -124,9 +129,19 @@ describeTls("uselibpqcompat with TLS against a real PostgreSQL server", () => {
     }
 
     const url = new URL(TLS_URL);
-    url.hostname = "studio-test.localhost";
+    url.hostname = OTHER_HOST_NAME;
     return url.toString();
   })();
+
+  beforeAll(async () => {
+    try {
+      await lookup(OTHER_HOST_NAME);
+    } catch {
+      throw new Error(
+        `${OTHER_HOST_NAME} must resolve to this machine for the host name tests. Add "127.0.0.1 ${OTHER_HOST_NAME}" to /etc/hosts.`,
+      );
+    }
+  });
 
   it("encrypts without verifying for sslmode=require&uselibpqcompat=true", async () => {
     // The server's CA is private, so this only connects because libpq's
