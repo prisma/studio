@@ -73,21 +73,53 @@ const NODE_POSTGRES_VERIFY_FULL_MODES: readonly string[] = [
  * compares it with "true" exactly): every mode except `disable` verifies the
  * certificate chain and the host name.
  */
-function applyNodePostgresSslMode(parameters: URLSearchParams): void {
+function applyNodePostgresSslMode(
+  parameters: URLSearchParams,
+): URLSearchParams {
   const libpqCompat = parameters.getAll("uselibpqcompat").at(-1);
 
   if (libpqCompat === undefined || libpqCompat === "true") {
-    return;
+    return parameters;
   }
 
   const sslMode = parameters.getAll("sslmode").at(-1);
 
   if (
-    sslMode !== undefined &&
-    NODE_POSTGRES_VERIFY_FULL_MODES.includes(sslMode)
+    sslMode === undefined ||
+    !NODE_POSTGRES_VERIFY_FULL_MODES.includes(sslMode)
   ) {
-    parameters.set("sslmode", "verify-full");
+    return parameters;
   }
+
+  // Same result as `parameters.set("sslmode", "verify-full")`.
+  let replaced = false;
+  const entries: [string, string][] = [];
+
+  for (const [name, value] of parameters) {
+    if (name !== "sslmode") {
+      entries.push([name, value]);
+    } else if (!replaced) {
+      entries.push([name, "verify-full"]);
+      replaced = true;
+    }
+  }
+
+  return new URLSearchParams(entries);
+}
+
+/**
+ * Same result as calling `parameters.delete(name)` for each name.
+ * `URLSearchParams.delete` takes time proportional to the number of
+ * parameters for each occurrence it removes, so a repeated parameter would
+ * make it quadratic.
+ */
+function withoutParameters(
+  parameters: URLSearchParams,
+  names: readonly string[],
+): URLSearchParams {
+  return new URLSearchParams(
+    [...parameters].filter(([name]) => !names.includes(name)),
+  );
 }
 
 export interface PostgresJSSslOptions {
@@ -186,19 +218,16 @@ export function createPostgresJSConnectionConfig(
 
   const base = url.slice(0, questionMarkIndex);
   const suffix = url.slice(queryEnd);
-  const parameters = new URLSearchParams(
-    url.slice(questionMarkIndex + 1, queryEnd),
+  let parameters = applyNodePostgresSslMode(
+    new URLSearchParams(url.slice(questionMarkIndex + 1, queryEnd)),
   );
 
-  applyNodePostgresSslMode(parameters);
+  const removedClientOnlyParameter = CLIENT_ONLY_PARAMETERS.some((parameter) =>
+    parameters.has(parameter),
+  );
 
-  let removedClientOnlyParameter = false;
-
-  for (const parameter of CLIENT_ONLY_PARAMETERS) {
-    if (parameters.has(parameter)) {
-      parameters.delete(parameter);
-      removedClientOnlyParameter = true;
-    }
+  if (removedClientOnlyParameter) {
+    parameters = withoutParameters(parameters, CLIENT_ONLY_PARAMETERS);
   }
 
   const sslFileValues = new Map<SslFileParameter, string>();
@@ -225,12 +254,11 @@ export function createPostgresJSConnectionConfig(
     };
   }
 
-  for (const parameter of SSL_FILE_PARAMETERS) {
-    parameters.delete(parameter);
-  }
-
   const rawSslMode = parameters.getAll("sslmode").at(-1) ?? null;
-  parameters.delete("sslmode");
+  parameters = withoutParameters(parameters, [
+    ...SSL_FILE_PARAMETERS,
+    "sslmode",
+  ]);
 
   if (rawSslMode !== null && !isSslMode(rawSslMode)) {
     throw new Error(

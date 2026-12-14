@@ -714,6 +714,23 @@ describe("createPostgresJSConnectionConfig URL parsing", () => {
     }
   });
 
+  it("handles a connection string with many repeated parameters quickly", () => {
+    const readFile = createReadFileMock({ "/certs/ca.pem": "CA-PEM" });
+
+    for (const repeated of [
+      "uselibpqcompat=true&",
+      "sslrootcert=/certs/ca.pem&",
+      "sslmode=require&uselibpqcompat=false&",
+    ]) {
+      const url = `postgres://user@db.example.com/mydb?${repeated.repeat(100_000)}`;
+      const start = performance.now();
+
+      createPostgresJSConnectionConfig(url, { readFile });
+
+      expect(performance.now() - start).toBeLessThan(1000);
+    }
+  });
+
   it("returns a connection string unchanged when postgres.js reads no query from it", () => {
     const url =
       "postgres://user@db.example.com/mydb#x?uselibpqcompat=true&sslrootcert=/certs/ca.pem";
