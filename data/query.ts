@@ -303,11 +303,12 @@ function transformValues(
 ): InsertObject<unknown, never> | UpdateObject<unknown, never> {
   const { columns, context, supportsDefaultKeyword, values } = props;
 
-  // `undefined` means the user never touched the cell. Such a column is left
-  // out of the statement so the database decides: it applies its own default,
-  // stores NULL, or rejects the row. Studio never invents a value for it.
+  // In an insert, `undefined` means the user never touched the cell. Such a
+  // column is left out of the statement so the database decides: it applies
+  // its own default, stores NULL, or rejects the row. Studio never invents a
+  // value for it. Updates keep their own rules (see `transformValue`).
   const valueEntries = Object.entries(values).filter(
-    ([, value]) => value !== undefined,
+    ([, value]) => context !== "insert" || value !== undefined,
   );
 
   if (context === "insert" && valueEntries.length === 0) {

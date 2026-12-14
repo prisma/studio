@@ -10,6 +10,7 @@ import { EnumInput } from "./EnumInput";
 import { JsonInput } from "./JsonInput";
 import { NumericInput } from "./NumericInput";
 import { RawInput } from "./RawInput";
+import { TimeInput } from "./TimeInput";
 
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -291,6 +292,163 @@ describe("insert-row editors (PRS-1370)", () => {
 
       expect(onSubmit).toHaveBeenCalledWith(0);
     });
+  });
+
+  describe("clearing an explicit value returns the cell to untouched", () => {
+    it("RawInput: an explicit empty string, typed over and erased, submits undefined", () => {
+      const onSubmit = vi.fn();
+      const harness = render(
+        <RawInput
+          column={nullableTextWithDefault}
+          context="insert"
+          onSubmit={onSubmit}
+          readonly={false}
+          showSaveAction={false}
+          value=""
+        />,
+      );
+
+      inputText(harness.input(), "a");
+      inputText(harness.input(), "");
+      pressEnter(harness.input());
+
+      expect(onSubmit).toHaveBeenCalledWith(undefined);
+    });
+
+    it("RawInput: an explicit NULL, typed over and erased, submits undefined", () => {
+      const onSubmit = vi.fn();
+      const harness = render(
+        <RawInput
+          column={nullableTextWithDefault}
+          context="insert"
+          onSubmit={onSubmit}
+          readonly={false}
+          showSaveAction={false}
+          value={null}
+        />,
+      );
+
+      inputText(harness.input(), "a");
+      inputText(harness.input(), "");
+      pressEnter(harness.input());
+
+      expect(onSubmit).toHaveBeenCalledWith(undefined);
+    });
+
+    it("RawInput: confirming an explicit empty string without editing keeps it", () => {
+      const onSubmit = vi.fn();
+      const harness = render(
+        <RawInput
+          column={nullableTextWithDefault}
+          context="insert"
+          onSubmit={onSubmit}
+          readonly={false}
+          showSaveAction={false}
+          value=""
+        />,
+      );
+
+      pressEnter(harness.input());
+
+      expect(onSubmit).not.toHaveBeenCalled();
+    });
+
+    it("NumericInput: an explicit NULL, typed over and erased, submits undefined", () => {
+      const onSubmit = vi.fn();
+      const harness = render(
+        <NumericInput
+          column={createColumn({
+            defaultValue: "7",
+            group: "numeric",
+            nullable: true,
+            typeName: "int4",
+          })}
+          context="insert"
+          onSubmit={onSubmit}
+          readonly={false}
+          showSaveAction={false}
+          value={null}
+        />,
+      );
+
+      inputText(harness.input(), "1");
+      inputText(harness.input(), "");
+      pressEnter(harness.input());
+
+      expect(onSubmit).toHaveBeenCalledWith(undefined);
+    });
+
+    it("NumericInput: confirming an explicit NULL without editing keeps it", () => {
+      const onSubmit = vi.fn();
+      const harness = render(
+        <NumericInput
+          column={createColumn({
+            defaultValue: "7",
+            group: "numeric",
+            nullable: true,
+            typeName: "int4",
+          })}
+          context="insert"
+          onSubmit={onSubmit}
+          readonly={false}
+          showSaveAction={false}
+          value={null}
+        />,
+      );
+
+      pressEnter(harness.input());
+
+      expect(onSubmit).not.toHaveBeenCalled();
+    });
+  });
+
+  it("DateInput selects no day in an untouched required date cell", () => {
+    const harness = render(
+      <DateInput
+        column={createColumn({
+          format: "YYYY-MM-DD",
+          group: "datetime",
+          nullable: false,
+          typeName: "date",
+        })}
+        context="insert"
+        onSubmit={vi.fn()}
+        readonly={false}
+        showSaveAction={false}
+        value={undefined}
+      />,
+    );
+
+    expect(
+      document.querySelectorAll(
+        '[aria-selected="true"], [data-selected="true"]',
+      ).length,
+    ).toBe(0);
+    harness.container.remove();
+  });
+
+  it("TimeInput submits midnight typed into an untouched required time cell", () => {
+    const onSubmit = vi.fn();
+    const harness = render(
+      <TimeInput
+        column={createColumn({
+          format: "HH:mm:ss",
+          group: "time",
+          nullable: false,
+          typeName: "time",
+        })}
+        context="insert"
+        onSubmit={onSubmit}
+        readonly={false}
+        showSaveAction={false}
+        value={undefined}
+      />,
+    );
+
+    inputText(harness.input(), "00:00:00");
+    pressEnter(harness.input());
+
+    expect(onSubmit).toHaveBeenCalledWith("00:00:00");
   });
 
   it("DateInput starts a required timestamp cell empty instead of 1970", () => {

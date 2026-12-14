@@ -41,6 +41,14 @@ export function RawInput(props: RawInputProps) {
   const { handleOnChange, value: inputValue } = useInput({
     initialValue: initialDraft ?? valueAsString,
   });
+  // An explicit empty string or NULL shows as an empty input. Emptying it
+  // after an edit returns the insert cell to untouched; confirming it
+  // without an edit keeps the explicit value.
+  const editedRef = useRef(initialDraft !== undefined);
+  const handleChange: typeof handleOnChange = (event) => {
+    editedRef.current = true;
+    handleOnChange(event);
+  };
   // A typed first character opens the editor; keep the caret after it so
   // the next keystrokes add to it instead of replacing the selected text.
   const keepCaretAfterDraftRef = useRef(initialDraft !== undefined);
@@ -60,7 +68,13 @@ export function RawInput(props: RawInputProps) {
   const { handleSave, handleCancel, handleKeyDown } = usePopoverActions({
     onNavigate,
     onSave: () => {
-      if (inputValue !== valueAsString) {
+      const clearsExplicitValue =
+        context === "insert" &&
+        value !== undefined &&
+        !inputValue &&
+        editedRef.current;
+
+      if (inputValue !== valueAsString || clearsExplicitValue) {
         onSubmit(!inputValue ? emptyValue : inputValue);
 
         return true;
@@ -77,7 +91,7 @@ export function RawInput(props: RawInputProps) {
         aria-required={isRequired}
         className="cell-input-leading border-none shadow-none focus-visible:ring-0 resize-none px-(--studio-cell-spacing)"
         disabled={readonly}
-        onChange={handleOnChange}
+        onChange={handleChange}
         required={isRequired}
         onFocus={handleFocus}
         type="text"

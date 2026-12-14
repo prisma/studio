@@ -147,7 +147,9 @@ describe("insert row database defaults", () => {
     await typeInto("display_name", "Admins");
     await save();
 
-    await page.getByText("row-with-defaults").first().waitFor();
+    // The draft row stays on screen until the insert finishes, so wait
+    // for the save itself before reading the database.
+    await page.getByText("Row saved successfully").waitFor();
 
     const [row] = await runSql<Record<string, unknown>>(
       `select "weight", "role"::text as "role", "created_at" is not null as "has_created_at",
@@ -204,7 +206,7 @@ describe("insert row database defaults", () => {
     );
     await save();
 
-    await page.getByText("row-empty-name").first().waitFor();
+    await page.getByText("Row saved successfully").waitFor();
 
     const rows = await runSql(
       `select "display_name", "weight" from "public"."${table}" where "id" = $1`,
@@ -260,7 +262,7 @@ describe("insert row database defaults", () => {
     await expect(insertCell("note").innerText()).resolves.toBe("NULL");
     await save();
 
-    await page.getByText("row-null-note").first().waitFor();
+    await page.getByText("Row saved successfully").waitFor();
 
     const rows = await runSql(
       `select "note" from "public"."${table}" where "id" = $1`,

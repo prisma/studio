@@ -109,6 +109,14 @@ export function TimeInput(props: TimeInputProps) {
         return true;
       }
 
+      // With no stored value any typed time is a change, including
+      // midnight, which an empty value would otherwise format as.
+      if (inputValue && value == null) {
+        onSubmit(inputValue);
+
+        return true;
+      }
+
       const formattedInputValue =
         !inputValue && prefill
           ? getDate0(format)

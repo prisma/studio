@@ -230,19 +230,15 @@ export function createSQLiteAdapter(
           ];
         }
 
-        const rows: AdapterInsertResult["rows"] = [];
-
-        for (const insertQuery of queries) {
-          const [error, result] = await executor.execute(insertQuery, options);
-
-          if (error) {
-            return createSQLiteAdapterError({ error, query: insertQuery });
-          }
-
-          rows.push(...result);
-        }
-
-        return [null, { rows, query }];
+        // Without a transaction a later failure would leave the earlier rows
+        // saved while every draft stays staged, so a retry would save them
+        // twice. Refuse instead.
+        return createSQLiteAdapterError({
+          error: new Error(
+            "These new rows fill in different columns, so they need separate statements, and this connection can't run them in one transaction. Save the rows one at a time. Nothing was saved.",
+          ),
+          query,
+        });
       } catch (error: unknown) {
         return createSQLiteAdapterError({ error: error as Error });
       }

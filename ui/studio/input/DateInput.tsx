@@ -134,8 +134,8 @@ export function DateInput(props: DateInputProps) {
     `${statePrefix}:selected-date`,
     // An empty draft has no day selected. Otherwise a click on the stored
     // day, meant to restore it, would deselect it and saving would stage
-    // the empty value.
-    startEmpty ? undefined : initialSelectedDate,
+    // the empty value. An empty insert draft has no stored day either.
+    startEmpty || valueAsString === "" ? undefined : initialSelectedDate,
     { cleanupOnUnmount: true },
   );
   const [currentMonth, setCurrentMonth] = useUiState<Date>(

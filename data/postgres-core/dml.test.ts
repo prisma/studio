@@ -1608,6 +1608,24 @@ describe("postgres-core/dml", () => {
         },
       ]);
     });
+
+    it("still sets an undefined change to the column default (insert-only omission, PRS-1370)", () => {
+      const tableWithDefault: Table = {
+        ...table,
+        columns: {
+          ...table.columns,
+          name: { ...table.columns.name!, defaultValue: "'hello'::text" },
+        },
+      };
+
+      const query = getUpdateQuery({
+        changes: { name: undefined, role: "admin" },
+        row: mockSelectQuery()[0],
+        table: tableWithDefault,
+      });
+
+      expect(query.sql).toContain(`set "name" = default, "role" = $1`);
+    });
   });
 
   describe("getDeleteQuery", () => {

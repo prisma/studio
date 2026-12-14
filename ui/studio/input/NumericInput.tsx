@@ -100,6 +100,10 @@ export function NumericInput(props: NumericInputProps) {
     initialValue: initialDraft ?? valueAsString,
   });
   const [validationError, setValidationError] = useState<string | null>(null);
+  // An explicit NULL shows as an empty input. Emptying it after an edit
+  // returns the insert cell to untouched; confirming it without an edit
+  // keeps the NULL.
+  const editedRef = useRef(initialDraft !== undefined);
   // A typed first character opens the editor; keep the caret after it so
   // the next keystrokes add to it instead of replacing the selected text.
   const keepCaretAfterDraftRef = useRef(initialDraft !== undefined);
@@ -122,7 +126,13 @@ export function NumericInput(props: NumericInputProps) {
       const currentValueForComparison =
         !currentValue && prefill ? String(DEFAULT_NUMERIC) : currentValue;
 
-      if (currentValueForComparison !== valueAsString) {
+      const clearsExplicitValue =
+        context === "insert" &&
+        value !== undefined &&
+        currentValue === "" &&
+        editedRef.current;
+
+      if (currentValueForComparison !== valueAsString || clearsExplicitValue) {
         if (currentValue === "") {
           onSubmit(emptyValue);
 
@@ -198,6 +208,7 @@ export function NumericInput(props: NumericInputProps) {
           inputMode="numeric"
           lang="en_EN"
           onChange={(event) => {
+            editedRef.current = true;
             setCurrentValue(event.target.value);
             setValidationError(null);
           }}

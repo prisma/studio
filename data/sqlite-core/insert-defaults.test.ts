@@ -3,6 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import type { Adapter, Table } from "../adapter";
+import type { Executor } from "../executor";
 import { createNodeSQLiteExecutor } from "../node-sqlite";
 import { createSQLiteAdapter } from "./adapter";
 
@@ -175,6 +176,24 @@ describe("sqlite-core insert defaults", () => {
       { note: "custom", weight: 0 },
       { note: "note default", weight: 0 },
     ]);
+  });
+
+  it("saves nothing when rows need several statements and the connection has no transactions", async () => {
+    const executeOnly: Executor = { ...createNodeSQLiteExecutor(database) };
+    delete executeOnly.executeTransaction;
+    const adapterWithoutTransactions = createSQLiteAdapter({
+      executor: executeOnly,
+    });
+    const table = await getTable("defaults_demo");
+    const before = count("defaults_demo");
+
+    const [error] = await adapterWithoutTransactions.insert(
+      { rows: [{ weight: 5 }, { note: "custom" }], table },
+      {},
+    );
+
+    expect(error?.message).toMatch(/Nothing was saved/);
+    expect(count("defaults_demo")).toBe(before);
   });
 
   it("fails clearly, instead of storing an empty string, when a required text column is left empty", async () => {
