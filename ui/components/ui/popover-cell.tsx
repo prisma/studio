@@ -187,6 +187,85 @@ function shouldSuppressCellOpen(event: MouseEvent<HTMLElement>): boolean {
   return false;
 }
 
+/**
+ * Marks an editor footer action that the down arrow can reach from an empty
+ * input (see `moveFocusAmongEditorActions`).
+ */
+export const EDITOR_ACTION_ATTRIBUTE = "data-studio-editor-action";
+
+function isEditorAction(target: EventTarget | null): target is HTMLElement {
+  return (
+    target instanceof HTMLElement &&
+    target.hasAttribute(EDITOR_ACTION_ATTRIBUTE)
+  );
+}
+
+/**
+ * Keyboard route to the editor footer actions: the down arrow moves from an
+ * empty input (or a checkbox) to the first action and on to the next, and the
+ * up arrow moves back, ending on the input. Tab keeps moving between cells.
+ * Returns whether the key was handled.
+ */
+function moveFocusAmongEditorActions(
+  event: KeyboardEvent | ReactKeyboardEvent<HTMLElement>,
+): boolean {
+  if (
+    (event.key !== "ArrowDown" && event.key !== "ArrowUp") ||
+    event.altKey ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.shiftKey
+  ) {
+    return false;
+  }
+
+  const container = event.currentTarget;
+  const target = event.target;
+
+  if (!(container instanceof HTMLElement) || !(target instanceof HTMLElement)) {
+    return false;
+  }
+
+  const actions = [
+    ...container.querySelectorAll<HTMLElement>(
+      `[${EDITOR_ACTION_ATTRIBUTE}]:not(:disabled)`,
+    ),
+  ];
+
+  if (actions.length === 0) {
+    return false;
+  }
+
+  const actionIndex = actions.indexOf(target);
+
+  if (actionIndex === -1) {
+    const startsFromEmptyField =
+      ((target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement) &&
+        target.value === "") ||
+      target.getAttribute("role") === "checkbox";
+
+    if (event.key !== "ArrowDown" || !startsFromEmptyField) {
+      return false;
+    }
+
+    actions[0]!.focus();
+  } else if (event.key === "ArrowDown") {
+    actions[Math.min(actionIndex + 1, actions.length - 1)]!.focus();
+  } else if (actionIndex > 0) {
+    actions[actionIndex - 1]!.focus();
+  } else {
+    container
+      .querySelector<HTMLElement>('input, textarea, [role="checkbox"]')
+      ?.focus();
+  }
+
+  event.preventDefault();
+  event.stopPropagation();
+
+  return true;
+}
+
 export function usePopoverActions(actions: {
   /**
    * Stage the current value. Return `true` when a changed value was staged,
@@ -268,6 +347,20 @@ export function usePopoverActions(actions: {
 
   const handleKeyDown = useCallback(
     (event: KeyboardEvent | ReactKeyboardEvent<HTMLElement>) => {
+      if (moveFocusAmongEditorActions(event)) {
+        return;
+      }
+
+      // A focused editor action (such as "Set to NULL") handles Enter and
+      // Space itself, as a native button does.
+      if (
+        isEditorAction(event.target) &&
+        (event.key === "Enter" || event.key === " ")
+      ) {
+        event.stopPropagation();
+        return;
+      }
+
       if (
         (event.key === "Enter" || event.key === "Return") &&
         !event.shiftKey

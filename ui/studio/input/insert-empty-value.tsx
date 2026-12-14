@@ -1,4 +1,5 @@
 import type { Column } from "../../../data/adapter";
+import { EDITOR_ACTION_ATTRIBUTE } from "../../components/ui/popover-cell";
 
 /**
  * Whether an editor starts an empty NOT NULL column from a neutral placeholder
@@ -61,28 +62,43 @@ export function InsertExplicitValueActions(
     return null;
   }
 
+  const actionProps = { [EDITOR_ACTION_ATTRIBUTE]: "" };
+
   return (
-    <>
-      {offersNull ? (
-        <button
-          className="cursor-pointer transition-colors hover:text-foreground"
-          disabled={disabled}
-          onClick={() => onSubmit(null)}
-          type="button"
-        >
-          Set to NULL
-        </button>
-      ) : null}
-      {allowEmptyString ? (
-        <button
-          className="cursor-pointer transition-colors hover:text-foreground"
-          disabled={disabled}
-          onClick={() => onSubmit("")}
-          type="button"
-        >
-          Set to empty string
-        </button>
-      ) : null}
-    </>
+    <div className="flex flex-row gap-1.5 items-start">
+      {/* The down arrow moves from the empty input to these actions
+          (`usePopoverActions`); Tab keeps moving between cells. */}
+      <kbd
+        aria-hidden
+        className="inline-flex justify-center items-center h-5 min-w-5 rounded-sm border border-border-weak bg-secondary px-1 font-sans text-[10px] leading-none font-medium text-muted-foreground"
+        title="Press the down arrow to reach these actions"
+      >
+        ↓
+      </kbd>
+      <div className="flex flex-col gap-1 items-end">
+        {offersNull ? (
+          <button
+            {...actionProps}
+            className="cursor-pointer transition-colors hover:text-foreground focus-visible:text-foreground focus-visible:underline outline-none"
+            disabled={disabled}
+            onClick={() => onSubmit(null)}
+            type="button"
+          >
+            Set to NULL
+          </button>
+        ) : null}
+        {allowEmptyString ? (
+          <button
+            {...actionProps}
+            className="cursor-pointer transition-colors hover:text-foreground focus-visible:text-foreground focus-visible:underline outline-none"
+            disabled={disabled}
+            onClick={() => onSubmit("")}
+            type="button"
+          >
+            Set to empty string
+          </button>
+        ) : null}
+      </div>
+    </div>
   );
 }

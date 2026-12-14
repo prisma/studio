@@ -98,6 +98,7 @@ Required semantics:
 - `Cmd/Ctrl` + arrow keys stage the current value and move editing into the adjacent editable cell in that direction when one exists.
 - Pointer/focus dismissal outside the editor MUST stage the current value before the popover closes when the input changed.
 - Escape triggers cancel.
+- Editor footer actions marked with `EDITOR_ACTION_ATTRIBUTE` (the insert row's `Set to NULL` and `Set to empty string`) MUST be reachable without a mouse. The down arrow (no modifiers) moves focus from an empty input, textarea or checkbox to the first action and on to the next; the up arrow moves back, ending on the input. A focused action handles `Enter` and `Space` itself, like a native button, and `Escape` still cancels. Tab keeps its cell-navigation behavior, so filling a row with Tab is unchanged.
 - The inline editor popover MUST keep the cancel action but MUST NOT expose a per-cell save button once table-level staging is enabled.
 - Staging should only submit when value changed according to component rules.
 - Empty value semantics (`NULL`, default, empty string) MUST be explicit and type-aware per input component.

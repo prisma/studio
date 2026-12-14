@@ -270,4 +270,44 @@ describe("insert row database defaults", () => {
     );
     expect(rows).toEqual([{ note: null }]);
   });
+
+  it("reaches Set to NULL and Set to empty string with the down arrow", async () => {
+    await newPage();
+    await openTable();
+    await insertRow();
+
+    const focusedText = () =>
+      page.evaluate(() => document.activeElement?.textContent ?? "");
+    const inputIsFocused = () =>
+      editor()
+        .locator("input")
+        .evaluate((input) => input === document.activeElement);
+
+    // Down arrow from the empty input walks the actions, up arrow walks
+    // back, and Enter picks one. Tab keeps moving between cells.
+    await insertCell("note").dblclick();
+    await editor().locator("input").click();
+    await page.keyboard.press("ArrowDown");
+    await expect(focusedText()).resolves.toBe("Set to NULL");
+    await page.keyboard.press("ArrowDown");
+    await expect(focusedText()).resolves.toBe("Set to empty string");
+    await page.keyboard.press("ArrowUp");
+    await page.keyboard.press("ArrowUp");
+    await expect(inputIsFocused()).resolves.toBe(true);
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(200);
+    await expect(insertCell("note").innerText()).resolves.toBe("NULL");
+
+    // Space picks a focused action too.
+    await insertCell("display_name").dblclick();
+    await editor().locator("input").click();
+    await page.keyboard.press("ArrowDown");
+    await expect(focusedText()).resolves.toBe("Set to empty string");
+    await page.keyboard.press("Space");
+    await page.waitForTimeout(200);
+    await expect(insertCell("display_name").innerText()).resolves.toBe(
+      "(empty string)",
+    );
+  });
 });
