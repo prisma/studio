@@ -461,6 +461,8 @@ Table navigation stays intentionally short by showing only the first 3 tables by
 
 Columns support drag-and-drop reordering, resizing, sorting, and pinning to keep important fields anchored during wide-table review.
 Header cells surface model metadata such as primary key, foreign key, required, computed, autoincrement, and datatype.
+When a narrow column cuts off the type, hovering the column name or tabbing to it shows the full type (and the full name, if that is cut off too), so long types such as `datemultirange` stay readable without widening the column. Very long types stop after six lines. A header that fits gets no tooltip.
+Every header tooltip is reachable from the keyboard: Tab moves to the primary key, foreign key, required, computed and auto-increment icons and to a cut-off or SQLite-annotated type, with a subtle focus ring, and the icons have short names screen readers announce. Escape closes a header tooltip without clearing the cell selection.
 Resize handles stay centered on the real column boundary with a forgiving full-height hit target, so resizing does not require pixel-perfect pointer placement.
 Column widths stay bounded to practical defaults, and long text or JSON values respect that same max width by clipping with a standard ellipsis instead of forcing the grid wider than the chosen size.
 Pinning and drag reordering now animate the affected header and visible cells with a short CSS transition, so column layout changes read as motion instead of abrupt jumps. Sticky header layering also keeps the top-left selector corner above the scrolling row-selector column, so the empty spacer cell stays visible while the grid moves underneath it.
@@ -470,6 +472,11 @@ Pinning and drag reordering now animate the affected header and visible cells wi
 Wherever Studio displays a column's datatype (table header cells, the filter column picker, and the schema visualizer), native PostgreSQL catalog names are shown as their common SQL aliases: `int8` appears as `bigint`, `int4` as `integer`, `int2` as `smallint`, `float8` as `double precision`, `float4` as `real`, `bool` as `boolean`, and `bpchar` as `char`, with array types keeping their `[]` suffix (`int8[]` shows as `bigint[]`).
 Short catalog names already in common use (such as `timestamptz` and `varchar`) stay as-is, and user-defined types and other dialects are untouched.
 The mapping is display-only, so filtering, editing, and SQL generation keep using the real catalog names.
+
+## SQLite Declared Column Types
+
+In SQLite, a column's declared type (`datetime`, `varchar(255)`, `boolean`, as written in `CREATE TABLE`) is different from the storage affinity SQLite derives from it (`NUMERIC`, `TEXT`). Table header cells show the declared type SQLite reports, so a `datetime` column reads as `datetime` rather than `numeric`. View columns show whatever type SQLite reports for them.
+When the affinity differs, hovering the column name or type (or tabbing to it) shows the declared type exactly as SQLite reports it plus `SQLite affinity: NUMERIC`. Long types truncate before the column name does, and the tooltip shows them (very long ones stop after six lines). Columns declared without a type fall back to their affinity (`blob`) with a "No declared type" tooltip. PostgreSQL and MySQL headers show their type as before, with a tooltip only when it is cut off.
 
 ## Inline Table Filters
 

@@ -112,6 +112,10 @@ import {
   isKeyboardFocusInGrid,
 } from "./focused-cell";
 import {
+  isEscapeClosingHeaderTooltip,
+  watchHeaderTooltipEscapes,
+} from "./header-tooltip-trigger";
+import {
   getCellSelectionAnchor,
   getCellSelectionFocus,
   getCellSelectionRange,
@@ -1975,6 +1979,8 @@ export function DataGrid(props: DataGridProps) {
     setRowSelection,
   ]);
 
+  useEffect(() => watchHeaderTooltipEscapes(), []);
+
   useEffect(() => {
     if (!hasAnySelection(selectionState) && !hasRowSelection) {
       return;
@@ -1986,6 +1992,12 @@ export function DataGrid(props: DataGridProps) {
       }
 
       if (event.key === "Escape") {
+        // Escape that closes an open header tooltip (focused or hovered) only
+        // closes the tooltip; the next one clears the selection as usual.
+        if (isEscapeClosingHeaderTooltip(event)) {
+          return;
+        }
+
         clearAllSelections();
         event.preventDefault();
         return;

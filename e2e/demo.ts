@@ -1,5 +1,6 @@
 /**
- * Starts `pnpm demo:ppg` on a free port for real-browser tests.
+ * Starts `pnpm demo:ppg` (or another demo script, such as `demo:sqlite`) on a
+ * free port for real-browser tests.
  *
  * Set STUDIO_E2E_URL (e.g. http://localhost:4321) to run against a demo that
  * is already running instead, for example a `main` build to show a test fails
@@ -32,12 +33,18 @@ function getFreePort(): Promise<number> {
   });
 }
 
-/** Starts the demo with extra environment variables, e.g. `STUDIO_DEMO_DATABASE_LABEL`. */
+/**
+ * Starts a demo with extra environment variables, e.g.
+ * `STUDIO_DEMO_DATABASE_LABEL`. `script` picks the package script to run
+ * (default `demo:ppg`).
+ */
 export async function startDemo(
   env: Record<string, string> = {},
+  options: { script?: string } = {},
 ): Promise<RunningDemo> {
+  const { script = "demo:ppg" } = options;
   const port = await getFreePort();
-  const child: ChildProcess = spawn("pnpm", ["demo:ppg"], {
+  const child: ChildProcess = spawn("pnpm", [script], {
     detached: true,
     env: { ...process.env, ...env, STUDIO_DEMO_PORT: String(port) },
     stdio: ["ignore", "pipe", "pipe"],
