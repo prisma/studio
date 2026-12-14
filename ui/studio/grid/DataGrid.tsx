@@ -113,7 +113,6 @@ import {
 } from "./focused-cell";
 import {
   isEscapeClosingHeaderTooltip,
-  isHeaderTooltipTrigger,
   watchHeaderTooltipEscapes,
 } from "./header-tooltip-trigger";
 import {
@@ -1993,12 +1992,9 @@ export function DataGrid(props: DataGridProps) {
       }
 
       if (event.key === "Escape") {
-        // Escape that closes a header tooltip (focused or hovered) only
-        // closes the tooltip.
-        if (
-          isHeaderTooltipTrigger(event.target) ||
-          isEscapeClosingHeaderTooltip(event)
-        ) {
+        // Escape that closes an open header tooltip (focused or hovered) only
+        // closes the tooltip; the next one clears the selection as usual.
+        if (isEscapeClosingHeaderTooltip(event)) {
           return;
         }
 

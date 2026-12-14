@@ -26,7 +26,10 @@ import { serializeError, type StudioBFFRequest } from "../../data/bff";
 import type { Query } from "../../data/query";
 import pkg from "../../package.json" with { type: "json" };
 import { getAllowedHosts } from "./allowed-hosts";
-import { countSqliteStatements } from "./sqlite-statements";
+import {
+  countSqliteStatements,
+  isTransactionControl,
+} from "./sqlite-statements";
 
 declare const Bun: {
   build(options: {
@@ -195,19 +198,6 @@ function getOriginHost(origin: string): string | null {
   } catch {
     return null;
   }
-}
-
-const TRANSACTION_CONTROL_REGEX =
-  /^(?:[\s;]|--[^\n]*(?:\n|$)|\/\*[\s\S]*?(?:\*\/|$))*(?:begin|commit|end|rollback|savepoint|release)\b/i;
-
-/**
- * Whether `sql` starts (after comments and empty statements, which SQLite
- * skips: `;commit` still commits) with a statement that controls a
- * transaction. Inside a transaction batch those would end or split the
- * transaction the demo opened, so the batch's rollback couldn't undo them.
- */
-function isTransactionControl(sql: string): boolean {
-  return TRANSACTION_CONTROL_REGEX.test(sql);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

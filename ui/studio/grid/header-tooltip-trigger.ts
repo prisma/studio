@@ -2,20 +2,13 @@
  * Marks the grid header's tooltip triggers (the key, required, computed and
  * auto-increment icons, and the column name and type).
  *
- * Escape that closes one of their tooltips only closes the tooltip: the
- * grid's page-wide Escape handler skips it (see `isHeaderTooltipTrigger` and
- * `watchHeaderTooltipEscapes`), so the cell selection stays. The key isn't
- * stopped, so a column drag started on a trigger still cancels on Escape.
+ * Escape that closes one of their open tooltips only closes the tooltip: the
+ * grid's page-wide Escape handler skips that press (see
+ * `watchHeaderTooltipEscapes`), so the cell selection stays, and the next
+ * Escape clears it as usual. The key isn't stopped, so a column drag started
+ * on a trigger still cancels on Escape.
  */
 export const HEADER_TOOLTIP_TRIGGER_ATTRIBUTE = "data-header-tooltip-trigger";
-
-/** Whether `target` is, or is inside, a grid header tooltip trigger. */
-export function isHeaderTooltipTrigger(target: EventTarget | null): boolean {
-  return (
-    target instanceof Element &&
-    target.closest(`[${HEADER_TOOLTIP_TRIGGER_ATTRIBUTE}]`) != null
-  );
-}
 
 const OPEN_HEADER_TOOLTIP_TRIGGER = `[${HEADER_TOOLTIP_TRIGGER_ATTRIBUTE}][data-state$="open"]`;
 const escapesClosingHeaderTooltips = new WeakSet<Event>();

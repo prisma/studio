@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import { countSqliteStatements } from "./sqlite-statements";
+import {
+  countSqliteStatements,
+  isTransactionControl,
+} from "./sqlite-statements";
 
 describe("countSqliteStatements", () => {
   it.each([
@@ -28,6 +31,9 @@ describe("countSqliteStatements", () => {
     ["select $a('); insert into log values(1) --'", 2],
     ["select :name, @name, $name, ?1, ?", 1],
     ["select :a::b; select 2", 2],
+    // SQLite's whitespace is ASCII only: a non-breaking space doesn't end a
+    // `$a(...)` suffix, so the quote and `;` after it belong to the parameter.
+    ["select $a(\u00a0';) as p, 'x;y' as s", 1],
   ])("counts %j as %i statement(s)", (sql, expected) => {
     expect(countSqliteStatements(sql)).toBe(expected);
   });
@@ -62,5 +68,44 @@ describe("countSqliteStatements", () => {
     expect(
       countSqliteStatements("create table trigger_log(end); select 1"),
     ).toBe(2);
+  });
+});
+
+describe("countSqliteStatements on hostile input", () => {
+  it("reads a long run of colons in linear time", () => {
+    const started = performance.now();
+
+    expect(countSqliteStatements(":".repeat(40_000))).toBe(1);
+    expect(performance.now() - started).toBeLessThan(500);
+  });
+});
+
+describe("isTransactionControl", () => {
+  it.each([
+    ["begin", true],
+    ["COMMIT", true],
+    ["  end transaction", true],
+    ["rollback to savepoint a", true],
+    ["savepoint a", true],
+    ["release a", true],
+    [";commit", true],
+    ["; ;  /* first */ ;\n-- then\nCOMMIT", true],
+    ["/* a */ /* b */ commit", true],
+    ["select 1", false],
+    ["insert into t values (1)", false],
+    ["/* commit */ select 1", false],
+    ["-- commit\nselect 1", false],
+    ["select 'commit'", false],
+    ["committed_at", false],
+  ])("%j -> %s", (sql, expected) => {
+    expect(isTransactionControl(sql)).toBe(expected);
+  });
+
+  it("scans many leading comments in linear time", () => {
+    const started = performance.now();
+
+    expect(isTransactionControl(`${"/*x*/".repeat(26)}select 1`)).toBe(false);
+    expect(isTransactionControl(`${"/*x*/".repeat(26)}commit`)).toBe(true);
+    expect(performance.now() - started).toBeLessThan(500);
   });
 });

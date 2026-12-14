@@ -270,6 +270,53 @@ describe("PostgreSQL column header details", () => {
     expect(await selected.count()).toBe(0);
   });
 
+  it.each([
+    [
+      "a header icon",
+      "id",
+      ["id", "bigint_col"],
+      () => header("id").getByRole("img", { name: "Primary key" }),
+    ],
+    [
+      "the name and type",
+      "datemultirange_col",
+      ["date_col", "daterange_col"],
+      () => typeTrigger("datemultirange_col"),
+    ],
+  ])(
+    "clears the selection on a second Escape once %s tooltip is closed",
+    async (_what, column, [fromColumn, toColumn], trigger) => {
+      await scrollToColumn(column);
+      const selected = page.locator("td[data-selected]");
+
+      await page
+        .locator(
+          `td[data-grid-row-index="0"][data-grid-column-id="${fromColumn}"]`,
+        )
+        .click();
+      await page
+        .locator(
+          `td[data-grid-row-index="2"][data-grid-column-id="${toColumn}"]`,
+        )
+        .click({ modifiers: ["Shift"] });
+      const selectedBefore = await selected.count();
+
+      expect(selectedBefore).toBeGreaterThan(1);
+
+      await tabIntoHeader(column, trigger());
+      await tooltip().waitFor({ timeout: ACTION_TIMEOUT_MS });
+
+      // The first Escape only closes the tooltip...
+      await page.keyboard.press("Escape");
+      await tooltip().waitFor({ state: "detached" });
+      expect(await selected.count()).toBe(selectedBefore);
+
+      // ...and the next one clears the selection, as Escape does elsewhere.
+      await page.keyboard.press("Escape");
+      expect(await selected.count()).toBe(0);
+    },
+  );
+
   it("keeps the cell selection when Escape closes a tooltip opened by hovering", async () => {
     await scrollToColumn("datemultirange_col");
     const selected = page.locator("td[data-selected]");

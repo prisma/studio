@@ -95,7 +95,7 @@ function readToken(sql: string, start: number): [Token, number] {
     return [Token.Semi, start + 1];
   }
 
-  if (/\s/.test(char)) {
+  if (isSqliteSpace(char)) {
     return [Token.Whitespace, start + 1];
   }
 
@@ -148,7 +148,7 @@ function readToken(sql: string, start: number): [Token, number] {
  * Reads a named bind parameter (`$name`, `:name`, `@name`, `#name`) the way
  * SQLite's tokenizer does, including `::` and a TCL-style `(...)` suffix, so
  * a `;` or quote inside `$a(...)` doesn't split or hide a statement. Returns
- * `start + 1` when there is no name, which SQLite treats as an error anyway.
+ * `start + 1` when nothing follows the sigil.
  */
 function readParameter(sql: string, start: number): number {
   let index = start + 1;
@@ -166,7 +166,7 @@ function readParameter(sql: string, start: number): number {
       while (
         index < sql.length &&
         sql[index] !== ")" &&
-        !/\s/.test(sql[index]!)
+        !isSqliteSpace(sql[index]!)
       ) {
         index += 1;
       }
@@ -179,10 +179,85 @@ function readParameter(sql: string, start: number): number {
     }
   }
 
-  return nameLength > 0 ? index : start + 1;
+  // A nameless parameter (`::::`) is an error to SQLite either way; consume
+  // what was scanned so it isn't rescanned from every following colon.
+  return index;
+}
+
+/**
+ * SQLite's whitespace: ASCII space, tab, newline, vertical tab, form feed and
+ * carriage return. Other Unicode spaces (such as a non-breaking space) are
+ * identifier characters to SQLite.
+ */
+function isSqliteSpace(char: string): boolean {
+  return (
+    char === " " ||
+    char === "\t" ||
+    char === "\n" ||
+    char === "\v" ||
+    char === "\f" ||
+    char === "\r"
+  );
 }
 
 /** SQLite's IdChar(): letters, digits, `_`, `$` and any non-ASCII character. */
 function isIdentifierChar(char: string): boolean {
   return /[A-Za-z0-9_$]/.test(char) || char.charCodeAt(0) > 0x7f;
+}
+
+const TRANSACTION_CONTROL_KEYWORDS = new Set([
+  "begin",
+  "commit",
+  "end",
+  "release",
+  "rollback",
+  "savepoint",
+]);
+
+/**
+ * Whether `sql` starts with a statement that controls a transaction, after
+ * any whitespace, comments and empty statements (SQLite skips those, so
+ * `;commit` still commits). Inside a transaction batch such a statement would
+ * end or split the transaction the demo opened, so the batch's rollback
+ * couldn't undo it.
+ *
+ * A single forward scan: each comment ends at its first `*\/`, so hostile
+ * input can't make it backtrack.
+ */
+export function isTransactionControl(sql: string): boolean {
+  let index = 0;
+
+  while (index < sql.length) {
+    const char = sql[index]!;
+
+    if (char === ";" || isSqliteSpace(char)) {
+      index += 1;
+    } else if (char === "-" && sql[index + 1] === "-") {
+      const end = sql.indexOf("\n", index);
+
+      if (end === -1) {
+        return false;
+      }
+
+      index = end + 1;
+    } else if (char === "/" && sql[index + 1] === "*") {
+      const end = sql.indexOf("*/", index + 2);
+
+      if (end === -1) {
+        return false;
+      }
+
+      index = end + 2;
+    } else {
+      break;
+    }
+  }
+
+  let end = index;
+
+  while (end < sql.length && isIdentifierChar(sql[end]!)) {
+    end += 1;
+  }
+
+  return TRANSACTION_CONTROL_KEYWORDS.has(sql.slice(index, end).toLowerCase());
 }
