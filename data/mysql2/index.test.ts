@@ -13,8 +13,13 @@ import { createMySQL2Executor } from "./index";
 function createRecordingPool() {
   const received: string[] = [];
 
+  // mysql2's promise API turns a formatting error into a rejected promise.
   const query = (sql: string, values?: unknown[]) => {
-    received.push(format(sql, (values ?? []) as never));
+    try {
+      received.push(format(sql, (values ?? []) as never));
+    } catch (error: unknown) {
+      return Promise.reject(error as Error);
+    }
 
     return Promise.resolve([[], []]);
   };
@@ -169,5 +174,26 @@ describe.each(PATHS)("mysql2 executor (%s)", (path) => {
     const sql = "select '?', `a?b` from `t` where x = ?";
 
     expect(await run(path, query(sql, []))).toBe(sql);
+  });
+});
+
+describe("mysql2 executor sequence", () => {
+  it("keeps the first result when the second statement's values can't be formatted", async () => {
+    const { pool } = createRecordingPool();
+    const executor = createMySQL2Executor(pool);
+    const unformattable = {
+      toSqlString: () => {
+        throw new Error("cannot format");
+      },
+    };
+
+    const [first, second] = await executor.executeSequence([
+      query("select 1", []),
+      query("select ?", [unformattable]),
+    ]);
+
+    expect(first).toEqual([null, []]);
+    expect(second?.[0]).toBeInstanceOf(Error);
+    expect((second?.[0] as Error).message).toBe("cannot format");
   });
 });

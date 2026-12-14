@@ -95,20 +95,23 @@ export function createMySQL2Executor(pool: Pool): SequenceExecutor {
       let connection: PoolConnection | undefined;
 
       try {
-        connection = await pool.getConnection();
+        const sequenceConnection = await pool.getConnection();
+        connection = sequenceConnection;
 
         const [query0, query1] = sequence;
 
-        const [result0] = await connection
-          .query(toSql(pool, query0), [])
+        // Formatting runs inside each statement's promise, so an error in it
+        // lands in that statement's result slot.
+        const [result0] = await Promise.resolve()
+          .then(() => sequenceConnection.query(toSql(pool, query0), []))
           .catch((error) => [error as Error]);
 
         if (result0 instanceof Error) {
           return [[result0]];
         }
 
-        const [result1] = await connection
-          .query(toSql(pool, query1), [])
+        const [result1] = await Promise.resolve()
+          .then(() => sequenceConnection.query(toSql(pool, query1), []))
           .catch((error) => [error as Error]);
 
         if (result1 instanceof Error) {
