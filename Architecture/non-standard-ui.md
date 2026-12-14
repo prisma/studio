@@ -45,6 +45,9 @@ It deliberately excludes:
 - Why it stays non-standard:
   - Cell editing needs spreadsheet-specific behavior: commit on click-away, close on `Enter`/`Esc`, directional keyboard navigation, and tight sizing against the underlying grid cell.
   - The standard ShadCN `Popover` primitive does not provide that interaction contract by itself.
+- Editor footer actions:
+  - [`ui/studio/input/InputActions.tsx`](../ui/studio/input/InputActions.tsx) and, in insert-row drafts, [`ui/studio/input/insert-empty-value.tsx`](../ui/studio/input/insert-empty-value.tsx) (`Set to NULL`, `Set to empty string`).
+  - They are compact text buttons in the editor footer, next to the `Esc` hint, because a full ShadCN `Button` row would make every cell popover taller. They stay native `<button>` elements. The footer keeps its two equal columns (they set the editor's width), except when it holds insert-row actions: then it is one row (a CSS `:has()` rule on `data-studio-editor-action`), `Esc Cancel changes` on the left and the actions on the right as one short sentence, `↓ Set to NULL or empty string`, where only the value words are buttons (named in full, `Set to NULL`, for assistive technology). The `↓` hint says the down arrow moves focus from the empty field to them (`usePopoverActions`), because Tab is taken by cell navigation.
 
 ### Inline Filter Pills
 

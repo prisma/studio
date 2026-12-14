@@ -1,6 +1,6 @@
 import dayjs from "dayjs";
 import localizedFormat from "dayjs/plugin/localizedFormat";
-import { useMemo } from "react";
+import { useMemo, useRef } from "react";
 
 import type { Column } from "../../../data/adapter";
 import { getDate0 } from "../../../data/defaults";
@@ -8,6 +8,10 @@ import { Input } from "../../components/ui/input";
 import { usePopoverActions } from "../../components/ui/popover-cell";
 import type { CellEditNavigationDirection } from "./get-input";
 import { InputActions } from "./InputActions";
+import {
+  InsertExplicitValueActions,
+  prefillsRequiredPlaceholder,
+} from "./insert-empty-value";
 import { useInput } from "./use-input";
 
 dayjs.extend(localizedFormat);
@@ -38,30 +42,32 @@ export function TimeInput(props: TimeInputProps) {
     startEmpty,
     value,
   } = props;
-  const { datatype, fkColumn, isRequired } = column;
+  const { datatype, isRequired } = column;
   const { format } = datatype;
 
   if (!format) {
     throw new Error("TimeInput requires a format in the datatype.");
   }
 
+  const prefill = prefillsRequiredPlaceholder(column, context);
+
   const valueAsString =
-    value == null
-      ? isRequired && !fkColumn
-        ? getDate0(format)
-        : ""
-      : String(value);
+    value == null ? (prefill ? getDate0(format) : "") : String(value);
 
   const emptyValue =
-    context === "insert" && column.defaultValue != null
-      ? undefined
-      : isRequired && !fkColumn
-        ? getDate0(format)
-        : null;
+    context === "insert" ? undefined : prefill ? getDate0(format) : null;
 
   const { handleOnChange, value: inputValue } = useInput({
     initialValue: startEmpty ? "" : valueAsString,
   });
+  // An explicit NULL shows as an empty input. Emptying it after an edit
+  // returns the insert cell to untouched; confirming it without an edit
+  // keeps the NULL. Backspace and Delete open the editor already edited.
+  const editedRef = useRef(startEmpty === true);
+  const handleChange: typeof handleOnChange = (event) => {
+    editedRef.current = true;
+    handleOnChange(event);
+  };
 
   // TODO: simplify this function OR remove the feature entirely.
   const formattedTime = useMemo(() => {
@@ -101,8 +107,14 @@ export function TimeInput(props: TimeInputProps) {
       // An empty draft on an optional column means "no value". Decide that
       // before formatting: an empty time formats as midnight, which would
       // make clearing a stored 00:00:00 look like no change.
-      if (!inputValue && !(isRequired && !fkColumn)) {
-        if (value == null) {
+      if (!inputValue && !prefill) {
+        if (value === undefined) {
+          return false;
+        }
+
+        // An empty edit of an explicit NULL in the insert row goes back to
+        // untouched; anywhere else an empty NULL is no change.
+        if (value === null && (context !== "insert" || !editedRef.current)) {
           return false;
         }
 
@@ -111,8 +123,16 @@ export function TimeInput(props: TimeInputProps) {
         return true;
       }
 
+      // In the insert row, with no stored value any typed time is a change,
+      // including midnight, which an empty value would otherwise format as.
+      if (context === "insert" && inputValue && value == null) {
+        onSubmit(inputValue);
+
+        return true;
+      }
+
       const formattedInputValue =
-        !inputValue && isRequired && !fkColumn
+        !inputValue && prefill
           ? getDate0(format)
           : formatTime(inputValue, format);
       const formattedValue = formatTime(valueAsString, format);
@@ -134,7 +154,7 @@ export function TimeInput(props: TimeInputProps) {
       <Input
         aria-required={isRequired}
         className="cell-input-leading border-none shadow-none focus-visible:ring-0 resize-none px-(--studio-cell-spacing)"
-        onChange={handleOnChange}
+        onChange={handleChange}
         placeholder={format}
         required={isRequired}
         type="text"
@@ -158,7 +178,17 @@ export function TimeInput(props: TimeInputProps) {
             : undefined
         }
         showSave={showSaveAction}
-      />
+      >
+        {!inputValue ? (
+          <InsertExplicitValueActions
+            column={column}
+            context={context}
+            disabled={readonly}
+            value={value}
+            onSubmit={onSubmit}
+          />
+        ) : null}
+      </InputActions>
     </div>
   );
 }
