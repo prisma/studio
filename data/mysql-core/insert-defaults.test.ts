@@ -23,6 +23,7 @@ describeMysql("mysql-core insert defaults", () => {
     "insert_userrole_demo",
     "insert_hostile_demo",
     "insert_atomic_demo",
+    "insert_composite_demo",
   ];
 
   beforeAll(async () => {
@@ -78,6 +79,20 @@ describeMysql("mysql-core insert defaults", () => {
         display_name VARCHAR(191) NOT NULL
       )
     `);
+
+    // The AUTO_INCREMENT id is only part of the key, so reading new rows
+    // back by id can also match a row that was there before.
+    await pool.query(`
+      CREATE TABLE insert_composite_demo (
+        id INT AUTO_INCREMENT,
+        tenant VARCHAR(20) NOT NULL DEFAULT 'x',
+        name VARCHAR(20),
+        PRIMARY KEY (id, tenant)
+      )
+    `);
+    await pool.query(
+      "INSERT INTO insert_composite_demo (id, tenant, name) VALUES (1, 'a', 'existing')",
+    );
 
     await pool.query(`
       CREATE TABLE insert_hostile_demo (
@@ -285,6 +300,19 @@ describeMysql("mysql-core insert defaults", () => {
       { display_name: "first" },
       { display_name: "second" },
     ]);
+  });
+
+  it("doesn't report other rows as the new ones when reading them back returns the wrong number", async () => {
+    const [error, result] = await insert("insert_composite_demo", [
+      { id: 1, name: "new-1" },
+      { name: "new-2" },
+    ]);
+
+    // Both rows were written; only the read-back is off, so the message says
+    // so instead of returning three rows for two.
+    expect(result).toBeUndefined();
+    expect(error?.message).toMatch(/saved/i);
+    expect(await count("insert_composite_demo")).toBe(3);
   });
 
   it("treats hostile column names and default expressions as data", async () => {

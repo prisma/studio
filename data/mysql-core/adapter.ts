@@ -420,6 +420,19 @@ export function createMySQLAdapter(
             });
           }
 
+          // The rows are committed. If reading them back finds a different
+          // number (a key the id is only part of, or a row deleted in the
+          // meantime), report that rather than other rows as the new ones,
+          // and say they were saved so nobody saves them again.
+          if (refetchResults.length !== rows.length) {
+            return createMySQLAdapterError({
+              error: new Error(
+                `The ${rows.length} new rows were saved, but reading them back returned ${refetchResults.length}. Refresh the table to see them.`,
+              ),
+              query,
+            });
+          }
+
           return [null, { rows: refetchResults, query }];
         }
 
