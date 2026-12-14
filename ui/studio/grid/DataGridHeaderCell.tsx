@@ -1,5 +1,5 @@
 import { ArrowUp10, Asterisk, Calculator } from "lucide-react";
-import { type KeyboardEvent, type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 
 import { Column } from "../../../data/adapter";
 import {
@@ -15,25 +15,13 @@ import {
 } from "../../lib/datatype-display";
 import { cn } from "../../lib/utils";
 import { ColumnBadge } from "../ColumnBadge";
+import { HEADER_TOOLTIP_TRIGGER_ATTRIBUTE } from "./header-tooltip-trigger";
 
 // Header details are hover tooltips; keyboard users reach the same tooltips by
 // tabbing to these triggers. The ring is inset because the header clips
 // anything drawn outside its content.
 const HEADER_TOOLTIP_TRIGGER_FOCUS =
   "rounded-sm outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring";
-
-/**
- * Escape on a header tooltip trigger only dismisses its tooltip (Radix
- * listens on the document, before this). Keep it from reaching the grid's
- * page-wide Escape handler, which would clear the user's cell selection.
- * This can't depend on whether the tooltip was open: Radix has already
- * closed it, and React re-rendered, by the time this handler runs.
- */
-function keepEscapeFromGrid(event: KeyboardEvent<HTMLElement>) {
-  if (event.key === "Escape") {
-    event.stopPropagation();
-  }
-}
 
 function HeaderTooltipIcon(props: {
   children: ReactNode;
@@ -51,17 +39,16 @@ function HeaderTooltipIcon(props: {
           {/* An icon, not a button: it has no action. It is focusable only so
               keyboard users can open its tooltip (see
               Architecture/non-standard-ui.md). */}
-          {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- the handler only keeps Escape from the grid */}
           <span
             role="img"
             aria-label={label}
+            {...{ [HEADER_TOOLTIP_TRIGGER_ATTRIBUTE]: "" }}
             // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
             tabIndex={0}
             className={cn(
               "inline-flex shrink-0 items-center justify-center",
               HEADER_TOOLTIP_TRIGGER_FOCUS,
             )}
-            onKeyDown={keepEscapeFromGrid}
           >
             {children}
           </span>
@@ -123,16 +110,15 @@ function ColumnNameAndType(props: {
           {/* Plain text, not a button: it has no action. It is focusable only
               while it has a tooltip, so keyboard users can open it (see
               Architecture/non-standard-ui.md). */}
-          {/* eslint-disable-next-line jsx-a11y/no-static-element-interactions -- the handler only keeps Escape from the grid */}
           <span
             data-column-type-trigger=""
+            {...{ [HEADER_TOOLTIP_TRIGGER_ATTRIBUTE]: "" }}
             // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
             tabIndex={hasTooltip ? 0 : undefined}
             className={cn(
               "flex min-w-0 flex-1 items-center gap-1",
               hasTooltip && HEADER_TOOLTIP_TRIGGER_FOCUS,
             )}
-            onKeyDown={keepEscapeFromGrid}
           >
             <span ref={nameRef} className="min-w-0 truncate font-medium">
               {name}

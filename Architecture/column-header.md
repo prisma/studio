@@ -90,7 +90,7 @@ This architecture governs:
 
 - Every header detail shown in a tooltip MUST also be reachable with Tab. The key, foreign key, auto-increment, computed and required icons are tab stops with `role="img"` and a short `aria-label` (`Primary key`, `Foreign key`, `Auto-increment`, `Computed`, `Required`), and their tooltip opens on focus. The labels stay short because the header cell is a `role="button"` drag handle whose spoken name includes them; longer explanations (the foreign key target, what "required" means) belong in the tooltip.
 - The name-and-type trigger MUST be a tab stop only while it has a tooltip, so headers without hidden information add no tab stops.
-- Escape on one of these triggers MUST only dismiss its tooltip: the trigger stops the key from reaching the grid's page-wide Escape handler, which would clear the cell selection.
+- Escape on one of these triggers MUST only dismiss its tooltip and MUST NOT clear the cell selection. The triggers carry `data-header-tooltip-trigger` ([`ui/studio/grid/header-tooltip-trigger.ts`](../ui/studio/grid/header-tooltip-trigger.ts)) and the grid's page-wide Escape handler skips keys from inside them. The key MUST NOT be stopped, because dnd-kit cancels a column drag on Escape from a `document` listener, and a drag can start on a trigger.
 - Focus MUST be visible with a subtle inset ring (`focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring`); the header clips anything drawn outside its content.
 - Tooltips do not open on touch (Radix tooltips ignore touch by design); touch access is out of scope for header details.
 

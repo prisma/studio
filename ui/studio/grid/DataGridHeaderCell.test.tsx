@@ -461,22 +461,24 @@ describe("DataGridHeaderCell", () => {
         datatype: { name: "datemultirange", schema: "pg_catalog" },
       } as Partial<Column>);
 
-      // Focus while the type fits: there is nothing to show.
-      expect(header.focus(header.trigger)).toBeNull();
+      try {
+        // Focus while the type fits: there is nothing to show.
+        expect(header.focus(header.trigger)).toBeNull();
 
-      // The column is narrowed and the type is now cut off.
-      stubTruncatedTypeLabels();
-      act(() => {
-        for (const callback of observers) {
-          callback([], {} as ResizeObserver);
-        }
-      });
+        // The column is narrowed and the type is now cut off.
+        stubTruncatedTypeLabels();
+        act(() => {
+          for (const callback of observers) {
+            callback([], {} as ResizeObserver);
+          }
+        });
 
-      expect(header.trigger.getAttribute("tabindex")).toBe("0");
-      expect(document.querySelector('[role="tooltip"]')).toBeNull();
-
-      vi.unstubAllGlobals();
-      header.cleanup();
+        expect(header.trigger.getAttribute("tabindex")).toBe("0");
+        expect(document.querySelector('[role="tooltip"]')).toBeNull();
+      } finally {
+        vi.unstubAllGlobals();
+        header.cleanup();
+      }
     });
 
     it("renders a type name containing markup as text", () => {

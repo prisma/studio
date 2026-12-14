@@ -168,8 +168,12 @@ describe("PostgreSQL column header details", () => {
       nameBox.y + nameBox.height / 2,
       { steps: 8 },
     );
-    await tooltip().waitFor({ timeout: ACTION_TIMEOUT_MS });
 
+    // Not straight away: a pointer only passing over the header opens nothing.
+    await page.waitForTimeout(200);
+    expect(await tooltip().count()).toBe(0);
+
+    await tooltip().waitFor({ timeout: ACTION_TIMEOUT_MS });
     expect(await tooltip().textContent()).toBe("datemultirange");
   });
 
@@ -223,10 +227,11 @@ describe("PostgreSQL column header details", () => {
   it("closes a header tooltip with Escape without clearing the cell selection", async () => {
     await scrollToColumn("id");
     const selected = page.locator("td[data-selected]");
+    const firstCell = page.locator(
+      'td[data-grid-row-index="0"][data-grid-column-id="bigint_col"]',
+    );
 
-    await page
-      .locator('td[data-grid-row-index="0"][data-grid-column-id="bigint_col"]')
-      .click();
+    await firstCell.click();
     await page
       .locator('td[data-grid-row-index="2"][data-grid-column-id="bit_col"]')
       .click({ modifiers: ["Shift"] });
@@ -234,6 +239,7 @@ describe("PostgreSQL column header details", () => {
 
     expect(selectedBefore).toBeGreaterThan(1);
 
+    // A header icon...
     await tabIntoHeader(
       "id",
       header("id").getByRole("img", { name: "Primary key" }),
@@ -241,15 +247,65 @@ describe("PostgreSQL column header details", () => {
     await tooltip().waitFor({ timeout: ACTION_TIMEOUT_MS });
     await page.keyboard.press("Escape");
     await tooltip().waitFor({ state: "detached" });
-
     expect(await selected.count()).toBe(selectedBefore);
 
-    // Clean up: Escape with focus on a cell still clears the selection.
+    // ...and a cut-off name and type.
+    await tabIntoHeader(
+      "datemultirange_col",
+      typeTrigger("datemultirange_col"),
+    );
+    await tooltip().waitFor({ timeout: ACTION_TIMEOUT_MS });
+    await page.keyboard.press("Escape");
+    await tooltip().waitFor({ state: "detached" });
+    // The grid only renders columns in view: scroll back to the selection.
+    await scrollToColumn("id");
+    expect(await selected.count()).toBe(selectedBefore);
+
+    // Escape from the grid still clears the selection. (Clicking the focused
+    // cell again would open its editor, so click another one.)
     await page
-      .locator('td[data-grid-row-index="0"][data-grid-column-id="bigint_col"]')
+      .locator('td[data-grid-row-index="4"][data-grid-column-id="bigint_col"]')
       .click();
     await page.keyboard.press("Escape");
+    expect(await selected.count()).toBe(0);
   });
+
+  it.each([
+    [
+      "a header icon",
+      "id",
+      () => header("id").getByRole("img", { name: "Primary key" }),
+    ],
+    [
+      "a cut-off name",
+      "datemultirange_col",
+      () => columnName("datemultirange_col"),
+    ],
+  ])(
+    "cancels a column drag that starts on %s when Escape is pressed",
+    async (_where, column, grab) => {
+      await scrollToColumn(column);
+      const order = () =>
+        page.evaluate(() =>
+          [...document.querySelectorAll("th[data-grid-header-column-id]")].map(
+            (th) => th.getAttribute("data-grid-header-column-id"),
+          ),
+        );
+      const before = await order();
+      const box = (await grab().boundingBox())!;
+
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(box.x + 260, box.y + box.height / 2, {
+        steps: 12,
+      });
+      await page.keyboard.press("Escape");
+      await page.mouse.up();
+      await page.waitForTimeout(400);
+
+      expect(await order()).toEqual(before);
+    },
+  );
 
   it("shows a cut-off column name and its type in the SQL view", async () => {
     const sqlPage = await browser.newPage({
