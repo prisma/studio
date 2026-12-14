@@ -5,8 +5,10 @@
  * Opt-in, as timings vary by machine: set STUDIO_E2E_BENCH=1. Compare
  * branches by running it against each one's demo with STUDIO_E2E_URL, e.g.
  *
- *   STUDIO_E2E_BENCH=1 STUDIO_E2E_URL=http://localhost:4321 \
+ *   STUDIO_RUN_E2E=1 STUDIO_E2E_BENCH=1 STUDIO_E2E_URL=http://localhost:4321 \
  *     pnpm vitest run --project e2e e2e/multiline-text-keystroke.e2e.ts
+ *
+ * (STUDIO_RUN_E2E=1 is what makes the e2e project pick up its files.)
  *
  * A keystroke is timed from its `keydown` to just after the next frame is
  * painted, so React, style, layout and paint all count. Opening is timed
