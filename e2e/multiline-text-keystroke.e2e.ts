@@ -20,7 +20,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { DEMO_START_TIMEOUT_MS, type RunningDemo, startDemo } from "./demo";
 
-const TABLE = "multiline_keystroke_bench";
+// Its own table per run, so a run never drops a table it didn't create.
+const TABLE = `multiline_keystroke_bench_${process.pid}`;
 const LINES = Number(process.env.STUDIO_E2E_BENCH_LINES ?? 5000);
 const RUNS = 4;
 const KEYS = 40;

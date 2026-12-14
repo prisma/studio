@@ -6,8 +6,9 @@
  * them. These tests edit cells with real key presses, save to the demo
  * database, and read the saved value back with SQL.
  *
- * They use their own table (`multiline_text_e2e`), reset before each test and
- * dropped at the end, so the demo's seeded tables are never written to.
+ * They use their own table (`multiline_text_e2e_<pid>`), reset before each
+ * test and dropped at the end, so the demo's seeded tables, and any other
+ * table, are never written to.
  *
  * By default this starts its own `pnpm demo:ppg` on a free port. Set
  * STUDIO_E2E_URL (e.g. http://localhost:4321) to run against a demo that is
@@ -38,7 +39,7 @@ import {
 
 import { DEMO_START_TIMEOUT_MS, type RunningDemo, startDemo } from "./demo";
 
-const TABLE = "multiline_text_e2e";
+const TABLE = `multiline_text_e2e_${process.pid}`;
 const SCREENSHOT_DIR = process.env.STUDIO_E2E_SCREENSHOT_DIR;
 
 const THREE_LINES = "Line one\nLine two\nLine three";
