@@ -461,6 +461,57 @@ describe("insert-row editors (PRS-1370)", () => {
       },
     );
 
+    it("BooleanInput: a required boolean can cycle back to untouched in the insert row, not when editing", () => {
+      const requiredBoolean = createColumn({
+        group: "boolean",
+        nullable: false,
+        typeName: "bool",
+      });
+      const onSubmit = vi.fn();
+      const harness = render(
+        <BooleanInput
+          column={requiredBoolean}
+          context="insert"
+          onSubmit={onSubmit}
+          readonly={false}
+          showSaveAction={false}
+          value={true}
+        />,
+      );
+      const checkbox =
+        harness.container.querySelector<HTMLElement>('[role="checkbox"]')!;
+
+      act(() => {
+        checkbox.click();
+      });
+
+      expect(harness.container.textContent).toContain("(required)");
+
+      pressEnter(checkbox);
+
+      expect(onSubmit).toHaveBeenCalledWith(undefined);
+
+      const editSubmit = vi.fn();
+      const edit = render(
+        <BooleanInput
+          column={requiredBoolean}
+          context="edit"
+          onSubmit={editSubmit}
+          readonly={false}
+          value={true}
+        />,
+      );
+      const editCheckbox =
+        edit.container.querySelector<HTMLElement>('[role="checkbox"]')!;
+
+      act(() => {
+        editCheckbox.click();
+      });
+      pressEnter(editCheckbox);
+
+      expect(editSubmit).toHaveBeenCalledWith(false);
+    });
+
     it("BooleanInput: an explicit NULL cycled back to empty submits undefined", () => {
       const onSubmit = vi.fn();
       const harness = render(

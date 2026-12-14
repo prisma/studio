@@ -99,8 +99,13 @@ export function BooleanInput(props: BooleanInputProps) {
           id="boolean-input"
           onCheckedChange={() => {
             setEdited(true);
+            // In the insert row any column can go back to untouched (the
+            // database decides); when editing, only a nullable one can be
+            // set to NULL.
             setInputValue((prev) =>
-              !isRequired && prev === true ? "indeterminate" : !prev,
+              (context === "insert" || !isRequired) && prev === true
+                ? "indeterminate"
+                : !prev,
             );
           }}
         />
