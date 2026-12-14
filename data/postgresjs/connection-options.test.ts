@@ -699,6 +699,21 @@ describe("createPostgresJSConnectionConfig URL parsing", () => {
     }
   });
 
+  it("keeps the database name when a space comes before the removed query", () => {
+    const readFile = createReadFileMock({ "/certs/ca.pem": "CA-PEM" });
+
+    for (const query of ["uselibpqcompat=true", "sslrootcert=/certs/ca.pem"]) {
+      const url = `postgres://user@db.example.com/mydb ?${query}`;
+      const expected = postgres(url).options.database;
+      const resolved = postgres(
+        createPostgresJSConnectionConfig(url, { readFile }).connectionString,
+      ).options;
+
+      expect(expected).toBe("mydb%20");
+      expect(resolved.database).toBe(expected);
+    }
+  });
+
   it("returns a connection string unchanged when postgres.js reads no query from it", () => {
     const url =
       "postgres://user@db.example.com/mydb#x?uselibpqcompat=true&sslrootcert=/certs/ca.pem";

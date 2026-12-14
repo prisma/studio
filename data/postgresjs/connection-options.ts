@@ -137,6 +137,26 @@ function normalizeLikeUrlParser(value: string): string {
   return value.slice(start, end).replace(/[\t\n\r]/g, "");
 }
 
+function withQuery(base: string, query: string, suffix: string): string {
+  if (query) {
+    return `${base}?${query}${suffix}`;
+  }
+
+  if (suffix) {
+    return `${base}${suffix}`;
+  }
+
+  // Without a query, characters before the `?` would end the string, and
+  // `new URL` would trim them. Encode them as `new URL` does inside a path.
+  let end = base.length;
+
+  while (end > 0 && base.charCodeAt(end - 1) <= 0x20) {
+    end -= 1;
+  }
+
+  return `${base.slice(0, end)}${encodeURIComponent(base.slice(end))}`;
+}
+
 /**
  * Translates a PostgreSQL connection string into postgres.js client options,
  * consuming the standard libpq SSL parameters (`sslrootcert`, `sslcert`,
@@ -200,7 +220,7 @@ export function createPostgresJSConnectionConfig(
     const remainingQuery = parameters.toString();
 
     return {
-      connectionString: `${remainingQuery ? `${base}?${remainingQuery}` : base}${suffix}`,
+      connectionString: withQuery(base, remainingQuery, suffix),
       options: {},
     };
   }
@@ -233,9 +253,7 @@ export function createPostgresJSConnectionConfig(
   }
 
   const remainingQuery = parameters.toString();
-  const strippedConnectionString = `${
-    remainingQuery ? `${base}?${remainingQuery}` : base
-  }${suffix}`;
+  const strippedConnectionString = withQuery(base, remainingQuery, suffix);
 
   if (sslMode === "disable") {
     return {
