@@ -343,6 +343,12 @@ export function StudioCommandPaletteProvider(props: PropsWithChildren) {
   const isCommandPaletteEnabled = chrome?.commandPalette ?? true;
 
   useEffect(() => {
+    if (!isCommandPaletteEnabled && paletteUiState.isOpen) {
+      setIsOpen(false);
+    }
+  }, [isCommandPaletteEnabled, paletteUiState.isOpen, setIsOpen]);
+
+  useEffect(() => {
     if (!isCommandPaletteEnabled) {
       return;
     }
@@ -443,8 +449,10 @@ function StudioCommandPalette() {
         }),
       );
   }, [query, viewActions]);
+  const canViewTable = isViewAllowed ? isViewAllowed("table") : true;
+  const canViewTemporal = isViewAllowed ? isViewAllowed("temporal") : true;
   const visibleTableItems = useMemo(() => {
-    if (!hasDatabase) {
+    if (!hasDatabase || !canViewTable) {
       return [];
     }
 
@@ -463,10 +471,11 @@ function StudioCommandPalette() {
       },
       section: "tables",
     }));
-  }, [createUrl, hasDatabase, tables]);
-  const overflowTableCount = hasDatabase
-    ? Math.max(tables.length - visibleTableItems.length, 0)
-    : 0;
+  }, [canViewTable, createUrl, hasDatabase, tables]);
+  const overflowTableCount =
+    hasDatabase && canViewTable
+      ? Math.max(tables.length - visibleTableItems.length, 0)
+      : 0;
   const moreTablesItem = useMemo<CommandPaletteItem | null>(() => {
     if (overflowTableCount === 0 || chrome?.navigation === false) {
       return null;
@@ -776,7 +785,9 @@ function StudioCommandPalette() {
   }, [query]);
 
   const isTemporalConnected =
-    typeof temporalUrl === "string" && temporalUrl.length > 0;
+    canViewTemporal &&
+    typeof temporalUrl === "string" &&
+    temporalUrl.length > 0;
   const isTemporalSearchActive =
     isTemporalConnected && isOpen && temporalSearch.length >= 2;
   const isScheduleSearchEnabled =

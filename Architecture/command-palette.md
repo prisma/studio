@@ -10,14 +10,14 @@ This document is normative for the Studio `Cmd/Ctrl+K` command palette.
 
 ## UI Contract
 
-- `Cmd+K` and `Ctrl+K` MUST open the palette from any Studio view and focus the search input immediately.
-- The sidebar MUST end with a `Commands` hint row, pinned to the bottom, that shows the platform shortcut (`⌘K` on macOS, `Ctrl K` elsewhere) and opens the palette through `useCommandPalette().open()` when clicked. It MUST NOT keep any palette state of its own.
+- `Cmd+K` and `Ctrl+K` MUST open the palette from any Studio view and focus the search input immediately, unless the host explicitly sets `chrome.commandPalette: false` (which disables the shortcut, unmounts the palette, clears any open palette state, and hides the sidebar `Commands` hint).
+- The sidebar MUST end with a `Commands` hint row, pinned to the bottom, that shows the platform shortcut (`⌘K` on macOS, `Ctrl K` elsewhere) and opens the palette through `useCommandPalette().open()` when clicked (unless `chrome.commandPalette: false`). It MUST NOT keep any palette state of its own.
 - The palette shell MUST be composed from the standard ShadCN [`Dialog`](../ui/components/ui/dialog.tsx) and [`Command`](../ui/components/ui/command.tsx) primitives. Custom logic MAY shape the sections and query interpretation, but MUST NOT replace the modal shell or command-list primitives with bespoke markup.
 - The top section MUST contain actions registered by the active view. In table view this includes row search, AI filtering, staged save/discard actions when edits are pending, insert row, refresh, and pagination actions.
-- The next section MUST show table navigation results for the active schema. With no query it shows the first 3 tables; with a query it shows the top 3 matches.
-- When more than 3 tables exist, the tables section MUST append an `x more...` affordance. Selecting it MUST close the palette and hand off to the existing sidebar table-search UI, opening that input and seeding it with the current palette query.
+- The next section MUST show table navigation results for the active schema when `"table"` is allowed by `allowedViews`. With no query it shows the first 3 tables; with a query it shows the top 3 matches.
+- When more than 3 tables exist and both `"table"` and `chrome.navigation` are enabled, the tables section MUST append an `x more...` affordance. Selecting it MUST close the palette and hand off to the existing sidebar table-search UI, opening that input and seeding it with the current palette query.
 - The next section MUST expose Studio appearance controls: a `Match system theme` toggle and a single-line `Studio theme` segmented control with `Light` and `Dark` options.
-- The final section MUST expose navigation to `Visualizer`, `Console`, and `SQL`.
+- The final section MUST expose navigation to `Visualizer`, `Console`, and `SQL` (filtered by `allowedViews`, along with Temporal search and navigation commands).
 - Filtering MUST apply to commands and tables immediately as the user types.
 - The palette popup MUST render inside the Studio `.ps` scope so it inherits Studio styling and remains centered as a modal surface in embedded hosts.
 - The palette surface MUST explicitly use the Studio sans font stack so embedded hosts cannot accidentally change its typography.

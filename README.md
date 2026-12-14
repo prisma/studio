@@ -224,6 +224,7 @@ Studio is an embeddable React surface, not a standalone app shell. A production 
 - optionally provide `queryInsights` on the adapter when your BFF can return live query snapshots
 - optionally pass `databaseLabel` (built on the server with `formatDatabaseLabel`) so people can tell which database they are connected to
 - optionally pass `themeMode` (`"light"`, `"dark"`, or `"system"`) to make Studio follow the host's theme setting, and `onThemeModeChange` to let users change that setting from Studio's command palette
+- optionally pass `allowedViews` to restrict Studio to specific views, `chrome` (`navigation`, `inset`, `commandPalette`, `tableHeading`, `columnTypes`, `columnBadges`, `refreshSchema`) to disable host-owned chrome or inline database metadata, and `onLocationChange` to observe Studio's resolved `{ view, schema, table }` after introspection settles
 - own surrounding product chrome such as routing, auth, tenancy, and fullscreen controls
 
 The simplest supported shape is: host React app -> `<Studio />` -> adapter -> `createStudioBFFClient(...)` -> host BFF route -> database executor.

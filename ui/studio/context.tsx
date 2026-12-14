@@ -57,30 +57,64 @@ const REDUCED_MOTION_MEDIA_QUERY = "(prefers-reduced-motion: reduce)";
 
 export type StudioThemeMode = "dark" | "light" | "system";
 
-export type StudioView =
-  | "table"
-  | "schema"
-  | "queries"
-  | "stream"
-  | "temporal"
-  | "console"
-  | "sql"
-  | "migrations";
+export const STUDIO_VIEWS = [
+  "table",
+  "schema",
+  "queries",
+  "console",
+  "sql",
+  "migrations",
+  "stream",
+  "temporal",
+] as const;
+
+export type StudioView = (typeof STUDIO_VIEWS)[number];
+
+const STUDIO_VIEW_SET: ReadonlySet<string> = new Set(STUDIO_VIEWS);
+
+export function isStudioView(value: unknown): value is StudioView {
+  return typeof value === "string" && STUDIO_VIEW_SET.has(value);
+}
+
+export const DATABASE_STUDIO_VIEWS: ReadonlySet<StudioView> = new Set([
+  "table",
+  "schema",
+  "queries",
+  "console",
+  "sql",
+  "migrations",
+]);
 
 export interface StudioChromeOptions {
-  /** Show PK, FK, auto-increment, and computed badges in table column headers. Defaults to `true`. */
+  /**
+   * Show PK, FK, auto-increment, computed, and required badges in table column
+   * headers. Defaults to `true`.
+   */
   columnBadges?: boolean;
-  /** Show database column type strings in column headers and cell editors. Defaults to `true`. */
+  /**
+   * Show inline database column type labels in table column headers and the
+   * type/nullable header strip in cell editors. When `false`, truncated column
+   * headers still show a name-only tooltip without a type line. Defaults to
+   * `true`.
+   */
   columnTypes?: boolean;
   /** Enable Studio's command palette and its ⌘K / Ctrl+K shortcut. Defaults to `true`. */
   commandPalette?: boolean;
   /** Frame the main pane as an inset card inside the shell. Set to `false` for flush embedding. Defaults to `true`. */
   inset?: boolean;
-  /** Show Studio's left navigation sidebar and its header toggle button. Defaults to `true`. */
+  /**
+   * Show Studio's left navigation sidebar and its header toggle button. When
+   * `false`, the host is responsible for displaying which database or service
+   * is open. Defaults to `true`.
+   */
   navigation?: boolean;
-  /** Show the "Refresh schema" button in the table toolbar. Defaults to `true`. */
+  /** Show the "Refresh schema" button in the table toolbar and its tooltip hint. Defaults to `true`. */
   refreshSchema?: boolean;
-  /** Show the active table name heading in the table toolbar. Defaults to `true`. */
+  /**
+   * Show the active table name heading visibly in the table toolbar. When
+   * `false`, the heading remains visually hidden (`sr-only`) for accessibility.
+   * Defaults to `true`.
+   */
   tableHeading?: boolean;
 }
 
@@ -97,17 +131,12 @@ export const DEFAULT_STUDIO_CHROME: ResolvedStudioChromeOptions = {
 };
 
 export interface StudioLocation {
+  /** Active database schema name, or `""` when `hasDatabase` is `false`. */
   schema: string;
+  /** Active table name when `view === "table"` and a table is selected; otherwise `null`. */
   table: string | null;
+  /** Active resolved Studio view, or `null` when unknown or when `allowedViews` leaves no runnable view. */
   view: StudioView | null;
-}
-
-function isAllowedViewList(
-  allowedViews: readonly StudioView[] | undefined,
-): Set<StudioView> | null {
-  return allowedViews && allowedViews.length > 0
-    ? new Set(allowedViews)
-    : null;
 }
 
 type DocumentWithViewTransition = Document & {
@@ -182,7 +211,8 @@ function prefersReducedMotion(): boolean {
 }
 
 function getViewTransitionStarter():
-  DocumentWithViewTransition["startViewTransition"] | undefined {
+  | DocumentWithViewTransition["startViewTransition"]
+  | undefined {
   if (typeof document === "undefined" || prefersReducedMotion()) {
     return undefined;
   }
@@ -407,7 +437,7 @@ export function StudioContextProvider(props: StudioContextProviderProps) {
     onEvent: emitEvent,
     onLocationChange,
     adapter,
-    allowedViews,
+    allowedViews: rawAllowedViews,
     chrome: rawChrome,
     databaseLabel: rawDatabaseLabel,
     documentTitle = false,
@@ -419,13 +449,19 @@ export function StudioContextProvider(props: StudioContextProviderProps) {
     theme,
     themeMode: hostThemeMode,
   } = props;
-  const chromeColumnBadges = rawChrome?.columnBadges ?? true;
-  const chromeColumnTypes = rawChrome?.columnTypes ?? true;
-  const chromeCommandPalette = rawChrome?.commandPalette ?? true;
-  const chromeInset = rawChrome?.inset ?? true;
-  const chromeNavigation = rawChrome?.navigation ?? true;
-  const chromeRefreshSchema = rawChrome?.refreshSchema ?? true;
-  const chromeTableHeading = rawChrome?.tableHeading ?? true;
+  const chromeColumnBadges =
+    rawChrome?.columnBadges ?? DEFAULT_STUDIO_CHROME.columnBadges;
+  const chromeColumnTypes =
+    rawChrome?.columnTypes ?? DEFAULT_STUDIO_CHROME.columnTypes;
+  const chromeCommandPalette =
+    rawChrome?.commandPalette ?? DEFAULT_STUDIO_CHROME.commandPalette;
+  const chromeInset = rawChrome?.inset ?? DEFAULT_STUDIO_CHROME.inset;
+  const chromeNavigation =
+    rawChrome?.navigation ?? DEFAULT_STUDIO_CHROME.navigation;
+  const chromeRefreshSchema =
+    rawChrome?.refreshSchema ?? DEFAULT_STUDIO_CHROME.refreshSchema;
+  const chromeTableHeading =
+    rawChrome?.tableHeading ?? DEFAULT_STUDIO_CHROME.tableHeading;
   const chrome = useMemo<ResolvedStudioChromeOptions>(
     () => ({
       columnBadges: chromeColumnBadges,
@@ -446,16 +482,24 @@ export function StudioContextProvider(props: StudioContextProviderProps) {
       chromeTableHeading,
     ],
   );
-  const allowedViewsKey = allowedViews?.join(",") ?? "";
-  const allowedViewSet = useMemo(
-    () => isAllowedViewList(allowedViews),
+  const allowedViewsKey =
+    rawAllowedViews === undefined ? "__all__" : JSON.stringify(rawAllowedViews);
+  const allowedViews = useMemo<readonly StudioView[] | undefined>(
+    () => (rawAllowedViews === undefined ? undefined : [...rawAllowedViews]),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [allowedViewsKey],
   );
+  const allowedViewSet = useMemo<ReadonlySet<StudioView> | null>(
+    () => (allowedViews === undefined ? null : new Set(allowedViews)),
+    [allowedViews],
+  );
   const isViewAllowed = useCallback(
-    (view: StudioView) => (allowedViewSet ? allowedViewSet.has(view) : true),
+    (view: StudioView) =>
+      allowedViewSet === null ? true : allowedViewSet.has(view),
     [allowedViewSet],
   );
+  const isViewAllowedRef = useRef(isViewAllowed);
+  isViewAllowedRef.current = isViewAllowed;
   // Strip credentials once, at the boundary, so no raw connection string is
   // ever held in Studio state or rendered.
   const databaseLabel = useMemo(
@@ -648,7 +692,8 @@ export function StudioContextProvider(props: StudioContextProviderProps) {
   const getOrCreateRowsCollection = useCallback(
     <T,>(key: string, factory: () => T): T => {
       const existingCollection = rowsCollectionCacheRef.current.get(key) as
-        T | undefined;
+        | T
+        | undefined;
 
       if (existingCollection != null) {
         return existingCollection;
@@ -738,7 +783,7 @@ export function StudioContextProvider(props: StudioContextProviderProps) {
         }
 
         toast.error(`"${payload.operation}" operation failed`, {
-          ...(isViewAllowed("console")
+          ...(isViewAllowedRef.current("console")
             ? {
                 action: {
                   label: "Console",
@@ -814,7 +859,7 @@ export function StudioContextProvider(props: StudioContextProviderProps) {
         });
       }
     },
-    [emitEvent, isViewAllowed, operationEventsCollection],
+    [emitEvent, operationEventsCollection],
   );
 
   const toggleNavigation = useCallback(() => {

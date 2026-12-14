@@ -74,7 +74,7 @@ Selection rules MUST remain centralized here:
 
 Do not duplicate datatype branching in callers.
 
-Every dispatched input MUST be wrapped by `ColumnTypeLabel` so the DB column type Studio believes the column has is surfaced inside the editor popover (see `Architecture/introspection.md` → "Cell Editor Type Label"). This makes schema drift visible instead of producing a silently wrong widget.
+Every dispatched input MUST be wrapped by `ColumnTypeLabel` so the DB column type Studio believes the column has is surfaced inside the editor popover (see `Architecture/introspection.md` → "Cell Editor Type Label"). This makes schema drift visible instead of producing a silently wrong widget. When an embedder sets `chrome.columnTypes: false`, `ColumnTypeLabel` omits the type/nullable header strip while keeping the wrapped editor intact; when `chrome.refreshSchema: false`, the tooltip omits the instruction to use `"Refresh schema"`.
 
 ## Readonly And Writeability Rules
 

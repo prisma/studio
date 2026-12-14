@@ -141,8 +141,12 @@ function sameTemporalScope(
 let nextTypeMapRedrawToken = 0;
 
 export function useTemporalCapabilities() {
-  const { temporalUrl } = useStudio();
-  const enabled = typeof temporalUrl === "string" && temporalUrl.length > 0;
+  const { isViewAllowed, temporalUrl } = useStudio();
+  const isTemporalAllowed = isViewAllowed ? isViewAllowed("temporal") : true;
+  const enabled =
+    isTemporalAllowed &&
+    typeof temporalUrl === "string" &&
+    temporalUrl.length > 0;
 
   return useQuery<TemporalCapabilities>({
     enabled,
@@ -157,8 +161,12 @@ export function useTemporalCapabilities() {
 }
 
 export function useTemporalNamespaces() {
-  const { temporalUrl } = useStudio();
-  const enabled = typeof temporalUrl === "string" && temporalUrl.length > 0;
+  const { isViewAllowed, temporalUrl } = useStudio();
+  const isTemporalAllowed = isViewAllowed ? isViewAllowed("temporal") : true;
+  const enabled =
+    isTemporalAllowed &&
+    typeof temporalUrl === "string" &&
+    temporalUrl.length > 0;
 
   return useQuery<TemporalNamespace[]>({
     enabled,
@@ -180,8 +188,10 @@ export function useTemporalNamespaceDetail(args: {
   enabled?: boolean;
   namespace: string;
 }) {
-  const { temporalUrl } = useStudio();
+  const { isViewAllowed, temporalUrl } = useStudio();
+  const isTemporalAllowed = isViewAllowed ? isViewAllowed("temporal") : true;
   const enabled =
+    isTemporalAllowed &&
     (args.enabled ?? true) &&
     typeof temporalUrl === "string" &&
     temporalUrl.length > 0 &&
@@ -350,13 +360,15 @@ export function useTemporalWorkflowCounts(args: {
   /** A server that lists by Workflow Id counts a sorted filter from its copy of the matching runs. */
   sort?: TemporalWorkflowSort;
 }) {
-  const { temporalUrl } = useStudio();
+  const { isViewAllowed, temporalUrl } = useStudio();
+  const isTemporalAllowed = isViewAllowed ? isViewAllowed("temporal") : true;
   const { followMode, namespace } = args;
   const query = args.query?.trim() ?? "";
   const sort = args.sort;
 
   return useQuery<TemporalListWorkflowsResponse>({
     enabled:
+      isTemporalAllowed &&
       args.enabled !== false &&
       typeof temporalUrl === "string" &&
       temporalUrl.length > 0 &&

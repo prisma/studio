@@ -107,7 +107,9 @@ export function TemporalRunPreview(props: {
   onOpenRun: (runId: string) => void;
 }) {
   const { execution, namespace, onClone, onOpen, onOpenRun } = props;
-  const { hasDatabase, streamsUrl } = useStudio();
+  const { hasDatabase, isViewAllowed, streamsUrl } = useStudio();
+  const canViewStream = isViewAllowed ? isViewAllowed("stream") : true;
+  const canViewTable = isViewAllowed ? isViewAllowed("table") : true;
   const { createUrl, schemaParam, streamParam, tableParam } = useNavigation();
   const { streams } = useStreams();
   const targetStream =
@@ -239,7 +241,7 @@ export function TemporalRunPreview(props: {
               <Copy />
               Copy Run ID
             </DropdownMenuItem>
-            {typeof streamsUrl === "string" ? (
+            {canViewStream && typeof streamsUrl === "string" ? (
               <DropdownMenuItem asChild>
                 <a
                   href={createUrl({
@@ -253,7 +255,7 @@ export function TemporalRunPreview(props: {
                 </a>
               </DropdownMenuItem>
             ) : null}
-            {hasDatabase ? (
+            {canViewTable && hasDatabase ? (
               <DropdownMenuItem asChild>
                 <a
                   href={createUrl({

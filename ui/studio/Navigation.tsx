@@ -587,21 +587,43 @@ export function Navigation({ className }: NavigationProps) {
     DATABASE_SERVICE_LABELS[adapter.capabilities?.sqlDialect ?? "postgresql"];
   const failedWorkflowCount =
     temporalNavigation.workflowList?.countsByStatus.Failed ?? 0;
+  const firstAllowedDatabaseView = (
+    [
+      "table",
+      "schema",
+      ...(hasQueryInsights ? (["queries"] as const) : []),
+      "console",
+      "sql",
+      ...(hasMigrationHistory ? (["migrations"] as const) : []),
+    ] as const
+  ).find((candidate) => canView(candidate));
+  const savedDatabaseLocationAllowed = (() => {
+    if (!serviceLocations.database) {
+      return false;
+    }
+    const rawView = new URLSearchParams(
+      serviceLocations.database.replace(/^#/, ""),
+    ).get("view");
+    if (!rawView) {
+      return canView("table");
+    }
+    return canView(rawView as Parameters<typeof isViewAllowed>[0]);
+  })();
   const services: ServiceLink[] = [];
 
-  if (hasDatabase) {
+  if (hasDatabase && firstAllowedDatabaseView) {
     services.push({
       attention: null,
       href:
-        serviceLocations.database ??
-        createUrl({ schemaParam, viewParam: "table" }),
+        (savedDatabaseLocationAllowed ? serviceLocations.database : null) ??
+        createUrl({ schemaParam, viewParam: firstAllowedDatabaseView }),
       icon: Database,
       id: "database",
       label: databaseLabel,
     });
   }
 
-  if (hasStreamsServer) {
+  if (hasStreamsServer && canView("stream")) {
     services.push({
       attention: null,
       href:
@@ -616,7 +638,7 @@ export function Navigation({ className }: NavigationProps) {
     });
   }
 
-  if (typeof temporalUrl === "string") {
+  if (typeof temporalUrl === "string" && canView("temporal")) {
     services.push({
       attention:
         failedWorkflowCount > 0
@@ -802,139 +824,141 @@ export function Navigation({ className }: NavigationProps) {
             </Navigation.Block>
           ) : null}
 
-          <Navigation.SearchableBlock
-            blockKey="tables"
-            icon={Table2}
-            isSearchOpen={tableSearchUiState.isOpen}
-            onOpenSearch={openTableSearch}
-            onCloseSearch={closeTableSearch}
-            onRefresh={() => void refetch()}
-            onSearchKeyDown={handleTableSearchKeyDown}
-            refreshAriaLabel="Refresh tables"
-            revealItemKey={revealTableId}
-            searchAriaLabel="Search tables"
-            searchPlaceholder="Search tables..."
-            searchInputRef={searchInputRef}
-            searchTerm={tableSearchUiState.term}
-            setSearchTerm={setTableSearchTerm}
-            title="Tables"
-          >
-            {hasStartupIntrospectionFailure ? (
-              <IntrospectionStatusNotice
-                className="mx-2 mb-2"
-                compact
-                description="Retry to reload schema and table metadata."
-                isRetrying={isRefetching}
-                message={errorState.message}
-                onRetry={() => void refetch()}
-                queryPreview={errorState.queryPreview}
-                source={errorState.adapterSource}
-                title="Schema metadata unavailable"
-              />
-            ) : (
-              <>
-                {hasRecoverableIntrospectionWarning && (
-                  <IntrospectionStatusNotice
-                    className="mx-2 mb-2"
-                    compact
-                    description="Studio is showing the last successful schema snapshot."
-                    isRetrying={isRefetching}
-                    message={errorState.message}
-                    onRetry={() => void refetch()}
-                    queryPreview={errorState.queryPreview}
-                    source={errorState.adapterSource}
-                    title="Schema refresh failed"
-                    variant="warning"
-                  />
-                )}
-                {isInitialIntrospectionLoad ? (
-                  Array(4)
-                    .fill(null)
-                    .map((_, index) => (
-                      <Navigation.Item key={index} wrapChildrenInSpan={false}>
-                        <Skeleton className="h-3 w-full" />
-                      </Navigation.Item>
-                    ))
-                ) : tables.length > 0 ? (
-                  tables.map((table, index) => {
-                    const isHighlighted =
-                      tableSearchUiState.isOpen &&
-                      index === highlightedTableIndex;
-                    const isCurrentTable =
-                      activeTable?.schema === table.schema &&
-                      activeTable?.name === table.table &&
-                      viewParam === "table";
+          {canView("table") ? (
+            <Navigation.SearchableBlock
+              blockKey="tables"
+              icon={Table2}
+              isSearchOpen={tableSearchUiState.isOpen}
+              onOpenSearch={openTableSearch}
+              onCloseSearch={closeTableSearch}
+              onRefresh={() => void refetch()}
+              onSearchKeyDown={handleTableSearchKeyDown}
+              refreshAriaLabel="Refresh tables"
+              revealItemKey={revealTableId}
+              searchAriaLabel="Search tables"
+              searchPlaceholder="Search tables..."
+              searchInputRef={searchInputRef}
+              searchTerm={tableSearchUiState.term}
+              setSearchTerm={setTableSearchTerm}
+              title="Tables"
+            >
+              {hasStartupIntrospectionFailure ? (
+                <IntrospectionStatusNotice
+                  className="mx-2 mb-2"
+                  compact
+                  description="Retry to reload schema and table metadata."
+                  isRetrying={isRefetching}
+                  message={errorState.message}
+                  onRetry={() => void refetch()}
+                  queryPreview={errorState.queryPreview}
+                  source={errorState.adapterSource}
+                  title="Schema metadata unavailable"
+                />
+              ) : (
+                <>
+                  {hasRecoverableIntrospectionWarning && (
+                    <IntrospectionStatusNotice
+                      className="mx-2 mb-2"
+                      compact
+                      description="Studio is showing the last successful schema snapshot."
+                      isRetrying={isRefetching}
+                      message={errorState.message}
+                      onRetry={() => void refetch()}
+                      queryPreview={errorState.queryPreview}
+                      source={errorState.adapterSource}
+                      title="Schema refresh failed"
+                      variant="warning"
+                    />
+                  )}
+                  {isInitialIntrospectionLoad ? (
+                    Array(4)
+                      .fill(null)
+                      .map((_, index) => (
+                        <Navigation.Item key={index} wrapChildrenInSpan={false}>
+                          <Skeleton className="h-3 w-full" />
+                        </Navigation.Item>
+                      ))
+                  ) : tables.length > 0 ? (
+                    tables.map((table, index) => {
+                      const isHighlighted =
+                        tableSearchUiState.isOpen &&
+                        index === highlightedTableIndex;
+                      const isCurrentTable =
+                        activeTable?.schema === table.schema &&
+                        activeTable?.name === table.table &&
+                        viewParam === "table";
 
-                    return (
-                      <Navigation.Item
-                        key={table.id}
-                        asChild
-                        data-search-highlighted={
-                          isHighlighted ? "true" : "false"
-                        }
-                        isActive={
-                          tableSearchUiState.isOpen
-                            ? isHighlighted
-                            : isCurrentTable
-                        }
-                        isCurrent={isCurrentTable}
-                        className={tableItemClasses}
-                        data-item-key={table.id}
-                        onMouseEnter={() => {
-                          if (!tableSearchUiState.isOpen) {
-                            return;
+                      return (
+                        <Navigation.Item
+                          key={table.id}
+                          asChild
+                          data-search-highlighted={
+                            isHighlighted ? "true" : "false"
                           }
-
-                          setHighlightedTableIndex(index);
-                        }}
-                      >
-                        <a
-                          href={createUrl({
-                            tableParam: table.table,
-                            schemaParam: table.schema,
-                            viewParam: "table",
-                          })}
-                          className="w-full"
-                          title={table.table}
-                          onClick={(event) => {
-                            if (
-                              event.button !== 0 ||
-                              event.altKey ||
-                              event.ctrlKey ||
-                              event.metaKey ||
-                              event.shiftKey
-                            ) {
+                          isActive={
+                            tableSearchUiState.isOpen
+                              ? isHighlighted
+                              : isCurrentTable
+                          }
+                          isCurrent={isCurrentTable}
+                          className={tableItemClasses}
+                          data-item-key={table.id}
+                          onMouseEnter={() => {
+                            if (!tableSearchUiState.isOpen) {
                               return;
                             }
 
-                            event.preventDefault();
-                            selectTable({
-                              schema: table.schema,
-                              table: table.table,
-                            });
+                            setHighlightedTableIndex(index);
                           }}
                         >
-                          <span className="min-w-0 truncate">
-                            {table.table}
-                          </span>
-                        </a>
-                      </Navigation.Item>
-                    );
-                  })
-                ) : (
-                  <Navigation.Item>
-                    {tableSearchActive
-                      ? "No matching tables"
-                      : "No tables found"}
-                  </Navigation.Item>
-                )}
-              </>
-            )}
-          </Navigation.SearchableBlock>
+                          <a
+                            href={createUrl({
+                              tableParam: table.table,
+                              schemaParam: table.schema,
+                              viewParam: "table",
+                            })}
+                            className="w-full"
+                            title={table.table}
+                            onClick={(event) => {
+                              if (
+                                event.button !== 0 ||
+                                event.altKey ||
+                                event.ctrlKey ||
+                                event.metaKey ||
+                                event.shiftKey
+                              ) {
+                                return;
+                              }
+
+                              event.preventDefault();
+                              selectTable({
+                                schema: table.schema,
+                                table: table.table,
+                              });
+                            }}
+                          >
+                            <span className="min-w-0 truncate">
+                              {table.table}
+                            </span>
+                          </a>
+                        </Navigation.Item>
+                      );
+                    })
+                  ) : (
+                    <Navigation.Item>
+                      {tableSearchActive
+                        ? "No matching tables"
+                        : "No tables found"}
+                    </Navigation.Item>
+                  )}
+                </>
+              )}
+            </Navigation.SearchableBlock>
+          ) : null}
         </>
       ) : null}
 
-      {openService === "streams" && (
+      {openService === "streams" && canView("stream") && (
         <Navigation.SearchableBlock
           blockKey="streams"
           icon={Waves}
@@ -1031,7 +1055,7 @@ export function Navigation({ className }: NavigationProps) {
         </Navigation.SearchableBlock>
       )}
 
-      {openService === "temporal" ? (
+      {openService === "temporal" && canView("temporal") ? (
         <Navigation.TemporalSection
           itemClassName={navigationItemClasses}
           temporalNavigation={temporalNavigation}

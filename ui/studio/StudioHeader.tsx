@@ -8,6 +8,8 @@ interface StudioHeaderProps {
   children?: React.ReactNode;
   className?: string;
   endContent?: React.ReactNode;
+  /** Keep the heading in the accessibility tree (`sr-only`) while hiding it visually. */
+  hideTitleVisually?: boolean;
   /** Names the current view so every screen says where you are. */
   title?: string;
 }
@@ -15,6 +17,17 @@ interface StudioHeaderProps {
 export function StudioHeader(props: StudioHeaderProps) {
   const { chrome, toggleNavigation, isNavigationOpen } = useStudio();
   const showNavigationToggle = chrome?.navigation ?? true;
+  const hasVisibleTitle = Boolean(props.title) && !props.hideTitleVisually;
+  const hasVisibleContent =
+    showNavigationToggle ||
+    hasVisibleTitle ||
+    Boolean(props.children) ||
+    props.endContent != null;
+
+  if (!hasVisibleContent) {
+    return props.title ? <h1 className="sr-only">{props.title}</h1> : null;
+  }
+
   return (
     <div
       className={cn(
@@ -46,8 +59,12 @@ export function StudioHeader(props: StudioHeaderProps) {
           {props.title ? (
             // Long table and stream names truncate so the controls stay usable.
             <h1
-              className="min-w-0 truncate pr-1 font-sans text-base font-semibold text-foreground"
-              title={props.title}
+              className={
+                props.hideTitleVisually
+                  ? "sr-only"
+                  : "min-w-0 truncate pr-1 font-sans text-base font-semibold text-foreground"
+              }
+              title={props.hideTitleVisually ? undefined : props.title}
             >
               {props.title}
             </h1>

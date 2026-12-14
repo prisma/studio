@@ -39,6 +39,7 @@ import type {
 import { cn } from "../../../lib/utils";
 import { CanvasZoomControls } from "../../CanvasZoomControls";
 import { ColumnBadge } from "../../ColumnBadge";
+import { useOptionalStudio } from "../../context";
 import {
   applySchemaNodePositions,
   createFallbackLayoutedSchemaNodes,
@@ -96,6 +97,10 @@ export function getKeyTooltipText(
 }
 
 const TableNode: FC<NodeProps<SchemaNodeData>> = memo(({ data }) => {
+  const studio = useOptionalStudio();
+  const canViewTable = studio?.isViewAllowed
+    ? studio.isViewAllowed("table")
+    : true;
   const {
     metadata: { activeSchema },
     createUrl,
@@ -171,7 +176,7 @@ const TableNode: FC<NodeProps<SchemaNodeData>> = memo(({ data }) => {
           )}
         >
           <div className="font-semibold">{data.label}</div>
-          {!isNoTablesNode && (
+          {!isNoTablesNode && canViewTable && (
             <Button asChild variant="ghost" size="icon" className="size-7">
               <a
                 aria-label={`Open table ${data.label}`}

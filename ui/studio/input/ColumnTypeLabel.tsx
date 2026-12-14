@@ -39,6 +39,7 @@ export function ColumnTypeLabel(
   if (studio?.chrome?.columnTypes === false) {
     return <>{children}</>;
   }
+  const showRefreshSchema = studio?.chrome?.refreshSchema ?? true;
   const typeName = formatDatatypeName(column.datatype);
   const isArray = column.datatype.isArray;
 
@@ -69,9 +70,12 @@ export function ColumnTypeLabel(
               <p className="font-sans">
                 Database column type Studio uses for this editor.
               </p>
-              <p className="mt-1 font-sans text-muted-foreground">
-                If this no longer matches the live schema, use “Refresh schema”.
-              </p>
+              {showRefreshSchema ? (
+                <p className="mt-1 font-sans text-muted-foreground">
+                  If this no longer matches the live schema, use “Refresh
+                  schema”.
+                </p>
+              ) : null}
             </TooltipContent>
           </Tooltip>
         </TooltipProvider>

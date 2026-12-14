@@ -106,6 +106,13 @@ When Studio is running without a database connection but with Streams enabled:
 
 When URL params are stale from a previous DB, invalid `schema`/`table` values MUST be resolved to valid current defaults.
 When URL params contain `view=queries` but the current adapter does not provide query insights, `useNavigation` MUST resolve back to the default view and the sidebar MUST hide the Queries link.
+When a host passes `allowedViews` to `<Studio />`:
+
+- `getDefaultParams` MUST pick the first view in `allowedViews` that is runnable for the active session's capabilities (`hasDatabase`, query insights, migrations ledger, Streams, Temporal), or `null` when none is runnable (including `allowedViews={[]}`, which fails closed rather than allowing all views).
+- Hash targets pointing to disallowed or unrunnable views MUST resolve back to that default view and replace the `view` hash parameter in place (`history: "replace"`).
+- Navigation links, service switchers, table/stream lists, command palette entries, cross-view links, and error toast jump actions MUST hide disallowed views.
+- When `onLocationChange` is provided, `useNavigation` MUST wait until initial database introspection settles (when `hasDatabase` is `true`), validate `view` against known `StudioView` values (emitting `null` for unknown values), emit `schema: ""` when `hasDatabase` is `false`, emit `table: null` outside `"table"` view, and deduplicate consecutive identical `{ view, schema, table }` tuples.
+
 Shared table page size and infinite-scroll mode are not derived from URL defaults; they are restored through Studio UI state and then mirrored into query behavior by `usePagination`.
 
 ## Hash Adapter Contract

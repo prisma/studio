@@ -154,19 +154,23 @@ function ColumnNameAndType(props: {
                 {tooltip.name}
               </p>
             )}
-            <p
-              className={cn(
-                "line-clamp-6 break-all",
-                tooltip.type != null && "font-mono",
-              )}
-            >
-              {tooltip.type ?? "No declared type"}
-            </p>
-            {tooltip.affinity && (
-              <p className="text-muted-foreground">
-                SQLite affinity: {tooltip.affinity}
-              </p>
-            )}
+            {showType ? (
+              <>
+                <p
+                  className={cn(
+                    "line-clamp-6 break-all",
+                    tooltip.type != null && "font-mono",
+                  )}
+                >
+                  {tooltip.type ?? "No declared type"}
+                </p>
+                {tooltip.affinity && (
+                  <p className="text-muted-foreground">
+                    SQLite affinity: {tooltip.affinity}
+                  </p>
+                )}
+              </>
+            ) : null}
           </TooltipContent>
         )}
       </Tooltip>
