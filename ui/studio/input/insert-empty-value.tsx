@@ -62,10 +62,14 @@ export function InsertExplicitValueActions(
     return null;
   }
 
+  const actionClassName =
+    "cursor-pointer text-foreground underline-offset-2 outline-none transition-colors hover:underline focus-visible:underline disabled:cursor-default disabled:text-muted-foreground";
   const actionProps = { [EDITOR_ACTION_ATTRIBUTE]: "" };
 
+  // One line: "↓ Set to NULL or empty string". The value words are the
+  // buttons; each is named in full for assistive technology.
   return (
-    <div className="flex flex-row gap-1.5 items-start">
+    <div className="flex flex-row items-center gap-1.5 whitespace-nowrap">
       {/* The down arrow moves from the empty input to these actions
           (`usePopoverActions`); Tab keeps moving between cells. */}
       <kbd
@@ -75,30 +79,32 @@ export function InsertExplicitValueActions(
       >
         ↓
       </kbd>
-      <div className="flex flex-col gap-1 items-end">
-        {offersNull ? (
-          <button
-            {...actionProps}
-            className="cursor-pointer transition-colors hover:text-foreground focus-visible:text-foreground focus-visible:underline outline-none"
-            disabled={disabled}
-            onClick={() => onSubmit(null)}
-            type="button"
-          >
-            Set to NULL
-          </button>
-        ) : null}
-        {allowEmptyString ? (
-          <button
-            {...actionProps}
-            className="cursor-pointer transition-colors hover:text-foreground focus-visible:text-foreground focus-visible:underline outline-none"
-            disabled={disabled}
-            onClick={() => onSubmit("")}
-            type="button"
-          >
-            Set to empty string
-          </button>
-        ) : null}
-      </div>
+      <span aria-hidden>Set to</span>
+      {offersNull ? (
+        <button
+          {...actionProps}
+          aria-label="Set to NULL"
+          className={actionClassName}
+          disabled={disabled}
+          onClick={() => onSubmit(null)}
+          type="button"
+        >
+          NULL
+        </button>
+      ) : null}
+      {offersNull && allowEmptyString ? <span aria-hidden>or</span> : null}
+      {allowEmptyString ? (
+        <button
+          {...actionProps}
+          aria-label="Set to empty string"
+          className={actionClassName}
+          disabled={disabled}
+          onClick={() => onSubmit("")}
+          type="button"
+        >
+          empty string
+        </button>
+      ) : null}
     </div>
   );
 }

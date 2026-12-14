@@ -22,8 +22,8 @@ export function InputActions(props: InputActionsProps) {
   return (
     <div className="flex flex-row gap-1 border-t border-border-weak px-3 py-2 text-xs text-muted-foreground">
       <div className="flex flex-col gap-1 w-full">
-        <div className="grid grid-cols-2 gap-1 items-start justify-between">
-          <div className="flex flex-col gap-1">
+        <div className="flex flex-row gap-4 items-start justify-between">
+          <div className="flex flex-col gap-1 shrink-0">
             {showSave && (
               <button
                 aria-disabled={disabled}

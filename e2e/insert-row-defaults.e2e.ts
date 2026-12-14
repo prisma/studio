@@ -47,6 +47,9 @@ const insertCell = (column: string): Locator =>
     `td[data-grid-visual-row-index="0"][data-grid-column-id="${column}"]`,
   );
 const editor = (): Locator => page.locator('[data-studio-cell-editor="true"]');
+// The editor's text field by role, so it matches a single-line <input> and a
+// multi-line <textarea> alike.
+const editorField = (): Locator => editor().getByRole("textbox");
 
 async function openTable() {
   await page.goto(`${baseUrl}/#table=${table}&schema=public&view=table`);
@@ -60,7 +63,7 @@ async function insertRow() {
 
 async function typeInto(column: string, text: string) {
   await insertCell(column).dblclick();
-  await editor().locator("input").fill(text);
+  await editorField().fill(text);
   await page.keyboard.press("Enter");
   await page.waitForTimeout(200);
 }
@@ -227,7 +230,7 @@ describe("insert row database defaults", () => {
     // delete it and press Enter. (Reopening doesn't focus the box yet:
     // PRS-1569.)
     await insertCell("display_name").dblclick();
-    await editor().locator("input").click();
+    await editorField().click();
     await page.keyboard.press("ControlOrMeta+a");
     await page.keyboard.press("Backspace");
     await page.keyboard.press("Enter");
@@ -277,16 +280,19 @@ describe("insert row database defaults", () => {
     await insertRow();
 
     const focusedText = () =>
-      page.evaluate(() => document.activeElement?.textContent ?? "");
+      page.evaluate(
+        () =>
+          document.activeElement?.getAttribute("aria-label") ??
+          document.activeElement?.textContent ??
+          "",
+      );
     const inputIsFocused = () =>
-      editor()
-        .locator("input")
-        .evaluate((input) => input === document.activeElement);
+      editorField().evaluate((field) => field === document.activeElement);
 
     // Down arrow from the empty input walks the actions, up arrow walks
     // back, and Enter picks one. Tab keeps moving between cells.
     await insertCell("note").dblclick();
-    await editor().locator("input").click();
+    await editorField().click();
     await page.keyboard.press("ArrowDown");
     await expect(focusedText()).resolves.toBe("Set to NULL");
     await page.keyboard.press("ArrowDown");
@@ -301,7 +307,7 @@ describe("insert row database defaults", () => {
 
     // Space picks a focused action too.
     await insertCell("display_name").dblclick();
-    await editor().locator("input").click();
+    await editorField().click();
     await page.keyboard.press("ArrowDown");
     await expect(focusedText()).resolves.toBe("Set to empty string");
     await page.keyboard.press("Space");
@@ -309,5 +315,28 @@ describe("insert row database defaults", () => {
     await expect(insertCell("display_name").innerText()).resolves.toBe(
       "(empty string)",
     );
+  });
+
+  it("fits Cancel, Set to NULL and Set to empty string on one footer line", async () => {
+    await newPage();
+    await openTable();
+    await insertRow();
+    await insertCell("note").dblclick();
+    await editor().waitFor();
+
+    const middles = await Promise.all(
+      [
+        editor().getByRole("button", { name: /Cancel changes/ }),
+        editor().getByRole("button", { name: "Set to NULL" }),
+        editor().getByRole("button", { name: "Set to empty string" }),
+      ].map(async (button) => {
+        const box = await button.boundingBox();
+
+        return box ? Math.round(box.y + box.height / 2) : null;
+      }),
+    );
+
+    expect(middles[0]).not.toBeNull();
+    expect(new Set(middles).size).toBe(1);
   });
 });

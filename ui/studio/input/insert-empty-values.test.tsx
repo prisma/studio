@@ -73,7 +73,8 @@ function render(element: ReactElement) {
   return {
     button(text: string) {
       return [...container.querySelectorAll("button")].find(
-        (button) => button.textContent === text,
+        (button) =>
+          (button.getAttribute("aria-label") ?? button.textContent) === text,
       );
     },
     container,
