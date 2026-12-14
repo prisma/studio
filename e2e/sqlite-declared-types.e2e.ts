@@ -296,8 +296,12 @@ describe("SQLite demo query endpoint", () => {
       postWithHost(otherHost, { Origin: `http://${otherHost}` }),
     ).resolves.toBe(403);
     await expect(postWithHost(otherHost)).resolves.toBe(403);
-    await expect(postWithHost(`localhost:${port}`)).resolves.toBe(200);
-    await expect(postWithHost(`127.0.0.1:${port}`)).resolves.toBe(200);
+    // Written as browsers send them: no port when it's HTTP's default, 80.
+    const authority = (host: string) =>
+      new URL(`http://${host}:${port || 80}`).host;
+
+    await expect(postWithHost(authority("localhost"))).resolves.toBe(200);
+    await expect(postWithHost(authority("127.0.0.1"))).resolves.toBe(200);
   });
 
   it("rejects an opaque or unparseable Origin with a 403", async () => {
@@ -463,16 +467,120 @@ describe("SQLite demo query endpoint", () => {
     expect(error?.message).toMatch(/parameter/i);
   });
 
-  it("returns the original error when a transaction already ended", async () => {
+  it("returns the original error when SQLite already ended the transaction", async () => {
+    // INSERT OR ROLLBACK ends the transaction itself on a conflict, so the
+    // demo's own ROLLBACK then fails; the conflict is what gets reported.
+    await post({
+      procedure: "query",
+      query: query(
+        "create table if not exists tx_conflict (id integer primary key)",
+      ),
+    });
     const response = await post({
       procedure: "transaction",
-      queries: [query("commit"), query("select * from no_such_table")],
+      queries: [
+        query("insert or replace into tx_conflict values (1)"),
+        query("insert or rollback into tx_conflict values (1)"),
+      ],
     });
 
     expect(response.status).toBe(200);
     const [error] = (await response.json()) as [{ message: string } | null];
 
-    expect(error?.message).toContain("no_such_table");
+    expect(error?.message).toMatch(/UNIQUE constraint failed/);
+  });
+
+  it("refuses transaction control inside a transaction batch", async () => {
+    await post({
+      procedure: "query",
+      query: query(
+        "create table if not exists tx_probe (id integer primary key)",
+      ),
+    });
+    const response = await post({
+      procedure: "transaction",
+      queries: [
+        query("insert into tx_probe values (101)"),
+        query("commit"),
+        query("select * from no_such_table"),
+      ],
+    });
+    const [error] = (await response.json()) as [{ message: string } | null];
+
+    expect(error?.message).toMatch(/transaction/i);
+
+    const check = await post({
+      procedure: "query",
+      query: query("select count(*) as n from tx_probe where id = 101"),
+    });
+
+    expect(await check.json()).toEqual([null, [{ n: 0 }]]);
+  });
+
+  it("leaves a transaction it didn't open alone when its own BEGIN fails", async () => {
+    await post({
+      procedure: "query",
+      query: query(
+        "create table if not exists tx_probe (id integer primary key)",
+      ),
+    });
+    await post({ procedure: "query", query: query("begin") });
+
+    try {
+      await post({
+        procedure: "query",
+        query: query("insert into tx_probe values (202)"),
+      });
+      const response = await post({
+        procedure: "transaction",
+        queries: [query("select 1 as one")],
+      });
+      const [error] = (await response.json()) as [{ message: string } | null];
+
+      expect(error?.message).toMatch(/within a transaction/);
+
+      const check = await post({
+        procedure: "query",
+        query: query("select count(*) as n from tx_probe where id = 202"),
+      });
+
+      expect(await check.json()).toEqual([null, [{ n: 1 }]]);
+    } finally {
+      await post({ procedure: "query", query: query("rollback") });
+    }
+  });
+
+  it("refuses Buffer parameters whose bytes aren't 0-255", async () => {
+    const bad = await post({
+      procedure: "query",
+      query: query("select hex(?) as h", [
+        { data: [300, -1, 1.5], type: "Buffer" },
+      ]),
+    });
+    const [error] = (await bad.json()) as [{ message: string } | null];
+
+    expect(error?.message).toMatch(/parameter/i);
+
+    const good = await post({
+      procedure: "query",
+      query: query("select hex(?) as h", [
+        { data: [0, 127, 255], type: "Buffer" },
+      ]),
+    });
+
+    expect(await good.json()).toEqual([null, [{ h: "007FFF" }]]);
+  });
+
+  it("returns infinite values as text instead of null", async () => {
+    const response = await post({
+      procedure: "query",
+      query: query("select 1e999 as up, -1e999 as down, 1.5 as finite"),
+    });
+
+    expect(await response.json()).toEqual([
+      null,
+      [{ down: "-Infinity", finite: 1.5, up: "Infinity" }],
+    ]);
   });
 
   it("tells the SQLite adapter that sql-lint is not supported, so it falls back to EXPLAIN", async () => {

@@ -4,7 +4,9 @@
  * This follows SQLite's own `sqlite3_complete()` (src/complete.c): block
  * comments do not nest, `'…'`, `"…"`, `` `…` `` and `[…]` are quoted, `$` is an
  * identifier character (there is no dollar-quoting), and the semicolons inside
- * a `CREATE TRIGGER … BEGIN … END` body do not end the statement. Empty
+ * a `CREATE TRIGGER … BEGIN … END` body do not end the statement. Bind
+ * parameters (`$a(b;c)`) are read as single tokens, as SQLite's tokenizer
+ * does. Empty
  * statements (`;;`) and comments are not counted.
  */
 export function countSqliteStatements(sql: string): number {
@@ -119,6 +121,14 @@ function readToken(sql: string, start: number): [Token, number] {
     return [Token.Other, end === -1 ? sql.length : end + 1];
   }
 
+  if (char === "$" || char === "@" || char === ":" || char === "#") {
+    const end = readParameter(sql, start);
+
+    if (end > start + 1) {
+      return [Token.Other, end];
+    }
+  }
+
   if (isIdentifierChar(char)) {
     let end = start + 1;
 
@@ -132,6 +142,44 @@ function readToken(sql: string, start: number): [Token, number] {
   }
 
   return [Token.Other, start + 1];
+}
+
+/**
+ * Reads a named bind parameter (`$name`, `:name`, `@name`, `#name`) the way
+ * SQLite's tokenizer does, including `::` and a TCL-style `(...)` suffix, so
+ * a `;` or quote inside `$a(...)` doesn't split or hide a statement. Returns
+ * `start + 1` when there is no name, which SQLite treats as an error anyway.
+ */
+function readParameter(sql: string, start: number): number {
+  let index = start + 1;
+  let nameLength = 0;
+
+  while (index < sql.length) {
+    const char = sql[index]!;
+
+    if (isIdentifierChar(char)) {
+      nameLength += 1;
+      index += 1;
+    } else if (char === "(" && nameLength > 0) {
+      index += 1;
+
+      while (
+        index < sql.length &&
+        sql[index] !== ")" &&
+        !/\s/.test(sql[index]!)
+      ) {
+        index += 1;
+      }
+
+      return sql[index] === ")" ? index + 1 : index;
+    } else if (char === ":" && sql[index + 1] === ":") {
+      index += 2;
+    } else {
+      break;
+    }
+  }
+
+  return nameLength > 0 ? index : start + 1;
 }
 
 /** SQLite's IdChar(): letters, digits, `_`, `$` and any non-ASCII character. */

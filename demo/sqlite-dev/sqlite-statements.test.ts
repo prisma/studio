@@ -23,6 +23,11 @@ describe("countSqliteStatements", () => {
     // SQLite has no dollar-quoting: `$` is an identifier character.
     ["select 1 as x$$; select 2", 2],
     ["select $$;$$", 2],
+    // Bind parameters are single tokens, including a TCL-style (...) suffix.
+    ["select $a(b;c)", 1],
+    ["select $a('); insert into log values(1) --'", 2],
+    ["select :name, @name, $name, ?1, ?", 1],
+    ["select :a::b; select 2", 2],
   ])("counts %j as %i statement(s)", (sql, expected) => {
     expect(countSqliteStatements(sql)).toBe(expected);
   });

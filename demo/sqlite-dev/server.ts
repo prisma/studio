@@ -101,8 +101,15 @@ function toBindValue(value: unknown, index: number): unknown {
   if (
     typeof value === "object" &&
     (value as { type?: unknown }).type === "Buffer" &&
-    Array.isArray((value as { data?: unknown }).data)
+    Array.isArray((value as { data?: unknown }).data) &&
+    (value as { data: unknown[] }).data.every(
+      (byte) =>
+        Number.isInteger(byte) &&
+        (byte as number) >= 0 &&
+        (byte as number) <= 255,
+    )
   ) {
+    // Only bytes 0-255: `Uint8Array.from` would quietly wrap anything else.
     return Uint8Array.from((value as { data: number[] }).data);
   }
 
@@ -113,6 +120,11 @@ function toBindValue(value: unknown, index: number): unknown {
 
 /** Makes a result value safe to send as JSON without changing it. */
 function toJsonValue(value: unknown): unknown {
+  // JSON has no Infinity or NaN (they'd arrive as null), so send them as text.
+  if (typeof value === "number" && !Number.isFinite(value)) {
+    return String(value);
+  }
+
   if (typeof value === "bigint") {
     const asNumber = Number(value);
 
@@ -183,6 +195,18 @@ function getOriginHost(origin: string): string | null {
   } catch {
     return null;
   }
+}
+
+const TRANSACTION_CONTROL_REGEX =
+  /^(?:\s|--[^\n]*(?:\n|$)|\/\*[\s\S]*?(?:\*\/|$))*(?:begin|commit|end|rollback|savepoint|release)\b/i;
+
+/**
+ * Whether `sql` starts (after comments) with a statement that controls a
+ * transaction. Inside a transaction batch those would end or split the
+ * transaction the demo opened, so the batch's rollback couldn't undo them.
+ */
+function isTransactionControl(sql: string): boolean {
+  return TRANSACTION_CONTROL_REGEX.test(sql);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -300,23 +324,45 @@ async function handleQuery(request: Request): Promise<Response> {
         firstResult[0] ? [firstResult] : [firstResult, execute(second)],
       );
     }
-    case "transaction":
+    case "transaction": {
+      const control = payload.queries.find((query) =>
+        isTransactionControl(query.sql),
+      );
+
+      if (control) {
+        return Response.json([
+          serializeError(
+            new Error(
+              `A transaction batch can't contain transaction control statements: ${control.sql.trim()}`,
+            ),
+          ),
+        ]);
+      }
+
+      // Only roll back a transaction this request opened: if BEGIN fails
+      // because one is already open, that one is left for its owner.
+      let didBegin = false;
+
       try {
         database.exec("BEGIN");
+        didBegin = true;
         const results = payload.queries.map(runQuery);
         database.exec("COMMIT");
 
         return Response.json([null, results]);
       } catch (error: unknown) {
-        try {
-          database.exec("ROLLBACK");
-        } catch {
-          // A statement in the transaction already ended it; report the
-          // original error rather than the failed rollback.
+        if (didBegin) {
+          try {
+            database.exec("ROLLBACK");
+          } catch {
+            // A statement in the transaction already ended it; report the
+            // original error rather than the failed rollback.
+          }
         }
 
         return Response.json([serializeError(error)]);
       }
+    }
     case "sql-lint":
       // The SQLite adapter treats "not supported" as its cue to lint with
       // EXPLAIN instead (`shouldFallbackToExplainLint`).
