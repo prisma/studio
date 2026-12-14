@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  diffMiddle,
   hasLineBreak,
   normalizeLineBreaks,
   restoreLineBreaks,
@@ -171,6 +172,17 @@ describe("restoreLineBreaks", () => {
     ).toBe("head\r\nnew1\nnew2\nmid\r\ntail");
   });
 
+  it("keeps breaks between unchanged lines when a line is removed and another added", () => {
+    // Same number of lines before and after, but `b` is gone and `X` is new:
+    // `c`, `d` and `e` are unchanged neighbours and keep their breaks.
+    expect(restoreLineBreaks("a\r\nb\nc\r\nd\ne", "a\nc\nd\ne\nX")).toBe(
+      "a\r\nc\r\nd\ne\nX",
+    );
+    expect(restoreLineBreaks("a\nb\r\nc\nd\r\ne", "X\na\nb\nc\nd")).toBe(
+      "X\na\nb\r\nc\nd",
+    );
+  });
+
   it("keeps untouched line breaks around repeated lines", () => {
     expect(restoreLineBreaks("a\r\nx\nx\r\nb", "A\nx\nX\nb")).toBe(
       "A\r\nx\nX\r\nb",
@@ -299,10 +311,11 @@ describe("restoreLineBreaks", () => {
     expect(performance.now() - started).toBeLessThan(2000);
   });
 
-  it("shares one diff budget across all changed runs in a save", () => {
-    // 1,000 unique lines kept as anchors, each followed by a 1,000-character
-    // line that the draft replaces with two unrelated 500-character lines:
-    // 1,000 separate runs, each too large to diff.
+  // 1,000 unique lines kept as anchors, each followed by a 1,000-character
+  // line that the draft replaces with two unrelated 500-character lines:
+  // 1,000 separate runs, each too large to diff. Then a small run, between
+  // `final` and `last`, whose inner CRLF only a character diff can find.
+  function manyLargeRunsThenASmallOne() {
     const originalLines: string[] = [];
     const draftLines: string[] = [];
 
@@ -311,10 +324,36 @@ describe("restoreLineBreaks", () => {
       draftLines.push(`anchor ${index}`, "b".repeat(500), "c".repeat(500));
     }
 
-    const original = originalLines
+    const original = `${originalLines
       .map((line, index) => `${line}${index % 2 === 0 ? "\r\n" : "\n"}`)
-      .join("");
-    const draft = `${draftLines.join("\n")}\n`;
+      .join("")}${SMALL_RUN_ORIGINAL}`;
+    const draft = `${draftLines.join("\n")}\n${SMALL_RUN_DRAFT}`;
+
+    return { draft, original };
+  }
+
+  // Both ends of the run change, so its common start and end do not reach
+  // the CRLF after `ab`.
+  const SMALL_RUN_ORIGINAL = "final\nab\r\ncd\ncd\nlast";
+  const SMALL_RUN_DRAFT = "final\naQb\ncd\ncd\nZZ\nlast";
+
+  it("shares one diff budget across all changed runs in a save", () => {
+    // On its own, the small run is diffed and keeps its CRLF.
+    expect(restoreLineBreaks(SMALL_RUN_ORIGINAL, SMALL_RUN_DRAFT)).toBe(
+      "final\naQb\r\ncd\ncd\nZZ\nlast",
+    );
+
+    // After the large runs have spent the save's budget, it is not diffed,
+    // and its line breaks are written as new.
+    const { draft, original } = manyLargeRunsThenASmallOne();
+    const restored = restoreLineBreaks(original, draft);
+
+    expect(normalizeLineBreaks(restored)).toBe(draft);
+    expect(restored.endsWith(SMALL_RUN_DRAFT)).toBe(true);
+  });
+
+  it("stays fast when many changed runs are each too large to diff", () => {
+    const { draft, original } = manyLargeRunsThenASmallOne();
     const started = performance.now();
     const restored = restoreLineBreaks(original, draft);
 
@@ -347,5 +386,25 @@ describe("restoreLineBreaks", () => {
   it("handles an empty draft and an empty original", () => {
     expect(restoreLineBreaks("a\r\nb", "")).toBe("");
     expect(restoreLineBreaks("", "a\nb")).toBe("a\nb");
+  });
+});
+
+describe("diffMiddle", () => {
+  it("matches nothing when the budget runs out partway through a step", () => {
+    // Step 1 reaches the end by matching all four `A`s, but its two
+    // diagonals (8 steps with step 0) leave nothing to pay for that match.
+    const matches = new Int32Array(4).fill(-1);
+
+    diffMiddle("xAAAA", "AAAA", 0, 5, 0, 4, matches, { steps: 8 });
+
+    expect([...matches]).toEqual([-1, -1, -1, -1]);
+  });
+
+  it("matches everything when the budget covers the whole diff", () => {
+    const matches = new Int32Array(4).fill(-1);
+
+    diffMiddle("xAAAA", "AAAA", 0, 5, 0, 4, matches, { steps: 12 });
+
+    expect([...matches]).toEqual([1, 2, 3, 4]);
   });
 });

@@ -36,7 +36,11 @@ export function normalizeLineBreaks(value: string): string {
  * of changed lines is matched on its own: when it has as many line breaks as
  * before, they keep their stored forms in order (so text moved across a line
  * break keeps that break); otherwise a character diff of the run decides
- * which line breaks were already there. A line break the user typed uses the
+ * which line breaks were already there. When the draft has as many lines as
+ * the original and every such unchanged line kept its place, the user only
+ * edited within lines, and every line break keeps its place; when one moved
+ * (a line removed in one place and another added elsewhere), a character
+ * diff of everything between the common first and last lines decides. A line break the user typed uses the
  * original's style when it used only one, and `\n` otherwise.
  *
  * The result always has the draft's lines:
@@ -71,7 +75,10 @@ export function restoreLineBreaks(original: string, draft: string): string {
   const keptBreaks: Array<string | undefined> = Array.from({
     length: draftLines.length - 1,
   });
-  const lineMatches = matchUnchangedLines(originalLines, draftLines);
+  const { linesMoved, matches: lineMatches } = matchUnchangedLines(
+    originalLines,
+    draftLines,
+  );
   const budget: DiffBudget = { steps: MAX_DIFF_STEPS };
   let previousOriginal = -1;
   let previousDraft = -1;
@@ -103,6 +110,7 @@ export function restoreLineBreaks(original: string, draft: string): string {
         previousDraft + 1,
         draftLine,
         budget,
+        !linesMoved,
       );
     }
 
@@ -136,6 +144,8 @@ export function restoreLineBreaks(original: string, draft: string): string {
  * The run is original lines [originalStart, originalEnd) and draft lines
  * [draftStart, draftEnd), between unchanged lines (or the start and end).
  * Its line breaks include the ones joining it to the unchanged lines.
+ * With `keepInOrder`, a run with as many line breaks as before keeps them
+ * in order; otherwise, or when the counts differ, a character diff decides.
  */
 function keepBreaksInChangedRun(
   original: { breaks: string[]; lines: string[] },
@@ -145,6 +155,7 @@ function keepBreaksInChangedRun(
   draftStart: number,
   draftEnd: number,
   budget: DiffBudget,
+  keepInOrder: boolean,
 ) {
   const originalBreaks = breakRange(
     originalStart,
@@ -159,7 +170,7 @@ function keepBreaksInChangedRun(
     return;
   }
 
-  if (originalCount === draftCount) {
+  if (keepInOrder && originalCount === draftCount) {
     for (let offset = 0; offset < draftCount; offset += 1) {
       draft.breaks[draftBreaks.first + offset] =
         original.breaks[originalBreaks.first + offset];
@@ -168,7 +179,7 @@ function keepBreaksInChangedRun(
     return;
   }
 
-  // Different numbers of line breaks: diff the run's text, with the
+  // Diff the run's text, with the
   // unchanged lines at either end left empty, as they match anyway.
   const originalText = runText(
     original.lines,
@@ -241,11 +252,17 @@ function runText(
  * subsequence). Repeated lines are left to `keepBreaksInChangedRun`, so a
  * line like an empty one or a repeated heading never pairs with the wrong
  * copy.
+ *
+ * With as many lines on both sides, the lines in between match by place
+ * when every unique match kept its place. When one moved, only the common
+ * first and last lines match, and `linesMoved` says so: a line equal to
+ * another only by chance (`xy` edited to `y` when `y` is another line)
+ * must not decide which line breaks are which.
  */
 function matchUnchangedLines(
   originalLines: string[],
   draftLines: string[],
-): Int32Array {
+): { linesMoved: boolean; matches: Int32Array } {
   const matches = new Int32Array(draftLines.length).fill(-1);
   const shared = Math.min(originalLines.length, draftLines.length);
   let prefix = 0;
@@ -264,18 +281,6 @@ function matchUnchangedLines(
   ) {
     matches[draftLines.length - 1 - suffix] = originalLines.length - 1 - suffix;
     suffix += 1;
-  }
-
-  // As many lines on both sides: the edits stayed within lines, so every
-  // line keeps its place. (A line added in one place and another removed
-  // elsewhere also looks like this; then the breaks between those two
-  // edits shift by one line.)
-  if (originalLines.length === draftLines.length) {
-    for (let index = prefix; index < draftLines.length - suffix; index += 1) {
-      matches[index] = index;
-    }
-
-    return matches;
   }
 
   // Lines in the middle that appear exactly once on each side.
@@ -353,7 +358,22 @@ function matchUnchangedLines(
     matches[unique[index]!.draftIndex] = unique[index]!.originalIndex;
   }
 
-  return matches;
+  if (originalLines.length !== draftLines.length) {
+    return { linesMoved: false, matches };
+  }
+
+  // Same line count: the common first and last lines already sit at their
+  // own index, so any other index means a unique line moved.
+  const linesMoved = matches.some(
+    (originalIndex, draftIndex) =>
+      originalIndex !== -1 && originalIndex !== draftIndex,
+  );
+
+  for (let index = prefix; index < draftLines.length - suffix; index += 1) {
+    matches[index] = linesMoved ? -1 : index;
+  }
+
+  return { linesMoved, matches };
 }
 
 /**
@@ -402,9 +422,9 @@ function matchSequences(
 /**
  * Myers' diff of a[aStart, aEnd) and b[bStart, bEnd), writing matches into
  * `matches`, and charging its work to `budget`. Does nothing when it would
- * go past the limits above.
+ * go past the limits above, even partway through a step. Exported for tests.
  */
-function diffMiddle(
+export function diffMiddle(
   a: ArrayLike<unknown>,
   b: ArrayLike<unknown>,
   aStart: number,
@@ -456,6 +476,10 @@ function diffMiddle(
       }
 
       budget.steps -= x - snakeStart;
+
+      if (budget.steps < 0) {
+        return;
+      }
 
       furthest[center + k] = x;
 
