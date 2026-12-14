@@ -171,6 +171,60 @@ describe("SQLite column type labels", () => {
  * silently change or drop what Studio asked for, and must not be writable from
  * other origins.
  */
+describe("SQLite header icon tooltips", () => {
+  it("wraps a long foreign key reference instead of clipping it", async () => {
+    const parent = `parent_${"w".repeat(110)}`;
+    const run = async (sql: string) => {
+      const response = await fetch(`${baseUrl}/api/query`, {
+        body: JSON.stringify({
+          procedure: "query",
+          query: { parameters: [], sql },
+        }),
+        headers: { "Content-Type": "application/json" },
+        method: "POST",
+      });
+      const [error] = (await response.json()) as [unknown];
+
+      expect(error).toBeNull();
+    };
+
+    await run(`create table if not exists ${parent} (id integer primary key)`);
+    await run(
+      `create table if not exists fk_child (id integer primary key, parent_id integer references ${parent}(id))`,
+    );
+
+    const tab = await browser.newPage({
+      viewport: { height: 600, width: 1440 },
+    });
+
+    try {
+      await tab.goto(`${baseUrl}/#table=fk_child&schema=main&view=table`);
+      const th = tab.locator('th[data-grid-header-column-id="parent_id"]');
+
+      await th.waitFor();
+      await th.focus();
+      await tab.keyboard.press("Tab");
+
+      const tooltip = tab.getByRole("tooltip");
+
+      await tooltip.waitFor({ timeout: ACTION_TIMEOUT_MS });
+      expect(await tooltip.textContent()).toContain(`${parent}.id`);
+
+      // The visible tooltip box (not Radix's hidden copy for screen readers).
+      const content = tab.locator(
+        "[data-radix-popper-content-wrapper] > [data-side]",
+      );
+      const clipped = await content.evaluate(
+        (element) => element.scrollWidth > element.clientWidth + 1,
+      );
+
+      expect(clipped).toBe(false);
+    } finally {
+      await tab.close();
+    }
+  });
+});
+
 describe("SQLite demo query endpoint", () => {
   type Query = { parameters: unknown[]; sql: string };
 

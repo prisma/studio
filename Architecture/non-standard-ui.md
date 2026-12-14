@@ -462,7 +462,7 @@ These are the current high-signal places where Studio is bypassing a plausible s
 ### Grid Header Detail Tooltips
 
 - Canonical component:
-  - `DataGridHeaderCell` in [`ui/studio/grid/DataGridHeaderCell.tsx`](ui/studio/grid/DataGridHeaderCell.tsx)
+  - `DataGridHeaderCell` in [`ui/studio/grid/DataGridHeaderCell.tsx`](../ui/studio/grid/DataGridHeaderCell.tsx)
 - Closest standard ShadCN alternative:
   - `Tooltip` with a `Button` as its trigger
 - Why it stays non-standard:

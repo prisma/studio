@@ -84,7 +84,7 @@ This architecture governs:
 - A column with no declared type (SQLite allows untyped columns) MUST fall back to its affinity as the label, with a tooltip saying it has no declared type.
 - SQL view result columns set `affinity` to their inferred type name, so they only get a tooltip when the label is cut off.
 - The column name and type together MUST be the standard ShadCN `Tooltip` trigger. A cut-off type sits at the header's right edge, where the controls pill covers it on hover, so the name is what a pointer can reach. Its open delay is 500 ms, so a pointer passing over the header on its way elsewhere does not open it; the header icons keep 120 ms. Radix requests to open while there is nothing to show MUST be ignored, so a tooltip never opens later without a new hover or focus.
-- Tooltip names and types come from the database and can be any length, so they MUST wrap and clamp (`max-w-80`, `break-all`, `line-clamp-3` for the name, `line-clamp-6` for the type) and MUST be rendered as text, never as HTML.
+- Tooltip names and types come from the database and can be any length, so they MUST wrap and clamp (`max-w-80`, `break-all`, `line-clamp-3` for the name, `line-clamp-6` for the type; icon tooltips such as a foreign key target use `break-words`) and MUST be rendered as text, never as HTML.
 
 ## Keyboard Access Contract
 

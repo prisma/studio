@@ -53,7 +53,8 @@ function HeaderTooltipIcon(props: {
             {children}
           </span>
         </TooltipTrigger>
-        <TooltipContent side="bottom" className="max-w-80 text-xs">
+        {/* `break-words`: a foreign key target can be one long identifier. */}
+        <TooltipContent side="bottom" className="max-w-80 break-words text-xs">
           {tooltip}
         </TooltipContent>
       </Tooltip>
