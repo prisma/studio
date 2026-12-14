@@ -29,6 +29,9 @@ const header = (column: string): Locator =>
   page.locator(`th[data-grid-header-column-id="${column}"]`);
 const typeLabel = (column: string): Locator =>
   header(column).locator("[data-column-type-label]");
+/** The column name and type together: the tooltip trigger and tab stop. */
+const typeTrigger = (column: string): Locator =>
+  header(column).locator("[data-column-type-trigger]");
 
 async function closeTooltip() {
   await page.keyboard.press("Escape");
@@ -104,12 +107,28 @@ describe("SQLite column type labels", () => {
 
   it("does not add a tooltip when the declared type is the affinity", async () => {
     for (const column of ["quantity", "notes", "avatar"]) {
-      await expect(
-        typeLabel(column).getAttribute("data-state", {
-          timeout: ACTION_TIMEOUT_MS,
-        }),
-      ).resolves.toBeNull();
+      expect(await typeTrigger(column).getAttribute("tabindex")).toBeNull();
+
+      await typeLabel(column).hover();
+      await page.waitForTimeout(400);
+      expect(await page.getByRole("tooltip").count(), column).toBe(0);
     }
+  });
+
+  it("opens the affinity tooltip from the keyboard", async () => {
+    await header("created_at").focus();
+    await page.keyboard.press("Tab");
+
+    expect(
+      await typeTrigger("created_at").evaluate(
+        (element) => element === document.activeElement,
+      ),
+    ).toBe(true);
+
+    const tooltip = page.getByRole("tooltip");
+
+    await tooltip.waitFor({ timeout: ACTION_TIMEOUT_MS });
+    expect(await tooltip.textContent()).toContain("SQLite affinity: NUMERIC");
   });
 
   it("falls back to the affinity for an untyped column and says so", async () => {
@@ -222,6 +241,65 @@ describe("SQLite demo query endpoint", () => {
     await expect(postWithHost(`127.0.0.1:${port}`)).resolves.toBe(200);
   });
 
+  it("rejects an opaque or unparseable Origin with a 403", async () => {
+    for (const origin of ["null", "not a url", "http://["]) {
+      const response = await post(
+        { procedure: "query", query: query("select 1 as one") },
+        { Origin: origin },
+      );
+
+      expect(response.status, `Origin: ${origin}`).toBe(403);
+    }
+  });
+
+  it.each([
+    ["a JSON array", []],
+    ["JSON null", null],
+    ["no procedure", { query: query("select 1") }],
+    ["an unknown procedure", { procedure: "drop" }],
+    ["a query without SQL", { procedure: "query", query: { parameters: [] } }],
+    [
+      "a query whose parameters are not a list",
+      { procedure: "query", query: { parameters: "1", sql: "select ?" } },
+    ],
+    ["a sequence that is missing", { procedure: "sequence" }],
+    [
+      "a sequence with one query",
+      { procedure: "sequence", sequence: [query("select 1")] },
+    ],
+    ["a transaction without a list", { procedure: "transaction", queries: {} }],
+    [
+      "a transaction with a malformed query",
+      { procedure: "transaction", queries: [query("select 1"), { sql: 1 }] },
+    ],
+    ["sql-lint without SQL", { procedure: "sql-lint" }],
+  ])("answers a body with %s with a 400", async (_case, body) => {
+    const response = await post(body);
+
+    expect(response.status).toBe(400);
+  });
+
+  it("keeps answering well-formed sequence and transaction requests", async () => {
+    const sequence = await post({
+      procedure: "sequence",
+      sequence: [query("select 1 as a"), query("select 2 as b")],
+    });
+
+    expect(sequence.status).toBe(200);
+    expect(await sequence.json()).toEqual([
+      [null, [{ a: 1 }]],
+      [null, [{ b: 2 }]],
+    ]);
+
+    const transaction = await post({
+      procedure: "transaction",
+      queries: [query("select 1 as a"), query("select 2 as b")],
+    });
+
+    expect(transaction.status).toBe(200);
+    expect(await transaction.json()).toEqual([null, [[{ a: 1 }], [{ b: 2 }]]]);
+  });
+
   it("rejects requests that are not JSON", async () => {
     const response = await post(
       { procedure: "query", query: query("select 1 as one") },
@@ -288,6 +366,18 @@ describe("SQLite demo query endpoint", () => {
 
     expect(error).toBeNull();
     expect(rows).toEqual([{ constructor: 1 }]);
+  });
+
+  it("returns rows whose column names are numbers, as in select 1", async () => {
+    const response = await post({
+      procedure: "query",
+      query: query('select 1, 2 as "0", 3 as v, 4 as "__proto__"'),
+    });
+
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe(
+      '[null,[{"0":2,"1":1,"v":3,"__proto__":4}]]',
+    );
   });
 
   it("keeps integers above 2^53 exact", async () => {

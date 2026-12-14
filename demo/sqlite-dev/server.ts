@@ -139,21 +139,27 @@ function runQuery(query: Query<unknown>): unknown[] {
     "json-parse" | undefined
   >;
 
-  for (const row of rows) {
+  // Copy each row into a new object: `bun:sqlite` rows silently ignore writes
+  // to number-like keys (the "1" column of `select 1`), which would leave a
+  // bigint behind that JSON can't encode. No prototype, so a column named
+  // `__proto__` stays a column.
+  return rows.map((row) => {
+    const result = Object.create(null) as Record<string, unknown>;
+
     for (const [column, value] of Object.entries(row)) {
-      row[column] = toJsonValue(value);
+      result[column] = toJsonValue(value);
     }
 
     for (const [column, transformation] of Object.entries(transformations)) {
-      const value = row[column];
+      const value = result[column];
 
       if (transformation === "json-parse" && typeof value === "string") {
-        row[column] = JSON.parse(value);
+        result[column] = JSON.parse(value);
       }
     }
-  }
 
-  return rows;
+    return result;
+  });
 }
 
 function execute(query: Query<unknown>): [unknown, unknown?] {
@@ -167,6 +173,70 @@ function execute(query: Query<unknown>): [unknown, unknown?] {
 const ALLOWED_HOSTS = getAllowedHosts(HOST, PORT);
 
 /**
+ * The host of an `Origin` header, or `null` when it has none: the opaque
+ * origin `null` (a sandboxed iframe or a `file:` page) or a value that isn't
+ * a URL. Those are refused like any other foreign origin.
+ */
+function getOriginHost(origin: string): string | null {
+  try {
+    return new URL(origin).host || null;
+  } catch {
+    return null;
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isQuery(value: unknown): value is Query<unknown> {
+  return (
+    isRecord(value) &&
+    typeof value.sql === "string" &&
+    Array.isArray(value.parameters) &&
+    (value.transformations === undefined || isRecord(value.transformations))
+  );
+}
+
+type DemoRequest = Extract<
+  StudioBFFRequest,
+  { procedure: "query" | "sequence" | "sql-lint" | "transaction" }
+>;
+
+/**
+ * Checks a request body has the shape of a procedure this demo serves, so a
+ * malformed body gets a 400 instead of failing halfway through.
+ */
+function parseDemoRequest(payload: unknown): DemoRequest | null {
+  if (!isRecord(payload)) {
+    return null;
+  }
+
+  switch (payload.procedure) {
+    case "query":
+      return isQuery(payload.query)
+        ? (payload as unknown as DemoRequest)
+        : null;
+    case "sequence":
+      return Array.isArray(payload.sequence) &&
+        payload.sequence.length === 2 &&
+        payload.sequence.every(isQuery)
+        ? (payload as unknown as DemoRequest)
+        : null;
+    case "transaction":
+      return Array.isArray(payload.queries) && payload.queries.every(isQuery)
+        ? (payload as unknown as DemoRequest)
+        : null;
+    case "sql-lint":
+      return typeof payload.sql === "string"
+        ? (payload as unknown as DemoRequest)
+        : null;
+    default:
+      return null;
+  }
+}
+
+/**
  * Refuses requests a browser page on another origin could send: a Host this
  * server isn't, a foreign `Origin`, or a body that isn't JSON (a `text/plain`
  * POST needs no CORS preflight).
@@ -178,7 +248,7 @@ function rejectUntrustedRequest(request: Request): Response | null {
 
   const origin = request.headers.get("origin");
 
-  if (origin && new URL(origin).host !== request.headers.get("host")) {
+  if (origin != null && getOriginHost(origin) !== request.headers.get("host")) {
     return new Response("Cross-origin requests are not allowed", {
       status: 403,
     });
@@ -202,12 +272,21 @@ async function handleQuery(request: Request): Promise<Response> {
     return rejection;
   }
 
-  let payload: StudioBFFRequest;
+  let body: unknown;
 
   try {
-    payload = (await request.json()) as StudioBFFRequest;
+    body = await request.json();
   } catch {
     return new Response("Invalid JSON payload", { status: 400 });
+  }
+
+  const payload = parseDemoRequest(body);
+
+  if (!payload) {
+    return new Response(
+      "Expected a query, sequence, transaction or sql-lint request",
+      { status: 400 },
+    );
   }
 
   switch (payload.procedure) {
@@ -244,8 +323,6 @@ async function handleQuery(request: Request): Promise<Response> {
       return new Response("sql-lint is not supported by the SQLite demo", {
         status: 501,
       });
-    default:
-      return new Response("Unknown procedure", { status: 400 });
   }
 }
 
