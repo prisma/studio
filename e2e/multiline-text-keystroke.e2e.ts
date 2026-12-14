@@ -31,6 +31,7 @@ const KEYS = 40;
 const enabled = process.env.STUDIO_E2E_BENCH === "1";
 
 let baseUrl = process.env.STUDIO_E2E_URL ?? "";
+let tableCreated = false;
 let demo: RunningDemo | undefined;
 let browser: Browser;
 
@@ -68,6 +69,7 @@ describe.skipIf(!enabled)("multi-line text editing benchmark", () => {
     await runSql(
       `create table public.${TABLE} (id integer primary key, body text)`,
     );
+    tableCreated = true;
     await runSql(
       `insert into public.${TABLE} values (1, (select string_agg('Line ' || lpad(g::text, 5, '0') || ' of a long multi-line note, with plenty of text.', chr(13) || chr(10)) from generate_series(1, ${LINES}) g))`,
     );
@@ -76,7 +78,8 @@ describe.skipIf(!enabled)("multi-line text editing benchmark", () => {
   afterAll(async () => {
     await browser?.close();
 
-    if (baseUrl) {
+    // Only a table this run created is dropped.
+    if (tableCreated) {
       await runSql(`drop table if exists public.${TABLE}`).catch(() => {});
     }
 

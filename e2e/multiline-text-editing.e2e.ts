@@ -63,6 +63,7 @@ const ROWS: Array<{ body: string; id: number }> = [
 ];
 
 let baseUrl = process.env.STUDIO_E2E_URL ?? "";
+let tableCreated = false;
 let demo: RunningDemo | undefined;
 let browser: Browser;
 let context: BrowserContext;
@@ -127,9 +128,6 @@ async function expectStoredBody(id: number, expected: string | null) {
 }
 
 async function resetTable() {
-  await runSql(
-    `create table if not exists public.${TABLE} (id integer primary key, body text, code uuid)`,
-  );
   await runSql(`delete from public.${TABLE}`);
   await runSql(
     `insert into public.${TABLE} (id, body, code) values ${ROWS.map(
@@ -190,12 +188,18 @@ beforeAll(async () => {
   }
 
   browser = await chromium.launch();
+  // Fails, rather than reusing it, if a table of that name already exists.
+  await runSql(
+    `create table public.${TABLE} (id integer primary key, body text, code uuid)`,
+  );
+  tableCreated = true;
 }, DEMO_START_TIMEOUT_MS + 30_000);
 
 afterAll(async () => {
   await browser?.close();
 
-  if (baseUrl) {
+  // Only a table this run created is dropped.
+  if (tableCreated) {
     await runSql(`drop table if exists public.${TABLE}`).catch(() => {});
   }
 
