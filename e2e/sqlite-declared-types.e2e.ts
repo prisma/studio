@@ -188,16 +188,16 @@ describe("SQLite demo query endpoint", () => {
 
     return await new Promise((resolve, reject) => {
       const req = httpRequest(
+        // Pass the URL itself: its `hostname` keeps IPv6 brackets ("[::1]"),
+        // which node:http would look up as a DNS name.
+        url,
         {
           headers: {
             "Content-Type": "application/json",
             ...headers,
             Host: host,
           },
-          hostname: url.hostname,
           method: "POST",
-          path: url.pathname,
-          port: url.port,
         },
         (response) => {
           response.resume();

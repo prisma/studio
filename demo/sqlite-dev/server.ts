@@ -25,6 +25,7 @@ import postcss, { type AcceptedPlugin } from "postcss";
 import { serializeError, type StudioBFFRequest } from "../../data/bff";
 import type { Query } from "../../data/query";
 import pkg from "../../package.json" with { type: "json" };
+import { getAllowedHosts } from "./allowed-hosts";
 import { countSqliteStatements } from "./sqlite-statements";
 
 declare const Bun: {
@@ -163,12 +164,7 @@ function execute(query: Query<unknown>): [unknown, unknown?] {
   }
 }
 
-// Host headers this server answers to. Checking Host (not only Origin) stops
-// DNS rebinding: a page on rebind.example re-pointed at 127.0.0.1 sends
-// matching `Host` and `Origin` headers for rebind.example.
-const ALLOWED_HOSTS = new Set(
-  [HOST, "localhost", "127.0.0.1", "[::1]"].map((host) => `${host}:${PORT}`),
-);
+const ALLOWED_HOSTS = getAllowedHosts(HOST, PORT);
 
 /**
  * Refuses requests a browser page on another origin could send: a Host this
@@ -176,7 +172,7 @@ const ALLOWED_HOSTS = new Set(
  * POST needs no CORS preflight).
  */
 function rejectUntrustedRequest(request: Request): Response | null {
-  if (!ALLOWED_HOSTS.has(request.headers.get("host") ?? "")) {
+  if (!ALLOWED_HOSTS.has(request.headers.get("host")?.toLowerCase() ?? "")) {
     return new Response("Unexpected Host header", { status: 403 });
   }
 
