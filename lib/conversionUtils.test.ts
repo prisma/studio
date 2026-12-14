@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { Column } from "@/data";
 
-import { coerceToValue } from "./conversionUtils";
+import { coerceToString, coerceToValue } from "./conversionUtils";
 
 function createColumn(datatype: Partial<Column["datatype"]>): Column {
   return {
@@ -52,5 +52,48 @@ describe("coerceToValue", () => {
     expect(coerceToValue(column, "=", "2021-11-01 22:30:00")).toBe(
       "2021-11-01 22:30:00",
     );
+  });
+
+  // A 64-bit float holds integers exactly only up to 2^53, so `Number` would
+  // turn 9007199254740993 into 9007199254740992 and filter by a different
+  // row (PRS-1253). Such integers keep their typed digits.
+  it.each([
+    "9007199254740993",
+    "9223372036854775807",
+    "-9007199254740993",
+    "-9223372036854775808",
+    "12345678901234567890123",
+  ])("keeps the exact digits of %s", (value) => {
+    const column = createColumn({ name: "int8" });
+
+    expect(coerceToValue(column, "=", value)).toBe(value);
+    expect(coerceToValue(column, ">", value)).toBe(value);
+  });
+
+  it("trims surrounding whitespace from a large integer", () => {
+    const column = createColumn({ name: "int8" });
+
+    expect(coerceToValue(column, "=", " 9007199254740993 ")).toBe(
+      "9007199254740993",
+    );
+  });
+
+  it("keeps integers that a number holds exactly as numbers", () => {
+    const column = createColumn({ name: "int8" });
+
+    expect(coerceToValue(column, "=", "9007199254740991")).toBe(
+      9007199254740991,
+    );
+    expect(coerceToValue(column, "=", "-9007199254740991")).toBe(
+      -9007199254740991,
+    );
+    expect(coerceToValue(column, "=", "42")).toBe(42);
+  });
+
+  it("shows a large integer filter value exactly as typed", () => {
+    const column = createColumn({ name: "int8" });
+    const value = coerceToValue(column, "=", "9007199254740993");
+
+    expect(coerceToString(column, "=", value)).toBe("9007199254740993");
   });
 });

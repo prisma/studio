@@ -62,7 +62,21 @@ export function coerceToValue(
     // kept as-is (never NaN) so e.g. date strings in SQLite NUMERIC-affinity
     // columns survive, matching SQLite's own affinity semantics where
     // non-numeric text is stored as TEXT.
-    return Number.isNaN(parsed) ? value : parsed;
+    if (Number.isNaN(parsed)) {
+      return value;
+    }
+
+    // A number holds integers exactly only up to 2^53, so a bigint such as
+    // 9007199254740993 would become 9007199254740992 and match a different
+    // row. Larger integers keep their typed digits; the database converts
+    // that text to the column's type without rounding.
+    const trimmedValue = value.trim();
+
+    if (/^[+-]?\d+$/.test(trimmedValue) && !Number.isSafeInteger(parsed)) {
+      return trimmedValue;
+    }
+
+    return parsed;
   }
 
   return value;
