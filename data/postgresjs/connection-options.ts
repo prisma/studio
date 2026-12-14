@@ -84,10 +84,15 @@ function applyNodePostgresSslMode(
 
   const sslMode = parameters.getAll("sslmode").at(-1);
 
-  if (
-    sslMode === undefined ||
-    !NODE_POSTGRES_VERIFY_FULL_MODES.includes(sslMode)
-  ) {
+  if (sslMode === undefined) {
+    // node-postgres turns SSL file parameters into TLS options that verify
+    // the certificate and the host name.
+    return SSL_FILE_PARAMETERS.some((parameter) => parameters.has(parameter))
+      ? new URLSearchParams([...parameters, ["sslmode", "verify-full"]])
+      : parameters;
+  }
+
+  if (!NODE_POSTGRES_VERIFY_FULL_MODES.includes(sslMode)) {
     return parameters;
   }
 
@@ -169,6 +174,28 @@ function normalizeLikeUrlParser(value: string): string {
   return value.slice(start, end).replace(/[\t\n\r]/g, "");
 }
 
+/**
+ * Connection parameters that change TLS or how other parameters are read.
+ * postgres.js ignores everything after `#`, so one of these written there
+ * would be dropped without any error.
+ */
+const PARAMETERS_REFUSED_AFTER_HASH: readonly string[] = [
+  "ssl",
+  "sslmode",
+  ...SSL_FILE_PARAMETERS,
+  ...CLIENT_ONLY_PARAMETERS,
+];
+
+function assertNoParametersAfterHash(fragment: string): void {
+  for (const [name] of new URLSearchParams(fragment.replaceAll("?", "&"))) {
+    if (PARAMETERS_REFUSED_AFTER_HASH.includes(name)) {
+      throw new Error(
+        `Connection parameter "${name}" comes after "#", where it is not read. Move it before the "#", or write a "#" inside a value as "%23".`,
+      );
+    }
+  }
+}
+
 function withQuery(base: string, query: string, suffix: string): string {
   if (query) {
     return `${base}?${query}${suffix}`;
@@ -211,6 +238,8 @@ export function createPostgresJSConnectionConfig(
   const url = normalizeLikeUrlParser(connectionString);
   const queryEnd = url.includes("#") ? url.indexOf("#") : url.length;
   const questionMarkIndex = url.indexOf("?");
+
+  assertNoParametersAfterHash(url.slice(queryEnd + 1));
 
   if (questionMarkIndex === -1 || questionMarkIndex > queryEnd) {
     return { connectionString, options: {} };

@@ -230,7 +230,7 @@ describeTls("uselibpqcompat with TLS against a real PostgreSQL server", () => {
 
   it("parses sslmode with the URL parser postgres.js uses", async () => {
     const { error } = await connectAndQuery(
-      `${withQuery(TLS_URL!, "sslmode=verify-full&uselibpqcompat=true")}#&sslmode=require`,
+      `${withQuery(TLS_URL!, "sslmode=verify-full&uselibpqcompat=true")}#section-2`,
       sslInUse,
     );
 
@@ -238,5 +238,13 @@ describeTls("uselibpqcompat with TLS against a real PostgreSQL server", () => {
       "SELF_SIGNED_CERT_IN_CHAIN",
       "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
     ]).toContain((error as { code?: string } | null)?.code);
+  });
+
+  it("refuses sslmode written after # before connecting", () => {
+    expect(() =>
+      createPostgresJSConnectionConfig(
+        `${withQuery(TLS_URL!, "sslmode=verify-full&uselibpqcompat=true")}#&sslmode=require`,
+      ),
+    ).toThrow(/comes after "#"/);
   });
 });

@@ -642,36 +642,98 @@ describe("createPostgresJSConnectionConfig with uselibpqcompat set to anything b
   });
 });
 
-describe("createPostgresJSConnectionConfig URL parsing", () => {
-  // Match postgres.js, which parses connection strings with `new URL`.
-  it("parses connection options with the URL parser postgres.js uses", () => {
-    const readFile = createReadFileMock({ "/certs/ca.pem": "CA-PEM" });
+describe("createPostgresJSConnectionConfig with SSL files, no sslmode and uselibpqcompat set to anything but true", () => {
+  // node-postgres turns any SSL file parameter into TLS options with full
+  // verification unless uselibpqcompat is exactly "true".
+  it.each([
+    "sslrootcert=/certs/ca.pem",
+    "sslcert=/certs/client-cert.pem&sslkey=/certs/client-key.pem",
+    "sslrootcert=/certs/ca.pem&sslcert=/certs/client-cert.pem&sslkey=/certs/client-key.pem",
+  ])("verifies the certificate and host name for %s", (files) => {
+    const readFile = createReadFileMock({
+      "/certs/ca.pem": "CA-PEM",
+      "/certs/client-cert.pem": "CERT-PEM",
+      "/certs/client-key.pem": "KEY-PEM",
+    });
 
-    for (const url of [
-      "postgres://user@db.example.com/mydb?sslmode=verify-full&uselibpqcompat=true#&sslmode=require",
-      "postgres://user@db.example.com/mydb?sslmode=verify-full#&uselibpqcompat=true&sslmode=require",
-      "postgres://user@db.example.com/mydb?sslmode=verify-full&uselibpqcompat=false#&uselibpqcompat=true",
-    ]) {
-      expect(
-        resolvePostgresJSOptions(
-          createPostgresJSConnectionConfig(url, { readFile }),
-        ).ssl,
-      ).toBe("verify-full");
+    for (const value of ["false", "", "1"]) {
+      const config = createPostgresJSConnectionConfig(
+        `postgres://user@db.example.com/mydb?${files}&uselibpqcompat=${value}`,
+        { readFile },
+      );
+      const ssl = config.options.ssl as TlsSslOptions;
+
+      expect(config.connectionString).toBe(
+        "postgres://user@db.example.com/mydb",
+      );
+      expect(ssl.rejectUnauthorized).toBe(true);
+      expect(ssl.checkServerIdentity).toBeUndefined();
     }
+  });
 
-    const withFiles = createPostgresJSConnectionConfig(
-      "postgres://user@db.example.com/mydb?sslmode=verify-full&sslrootcert=/certs/ca.pem#&sslmode=require",
+  it("keeps the libpq meaning for SSL files without sslmode when uselibpqcompat=true", () => {
+    const readFile = createReadFileMock({
+      "/certs/client-cert.pem": "CERT-PEM",
+      "/certs/client-key.pem": "KEY-PEM",
+    });
+
+    const withCompat = createPostgresJSConnectionConfig(
+      "postgres://user@db.example.com/mydb?sslcert=/certs/client-cert.pem&sslkey=/certs/client-key.pem&uselibpqcompat=true",
+      { readFile },
+    );
+    const without = createPostgresJSConnectionConfig(
+      "postgres://user@db.example.com/mydb?sslcert=/certs/client-cert.pem&sslkey=/certs/client-key.pem",
       { readFile },
     );
 
+    expect(withCompat).toEqual(without);
+  });
+});
+
+describe("createPostgresJSConnectionConfig URL parsing", () => {
+  // Match postgres.js, which parses connection strings with `new URL`.
+  it("refuses SSL settings written after #, where postgres.js doesn't read them", () => {
+    const readFile = createReadFileMock({ "/certs/ca.pem": "CA-PEM" });
+
+    for (const url of [
+      "postgres://user:hunter2-secret@db.example.com/mydb?application_name=app#1&sslmode=verify-full&sslrootcert=/certs/ca.pem",
+      "postgres://user:hunter2-secret@db.example.com/mydb#x?sslmode=verify-full&sslrootcert=/certs/ca.pem",
+      "postgres://user:hunter2-secret@db.example.com/mydb?sslcert=/certs/c#x&sslrootcert=/certs/ca.pem",
+      "postgres://user:hunter2-secret@db.example.com/mydb?sslmode=verify-full&uselibpqcompat=true#&sslmode=require",
+      "postgres://user:hunter2-secret@db.example.com/mydb?sslmode=require#&uselibpqcompat=false",
+      "postgres://user:hunter2-secret@db.example.com/mydb#ssl=require",
+    ]) {
+      let message = "";
+
+      try {
+        createPostgresJSConnectionConfig(url, { readFile });
+      } catch (error) {
+        message = (error as Error).message;
+      }
+
+      expect(message).toMatch(/comes after "#"/);
+      expect(message).not.toContain("hunter2-secret");
+    }
+  });
+
+  it("ignores a fragment without connection settings, as postgres.js does", () => {
+    const readFile = createReadFileMock({ "/certs/ca.pem": "CA-PEM" });
+    const config = createPostgresJSConnectionConfig(
+      "postgres://user@db.example.com/mydb?sslmode=verify-full&sslrootcert=/certs/ca.pem#section-2",
+      { readFile },
+    );
+
+    expect(config.connectionString).toBe(
+      "postgres://user@db.example.com/mydb#section-2",
+    );
     expect(
-      (withFiles.options.ssl as TlsSslOptions).checkServerIdentity,
+      (config.options.ssl as TlsSslOptions).checkServerIdentity,
     ).toBeUndefined();
   });
 
   it("reads parameter values the way postgres.js does", () => {
     const config = createPostgresJSConnectionConfig(
-      "postgres://user@db.example.com/mydb?application_name=a#frag&uselibpqcompat=true",
+      "postgres://user@db.example.com/mydb?uselibpqcompat=true&application_name=a#frag",
       { readFile: createReadFileMock({}) },
     );
 
@@ -742,7 +804,7 @@ describe("createPostgresJSConnectionConfig URL parsing", () => {
       "sslrootcert=/certs/ca.pem&",
       "sslmode=require&uselibpqcompat=false&",
     ]) {
-      const url = `postgres://user@db.example.com/mydb?${repeated.repeat(100_000)}`;
+      const url = `postgres://user@db.example.com/mydb?${repeated.repeat(200_000)}`;
       const start = performance.now();
 
       createPostgresJSConnectionConfig(url, { readFile });
@@ -752,8 +814,7 @@ describe("createPostgresJSConnectionConfig URL parsing", () => {
   });
 
   it("returns a connection string unchanged when postgres.js reads no query from it", () => {
-    const url =
-      "postgres://user@db.example.com/mydb#x?uselibpqcompat=true&sslrootcert=/certs/ca.pem";
+    const url = "postgres://user@db.example.com/mydb#x?application_name=b";
     const readFile = createReadFileMock({});
     const config = createPostgresJSConnectionConfig(url, { readFile });
 
