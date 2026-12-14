@@ -295,6 +295,37 @@ describe("restoreLineBreaks", () => {
     ).toBe(`${"P".repeat(1001)}${note}!`);
   });
 
+  it("keeps every line break of a one-style value even when an edit is too large to diff", () => {
+    // The same over-limit edit as below, on a value that only uses CRLF: a
+    // line break written as new takes the value's own style, so none changes.
+    const original = Array.from({ length: 3000 }, () => "x\r\n").join("");
+    const draft = `new\n${normalizeLineBreaks(original)}${"P".repeat(1500)}`;
+
+    expect(restoreLineBreaks(original, draft)).toBe(
+      `new\r\n${original}${"P".repeat(1500)}`,
+    );
+  });
+
+  it("can swap the styles of two breaks either side of an Enter typed next to one", () => {
+    // `Enter` at the end of `b`: the text can't say whether the new break is
+    // before or after the stored CRLF, so the CRLF lands on the first one.
+    // In a value that mixes styles, the untouched break is then written LF.
+    expect(restoreLineBreaks("a\nb\r\nc", "a\nb\n\nc")).toBe("a\nb\r\n\nc");
+  });
+
+  it("writes LF for untouched breaks in a mixed-style run too large to diff", () => {
+    // The one case untouched line breaks can change: a value that mixes
+    // styles, in a run whose diff goes past its limits.
+    const original = Array.from(
+      { length: 3000 },
+      (_, index) => `x${index % 2 === 0 ? "\r\n" : "\n"}`,
+    ).join("");
+    const draft = `new\n${normalizeLineBreaks(original)}${"P".repeat(1500)}`;
+    const restored = restoreLineBreaks(original, draft);
+
+    expect(restored).toBe(draft);
+  });
+
   it("stays fast and keeps the draft's lines when an edit is too large to diff", () => {
     // Identical lines (nothing to anchor on), a line added and 1,500
     // characters typed: past the diff's limits, so the run's line breaks are
