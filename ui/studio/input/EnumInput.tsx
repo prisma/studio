@@ -6,6 +6,7 @@ import { badgeVariants } from "../../components/ui/badge";
 import { usePopoverActions } from "../../components/ui/popover-cell";
 import type { CellEditNavigationDirection } from "./get-input";
 import { InputActions } from "./InputActions";
+import { describeUntouchedInsertValue } from "./insert-empty-value";
 
 export interface EnumInputProps {
   column: Column;
@@ -65,7 +66,7 @@ export function EnumInput(props: EnumInputProps) {
         {currentValue === null ? (
           <span className="italic">(NULL)</span>
         ) : currentValue === undefined ? (
-          <span className="italic">(default value)</span>
+          <span className="italic">{describeUntouchedInsertValue(column)}</span>
         ) : (
           currentValue
         )}
@@ -81,14 +82,20 @@ export function EnumInput(props: EnumInputProps) {
             <span className="italic">(NULL)</span>
           </button>
         ) : null}
-        {context === "insert" && defaultValue != null ? (
+        {/* In the insert row, untouched (the database decides) is a choice
+            too, so a picked value can be taken back: "(default value)", or
+            "(required)" when there is no default. A nullable column with no
+            default needs none: untouched and (NULL) both store NULL. */}
+        {context === "insert" && (defaultValue != null || !nullable) ? (
           <button
             className={getClassName(undefined)}
             disabled={readonly}
-            key="__PS_DEFAULT_VALUE__"
+            key="__PS_UNTOUCHED__"
             onClick={() => setCurrentValue(undefined)}
           >
-            <span className="italic">(default value)</span>
+            <span className="italic">
+              {describeUntouchedInsertValue(column)}
+            </span>
           </button>
         ) : null}
         {options.map((option) => (

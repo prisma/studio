@@ -584,6 +584,13 @@ PostgreSQL user-defined enum arrays also persist through that same staged-edit f
 SQLite columns with date-like declared types (`date`, `datetime`, `timestamp`) are edited as text and stored as-is despite their NUMERIC affinity, matching how SQLite itself stores date strings.
 Numeric editing never writes `NaN`: input is only coerced to a number when it actually parses as one, and non-numeric text is passed through so SQLite NUMERIC-affinity columns keep it as text while stricter databases reject it with a clear error.
 
+## Multi-Line Text Editing
+
+Notes, descriptions, addresses and other text keep every line break when you edit them. Text columns (such as `text` and `varchar`) open in a box that grows with its content up to about a dozen lines, or less in a short window, and then scrolls, so long values are readable before you change them.
+`Enter` saves, `Shift+Enter` adds a new line, `Escape` cancels, and `Tab` / `Shift+Tab` save and move on, as in every other cell editor. A value with line breaks opens with the caret at the end, so a stray keystroke can't replace a whole note; single-line text opens fully selected, so typing replaces it.
+Studio compares your edit with the stored text, so line breaks you didn't touch are written back as they were, including Windows-style `\r\n`, and a value you didn't change is never written back at all. Only in a value that mixes styles (some `\n`, some `\r\n`) can a very large edit, or `Enter` typed right next to an existing line break, save an untouched break in the other style; the lines themselves always stay exactly as you see them. Non-text types such as `uuid` keep a single-line input, unless their value already holds a line break (a PostgreSQL `xml` value, an untyped SQLite column), so a single-line box never drops one.
+While an input method (for example Japanese or Chinese input) is composing, `Enter` confirms the composition instead of saving the edit; once it is confirmed, `Enter` saves as usual, including on Android keyboards that report every key as an input-method key. Typing stays quick in long values, such as a 300 KB log or document.
+
 ## Dates Saved Exactly as Typed
 
 Typing a date or timestamp into a cell saves exactly what you typed: Studio never shifts it by any timezone or rolls an impossible date over, so a booking at 10:00 stays 10:00 wherever Studio runs.
@@ -617,6 +624,13 @@ Those virtual back-relation columns default to the end of the grid, can still be
 Updates and deletes use optimistic collection mutations so feedback is immediate while persistence completes in the background.
 Insertion supports staged draft rows with per-cell editors and explicit save/cancel controls before committing.
 Saving staged edits, discarding staged edits, and selected-row deletion all use compact confirmation dialogs that count the affected rows or cells so destructive and write-heavy actions stay explicit before they run.
+
+## Database Defaults in New Rows
+
+A new row shows what the database will do with every cell you leave untouched: `(default) now()` (the database default expression read during introspection), `(auto-increment)`, `(computed)`, `NULL`, or `(required)` when the column needs a value and has no database default.
+Saving leaves untouched columns out of the `INSERT`, so the database applies its own defaults on PostgreSQL, MySQL and SQLite; Studio never fills in `""`, `0`, `false` or a 1970 date on its own, and for a required column left empty the database decides: it usually rejects the row with its own error (MySQL does in strict mode, its default; without it MySQL fills in `''` or `0`), though a trigger or domain default can still supply a value. One exception: on MySQL, Studio finds a new row by its primary key, so it refuses to save a row whose primary key is neither entered nor `AUTO_INCREMENT` before sending anything.
+An explicit `NULL` or empty string is a deliberate action at the bottom of the cell editor ("Set to …", reachable with the down arrow from the empty field), offered only where it changes the result: `NULL` on nullable columns that have a default, the empty string on text columns. Enum columns list these as choices instead: `(NULL)` on any nullable enum, plus `(default value)` or `(required)` to go back to untouched. Either way it is stored exactly as chosen; clearing what you typed returns the cell to the database default.
+Defaults that only Prisma Client applies (`@default(cuid())`, `@default(ulid())`, `@default(uuid())`, `@updatedAt`, ...) do not exist in the database, so Studio shows those columns as `(required)`.
 
 ## Operation Console and Error Visibility
 

@@ -226,10 +226,12 @@ function StudioContent() {
       : undefined) ?? BasicView;
   const hasNoAllowedView = allowedViews !== undefined && viewParam == null;
   const isNonDatabaseView = viewParam === "stream" || viewParam === "temporal";
+  const hasSidebarIntrospectionNotice = showNavigation && canView("table");
   const shouldShowStartupIntrospectionRecovery =
     !hasNoAllowedView &&
     hasDatabase &&
-    (viewParam === "table" || (!showNavigation && !isNonDatabaseView)) &&
+    (viewParam === "table" ||
+      (!hasSidebarIntrospectionNotice && !isNonDatabaseView)) &&
     activeTable == null &&
     errorState != null &&
     !hasResolvedIntrospection;
@@ -237,7 +239,7 @@ function StudioContent() {
     !hasNoAllowedView && !hasDatabase && !isNonDatabaseView;
   const hasRecoverableIntrospectionWarning =
     !hasNoAllowedView &&
-    !showNavigation &&
+    !hasSidebarIntrospectionNotice &&
     hasDatabase &&
     !isNonDatabaseView &&
     errorState != null &&

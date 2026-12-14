@@ -567,7 +567,7 @@ describe("Studio embedding options (allowedViews, chrome, onLocationChange)", ()
       container.querySelector('input[aria-label="cell-editor"]'),
     ).not.toBeNull();
 
-    // columnBadges: false alone hides key badges while keeping type labels.
+    // columnBadges: false alone hides PK/auto-increment badges while keeping type labels and required `*`.
     act(() => {
       root.render(
         <StudioContextProvider
@@ -575,11 +575,13 @@ describe("Studio embedding options (allowedViews, chrome, onLocationChange)", ()
           chrome={{ columnBadges: false }}
         >
           <DataGridHeaderCell column={ID_COLUMN} />
+          <DataGridHeaderCell column={TITLE_COLUMN} />
         </StudioContextProvider>,
       );
     });
     expect(container.querySelector('[aria-label="Primary key"]')).toBeNull();
     expect(container.querySelector('[aria-label="Auto-increment"]')).toBeNull();
+    expect(container.querySelector('[aria-label="Required"]')).not.toBeNull();
     expect(
       container.querySelector("[data-column-type-label]")?.textContent,
     ).toBe("integer");
@@ -784,6 +786,35 @@ describe("Studio embedding options (allowedViews, chrome, onLocationChange)", ()
     expect(
       container.querySelector('[data-testid="studio-no-allowed-views"]'),
     ).not.toBeNull();
+  });
+
+  it("surfaces startup introspection errors in the main pane when the sidebar Tables block is hidden", async () => {
+    const { adapter } = createTestAdapter({
+      introspect: () =>
+        Promise.resolve([
+          {
+            adapterSource: "postgresql",
+            message: "Simulated startup introspection failure",
+            name: "AdapterError",
+            query: { parameters: [], sql: "SELECT 1" },
+          },
+        ]),
+    });
+
+    // Sidebar visible, but "table" is disallowed so the Tables block (and its sidebar notice) is hidden.
+    act(() => {
+      root.render(
+        <Studio adapter={adapter} allowedViews={["schema", "sql"]} />,
+      );
+    });
+    await flushRender();
+
+    expect(
+      container.querySelector('[data-testid="studio-main-pane"]')?.textContent,
+    ).toContain("Could not load schema metadata");
+    expect(
+      container.querySelector('[data-testid="studio-main-pane"]')?.textContent,
+    ).toContain("Retry");
   });
 
   it("uses the latest allowedViews in onEvent when an in-flight introspection rejects", async () => {

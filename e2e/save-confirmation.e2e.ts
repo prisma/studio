@@ -74,7 +74,9 @@ async function insertRows(count: number) {
 async function editCells(cells: Array<[row: number, column: string]>) {
   for (const [row, column] of cells) {
     await cell(row, column).dblclick();
-    const input = page.locator('[data-studio-cell-editor="true"] input');
+    const input = page.locator(
+      '[data-studio-cell-editor="true"] :is(input, textarea)',
+    );
     await input.waitFor();
     await input.fill(`changed ${row}`);
     await page.keyboard.press("Enter");

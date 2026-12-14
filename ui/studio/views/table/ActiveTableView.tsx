@@ -2292,14 +2292,15 @@ function getSaveStagedRowsSuccessMessage(rowCount: number) {
   return `${rowCount === 1 ? "Row" : "Rows"} saved successfully`;
 }
 
-function getStagedCellCount(args: {
+export function getStagedCellCount(args: {
   stagedRows: Record<string, unknown>[];
   stagedUpdates: Array<{ changes: Record<string, unknown> }>;
 }) {
   const { stagedRows, stagedUpdates } = args;
   const stagedRowCellCount = stagedRows.reduce((count, row) => {
+    // A cell cleared back to untouched holds `undefined`: no edit.
     const draftCellCount = Object.keys(row).filter(
-      (key) => key !== STAGED_ROW_DRAFT_ID_KEY,
+      (key) => key !== STAGED_ROW_DRAFT_ID_KEY && row[key] !== undefined,
     ).length;
 
     return count + Math.max(draftCellCount, 1);

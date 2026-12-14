@@ -187,6 +187,85 @@ function shouldSuppressCellOpen(event: MouseEvent<HTMLElement>): boolean {
   return false;
 }
 
+/**
+ * Marks an editor footer action that the down arrow can reach from an empty
+ * input (see `moveFocusAmongEditorActions`).
+ */
+export const EDITOR_ACTION_ATTRIBUTE = "data-studio-editor-action";
+
+function isEditorAction(target: EventTarget | null): target is HTMLElement {
+  return (
+    target instanceof HTMLElement &&
+    target.hasAttribute(EDITOR_ACTION_ATTRIBUTE)
+  );
+}
+
+/**
+ * Keyboard route to the editor footer actions: the down arrow moves from an
+ * empty input (or a checkbox) to the first action and on to the next, and the
+ * up arrow moves back, ending on the input. Tab keeps moving between cells.
+ * Returns whether the key was handled.
+ */
+function moveFocusAmongEditorActions(
+  event: KeyboardEvent | ReactKeyboardEvent<HTMLElement>,
+): boolean {
+  if (
+    (event.key !== "ArrowDown" && event.key !== "ArrowUp") ||
+    event.altKey ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.shiftKey
+  ) {
+    return false;
+  }
+
+  const container = event.currentTarget;
+  const target = event.target;
+
+  if (!(container instanceof HTMLElement) || !(target instanceof HTMLElement)) {
+    return false;
+  }
+
+  const actions = [
+    ...container.querySelectorAll<HTMLElement>(
+      `[${EDITOR_ACTION_ATTRIBUTE}]:not(:disabled)`,
+    ),
+  ];
+
+  if (actions.length === 0) {
+    return false;
+  }
+
+  const actionIndex = actions.indexOf(target);
+
+  if (actionIndex === -1) {
+    const startsFromEmptyField =
+      ((target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement) &&
+        target.value === "") ||
+      target.getAttribute("role") === "checkbox";
+
+    if (event.key !== "ArrowDown" || !startsFromEmptyField) {
+      return false;
+    }
+
+    actions[0]!.focus();
+  } else if (event.key === "ArrowDown") {
+    actions[Math.min(actionIndex + 1, actions.length - 1)]!.focus();
+  } else if (actionIndex > 0) {
+    actions[actionIndex - 1]!.focus();
+  } else {
+    container
+      .querySelector<HTMLElement>('input, textarea, [role="checkbox"]')
+      ?.focus();
+  }
+
+  event.preventDefault();
+  event.stopPropagation();
+
+  return true;
+}
+
 export function usePopoverActions(actions: {
   /**
    * Stage the current value. Return `true` when a changed value was staged,
@@ -266,8 +345,31 @@ export function usePopoverActions(actions: {
     context?.setOpen(false);
   }, [context, onCancel]);
 
+  const isComposingKeyEvent = useComposingKeyCheck();
+
   const handleKeyDown = useCallback(
     (event: KeyboardEvent | ReactKeyboardEvent<HTMLElement>) => {
+      // While an input method (e.g. Japanese or Chinese input) is composing,
+      // Enter confirms the composition and Escape abandons it; neither may
+      // save or cancel the edit.
+      if (isComposingKeyEvent(event)) {
+        return;
+      }
+
+      if (moveFocusAmongEditorActions(event)) {
+        return;
+      }
+
+      // A focused editor action (such as "Set to NULL") handles Enter and
+      // Space itself, as a native button does.
+      if (
+        isEditorAction(event.target) &&
+        (event.key === "Enter" || event.key === " ")
+      ) {
+        event.stopPropagation();
+        return;
+      }
+
       if (
         (event.key === "Enter" || event.key === "Return") &&
         !event.shiftKey
@@ -334,10 +436,68 @@ export function usePopoverActions(actions: {
 
       onNavigate(direction);
     },
-    [handleCancel, handleSave, onNavigate],
+    [handleCancel, handleSave, isComposingKeyEvent, onNavigate],
   );
 
   return { handleCancel, handleKeyDown, handleSave };
+}
+
+/**
+ * Returns a check for whether a key belongs to the input method rather than
+ * the editor. A key does while `isComposing` is set. A key reported with
+ * keyCode 229 does only while a composition is active, or, in Apple's WebKit
+ * (Safari and every iOS browser), when it is the first key after one ended:
+ * Safari ends the composition first, then sends the Enter that confirmed it
+ * with keyCode 229 and `isComposing` false. Otherwise keyCode 229 is an
+ * ordinary key: some Android soft keyboards report it for every key, Enter
+ * included, right after the word being typed ends its composition, and that
+ * Enter must still save.
+ */
+function useComposingKeyCheck() {
+  // "ended": a composition just ended and no key has been checked since.
+  const compositionRef = useRef<"composing" | "ended" | "none">("none");
+
+  useEffect(() => {
+    const handleStart = () => {
+      compositionRef.current = "composing";
+    };
+    const handleEnd = () => {
+      compositionRef.current = "ended";
+    };
+
+    document.addEventListener("compositionstart", handleStart, true);
+    document.addEventListener("compositionend", handleEnd, true);
+
+    return () => {
+      document.removeEventListener("compositionstart", handleStart, true);
+      document.removeEventListener("compositionend", handleEnd, true);
+    };
+  }, []);
+
+  return useCallback(
+    (event: KeyboardEvent | ReactKeyboardEvent<HTMLElement>): boolean => {
+      const nativeEvent = "nativeEvent" in event ? event.nativeEvent : event;
+      const composition = compositionRef.current;
+
+      if (composition === "ended") {
+        compositionRef.current = "none";
+      }
+
+      if (nativeEvent.isComposing) {
+        return true;
+      }
+
+      if (nativeEvent.keyCode !== 229) {
+        return false;
+      }
+
+      return (
+        composition === "composing" ||
+        (composition === "ended" && navigator.vendor.startsWith("Apple"))
+      );
+    },
+    [],
+  );
 }
 
 /**

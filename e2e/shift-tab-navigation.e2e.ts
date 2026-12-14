@@ -121,7 +121,7 @@ describe("Shift+Tab in a cell editor", () => {
     await openOrganizations();
 
     await cell(3, "name").dblclick();
-    await editor().locator("input").fill("Shift Tab Edit");
+    await editor().locator(":is(input, textarea)").fill("Shift Tab Edit");
     await pressAndSettle("Shift+Tab");
 
     await expectEditorOn("3:created_at");
@@ -164,7 +164,7 @@ describe("Shift+Tab in a cell editor", () => {
     await openOrganizations();
 
     await cell(0, "id").dblclick();
-    await editor().locator("input").fill("org-shift-tab");
+    await editor().locator(":is(input, textarea)").fill("org-shift-tab");
     await pressAndSettle("Shift+Tab");
 
     expect(await editor().count()).toBe(0);
@@ -186,12 +186,14 @@ describe("Shift+Tab in a cell editor", () => {
     await cell(0, "rollout").waitFor();
 
     await cell(0, "rollout").dblclick();
-    await editor().locator("input").fill("abc");
+    await editor().locator(":is(input, textarea)").fill("abc");
     await pressAndSettle("Shift+Tab");
 
     await expectEditorOn("0:rollout");
     expect(await stagedCellCount()).toBe(0);
-    await expect(editor().locator("input").inputValue()).resolves.toBe("abc");
+    await expect(
+      editor().locator(":is(input, textarea)").inputValue(),
+    ).resolves.toBe("abc");
     await expect(
       editor()
         .locator("input")

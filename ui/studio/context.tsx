@@ -87,8 +87,8 @@ export const DATABASE_STUDIO_VIEWS: ReadonlySet<StudioView> = new Set([
 
 export interface StudioChromeOptions {
   /**
-   * Show PK, FK, auto-increment, computed, and required badges in table column
-   * headers. Defaults to `true`.
+   * Show PK, FK, auto-increment, and computed badges in table column headers
+   * (the required `*` indicator remains visible). Defaults to `true`.
    */
   columnBadges?: boolean;
   /**

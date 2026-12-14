@@ -366,6 +366,12 @@ export type SortDirection = "asc" | "desc";
 
 export class AdapterError extends Error {
   adapterSource?: string;
+  /**
+   * Set when the write is stored in the database even though the operation
+   * reports an error (for example, new rows were committed but reading them
+   * back failed). Retrying would write the same data again.
+   */
+  committed?: boolean;
   query?: Query<unknown>;
 }
 
