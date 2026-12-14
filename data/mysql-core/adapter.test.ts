@@ -399,9 +399,10 @@ describeMysql("mysql-core/adapter", () => {
 
   describe("update", () => {
     it("stores multi-line text with its line breaks exactly", async () => {
-      // PRS-1239: the cell editor now submits line breaks (including CRLF)
-      // as typed; MySQL must store them byte for byte.
-      const multiLine = "line one\r\nline two\nline three\r\n";
+      // PRS-1239: the cell editor submits line breaks as stored (LF, CRLF
+      // and a lone CR); MySQL must store them byte for byte.
+      const multiLine =
+        "\nline one\r\nline two\nline three\rline four\r\n日本 ✓\r";
       const [inserted] = await pool.query<ResultSetHeader>(
         "INSERT INTO animals (name) VALUES ('capybara')",
       );
@@ -441,11 +442,14 @@ describeMysql("mysql-core/adapter", () => {
         expect(error).toBeNull();
 
         const [rows] = await pool.query<RowDataPacket[]>(
-          "SELECT name FROM animals WHERE id = ?",
+          "SELECT name, OCTET_LENGTH(name) AS bytes FROM animals WHERE id = ?",
           [id],
         );
 
         expect(rows[0]?.name).toBe(multiLine);
+        expect(Number(rows[0]?.bytes)).toBe(
+          Buffer.byteLength(multiLine, "utf8"),
+        );
       } finally {
         await pool.query("DELETE FROM animals WHERE id = ?", [id]);
       }

@@ -266,12 +266,13 @@ export function usePopoverActions(actions: {
     context?.setOpen(false);
   }, [context, onCancel]);
 
+  const isComposingKeyEvent = useComposingKeyCheck();
+
   const handleKeyDown = useCallback(
     (event: KeyboardEvent | ReactKeyboardEvent<HTMLElement>) => {
       // While an input method (e.g. Japanese or Chinese input) is composing,
       // Enter confirms the composition and Escape abandons it; neither may
-      // save or cancel the edit. Safari reports the confirming Enter after
-      // the composition ends, so keyCode 229 is checked as well.
+      // save or cancel the edit.
       if (isComposingKeyEvent(event)) {
         return;
       }
@@ -342,18 +343,60 @@ export function usePopoverActions(actions: {
 
       onNavigate(direction);
     },
-    [handleCancel, handleSave, onNavigate],
+    [handleCancel, handleSave, isComposingKeyEvent, onNavigate],
   );
 
   return { handleCancel, handleKeyDown, handleSave };
 }
 
-function isComposingKeyEvent(
-  event: KeyboardEvent | ReactKeyboardEvent<HTMLElement>,
-): boolean {
-  const nativeEvent = "nativeEvent" in event ? event.nativeEvent : event;
+/**
+ * Returns a check for whether a key belongs to the input method rather than
+ * the editor. A key does while `isComposing` is set. A key reported with
+ * keyCode 229 does only while a composition is active, or when it is the key
+ * that ended one: Safari ends the composition first, then sends the Enter
+ * that confirmed it with keyCode 229 and `isComposing` false. Outside a
+ * composition, keyCode 229 is an ordinary key: some Android soft keyboards
+ * report it for every key, and their Enter must still save.
+ */
+function useComposingKeyCheck() {
+  // "ended": a composition just ended, until the next key comes up.
+  const compositionRef = useRef<"composing" | "ended" | "none">("none");
 
-  return nativeEvent.isComposing || nativeEvent.keyCode === 229;
+  useEffect(() => {
+    const handleStart = () => {
+      compositionRef.current = "composing";
+    };
+    const handleEnd = () => {
+      compositionRef.current = "ended";
+    };
+    const handleKeyUp = () => {
+      if (compositionRef.current === "ended") {
+        compositionRef.current = "none";
+      }
+    };
+
+    document.addEventListener("compositionstart", handleStart, true);
+    document.addEventListener("compositionend", handleEnd, true);
+    document.addEventListener("keyup", handleKeyUp, true);
+
+    return () => {
+      document.removeEventListener("compositionstart", handleStart, true);
+      document.removeEventListener("compositionend", handleEnd, true);
+      document.removeEventListener("keyup", handleKeyUp, true);
+    };
+  }, []);
+
+  return useCallback(
+    (event: KeyboardEvent | ReactKeyboardEvent<HTMLElement>): boolean => {
+      const nativeEvent = "nativeEvent" in event ? event.nativeEvent : event;
+
+      return (
+        nativeEvent.isComposing ||
+        (nativeEvent.keyCode === 229 && compositionRef.current !== "none")
+      );
+    },
+    [],
+  );
 }
 
 /**

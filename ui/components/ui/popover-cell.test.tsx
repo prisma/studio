@@ -310,6 +310,16 @@ describe("PopoverCell", () => {
 
         return defaultPrevented;
       },
+      /** Fires an input method's composition or key-up event. */
+      fire(type: "compositionend" | "compositionstart" | "keyup") {
+        act(() => {
+          input.dispatchEvent(
+            type === "keyup"
+              ? new KeyboardEvent("keyup", { bubbles: true, key: "Enter" })
+              : new CompositionEvent(type, { bubbles: true }),
+          );
+        });
+      },
       unmount: () => act(() => root.unmount()),
     };
   }
@@ -340,14 +350,40 @@ describe("PopoverCell", () => {
   });
 
   it("ignores the keyCode 229 Enter Safari sends just after a composition ends", async () => {
+    // Safari ends the composition first, then sends the Enter that confirmed
+    // it with keyCode 229 and isComposing false.
     const onSave = vi.fn(() => true);
     const editor = await renderKeyboardEditor({ onSave });
 
+    editor.fire("compositionstart");
+    editor.fire("compositionend");
     expect(editor.pressKey("Enter", { keyCode: 229 })).toBe(false);
+    editor.fire("keyup");
     expect(onSave).not.toHaveBeenCalled();
 
-    // A plain Enter afterwards saves as usual.
-    expect(editor.pressKey("Enter")).toBe(true);
+    // The next Enter saves as usual, even with keyCode 229.
+    expect(editor.pressKey("Enter", { keyCode: 229 })).toBe(true);
+    expect(onSave).toHaveBeenCalledTimes(1);
+    editor.unmount();
+  });
+
+  it("ignores a keyCode 229 Enter while a composition is active", async () => {
+    const onSave = vi.fn(() => true);
+    const editor = await renderKeyboardEditor({ onSave });
+
+    editor.fire("compositionstart");
+    expect(editor.pressKey("Enter", { keyCode: 229 })).toBe(false);
+    expect(onSave).not.toHaveBeenCalled();
+    editor.unmount();
+  });
+
+  it("saves on an Enter with keyCode 229 outside a composition", async () => {
+    // Some Android soft keyboards (Gboard among them) report keyCode 229
+    // for ordinary keys. Without a composition, that Enter must save.
+    const onSave = vi.fn(() => true);
+    const editor = await renderKeyboardEditor({ onSave });
+
+    expect(editor.pressKey("Enter", { keyCode: 229 })).toBe(true);
     expect(onSave).toHaveBeenCalledTimes(1);
     editor.unmount();
   });

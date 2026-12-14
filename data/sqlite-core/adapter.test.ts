@@ -997,9 +997,10 @@ describe("sqlite-core/adapter", () => {
     });
 
     it("stores multi-line text with its line breaks exactly", async () => {
-      // PRS-1239: the cell editor now submits line breaks (including CRLF)
-      // as typed; SQLite must store them byte for byte.
-      const multiLine = "line one\r\nline two\nline three\r\n";
+      // PRS-1239: the cell editor submits line breaks as stored (LF, CRLF
+      // and a lone CR); SQLite must store them byte for byte.
+      const multiLine =
+        "\nline one\r\nline two\nline three\rline four\r\n日本 ✓\r";
 
       database.exec('DELETE FROM "animals" WHERE "id" = 202');
       database.exec(
@@ -1025,10 +1026,13 @@ describe("sqlite-core/adapter", () => {
         expect(error).toBeNull();
 
         const stored = database
-          .prepare('SELECT "name" FROM "animals" WHERE "id" = 202')
-          .get() as { name: string };
+          .prepare(
+            'SELECT "name", length(CAST("name" AS BLOB)) AS "bytes" FROM "animals" WHERE "id" = 202',
+          )
+          .get() as { bytes: number; name: string };
 
         expect(stored.name).toBe(multiLine);
+        expect(stored.bytes).toBe(Buffer.byteLength(multiLine, "utf8"));
       } finally {
         database.exec('DELETE FROM "animals" WHERE "id" = 202');
       }

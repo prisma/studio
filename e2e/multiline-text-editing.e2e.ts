@@ -286,6 +286,21 @@ describe("editing multi-line text", () => {
     await expectStoredBody(1, `${THREE_LINES}\nLine four`);
   });
 
+  it("keeps every fast-typed character when a click outside saves", async () => {
+    // The multi-line box reads typing from its own input listener; a save
+    // straight after fast typing must still see every character.
+    await openTable();
+    await openEditor(0);
+    await moveCaretToEnd();
+    await page.keyboard.type("0123456789abcdefghijklmnopqrst");
+    await cell(2, "id").click();
+    await page.waitForTimeout(300);
+
+    expect(await stagedCellCount()).toBe(1);
+    await saveStagedRows("Save 1 row");
+    await expectStoredBody(1, `${THREE_LINES}0123456789abcdefghijklmnopqrst`);
+  });
+
   it("cancels with Escape", async () => {
     await openTable();
     await openEditor(0);
@@ -527,4 +542,122 @@ describe("editing multi-line text", () => {
     await saveStagedRows("Save 1 row");
     await expectStoredBody(3, `${SINGLE_LINE}日本`);
   });
+
+  it("saves on an Enter reported with keyCode 229 outside a composition", async () => {
+    // Some Android soft keyboards report keyCode 229 for every key. With no
+    // composition under way, their Enter must still save.
+    await openTable();
+    await openEditor(2);
+    await moveCaretToEnd();
+    await page.keyboard.type("!");
+
+    const cdp = await context.newCDPSession(page);
+    await cdp.send("Input.dispatchKeyEvent", {
+      code: "Enter",
+      key: "Enter",
+      nativeVirtualKeyCode: 229,
+      type: "rawKeyDown",
+      windowsVirtualKeyCode: 229,
+    });
+    await cdp.send("Input.dispatchKeyEvent", {
+      code: "Enter",
+      key: "Enter",
+      type: "keyUp",
+      windowsVirtualKeyCode: 13,
+    });
+    await page.waitForTimeout(300);
+
+    expect(await editor().count()).toBe(0);
+    expect(await stagedCellCount()).toBe(1);
+    await saveStagedRows("Save 1 row");
+    await expectStoredBody(3, `${SINGLE_LINE}!`);
+  });
+
+  it("does not save on a keyCode 229 Enter that comes just after a composition ends", async () => {
+    // Safari's order: the composition ends first, then the Enter that
+    // confirmed it arrives with keyCode 229 and isComposing false.
+    await openTable();
+    await openEditor(2);
+    await moveCaretToEnd();
+
+    const cdp = await context.newCDPSession(page);
+    await cdp.send("Input.imeSetComposition", {
+      selectionEnd: 3,
+      selectionStart: 3,
+      text: "にほん",
+    });
+    await cdp.send("Input.insertText", { text: "日本" });
+    await cdp.send("Input.dispatchKeyEvent", {
+      code: "Enter",
+      key: "Enter",
+      nativeVirtualKeyCode: 229,
+      type: "rawKeyDown",
+      windowsVirtualKeyCode: 229,
+    });
+    await cdp.send("Input.dispatchKeyEvent", {
+      code: "Enter",
+      key: "Enter",
+      type: "keyUp",
+      windowsVirtualKeyCode: 13,
+    });
+    await page.waitForTimeout(300);
+
+    expect(await editor().count()).toBe(1);
+    expect(await stagedCellCount()).toBe(0);
+    await expect(field().inputValue()).resolves.toBe(`${SINGLE_LINE}日本`);
+
+    await pressAndSettle("Enter");
+    await saveStagedRows("Save 1 row");
+    await expectStoredBody(3, `${SINGLE_LINE}日本`);
+  });
+
+  it("types into a 300 KB value without restyling its whole text on each keystroke", async () => {
+    // 5,000 CRLF lines. React rewrites a textarea's whole text whenever it
+    // touches the element, which cost about 16 ms of style work per
+    // keystroke here; typing should cost next to none.
+    await runSql(
+      `insert into public.${TABLE} (id, body) values (6, (select string_agg('Line ' || lpad(g::text, 5, '0') || ' of a long multi-line note, with plenty of text.', chr(13) || chr(10)) from generate_series(1, 5000) g))`,
+    );
+    await openTable();
+    await openEditor(5);
+    await page.waitForTimeout(500);
+    await moveCaretToEnd();
+
+    const cdp = await context.newCDPSession(page);
+    await cdp.send("Performance.enable");
+    const styleMs = async () => {
+      const { metrics } = await cdp.send("Performance.getMetrics");
+
+      return (
+        (metrics.find((metric) => metric.name === "RecalcStyleDuration")
+          ?.value ?? 0) * 1000
+      );
+    };
+    const keystrokes = 20;
+    const before = await styleMs();
+
+    for (let key = 0; key < keystrokes; key += 1) {
+      await page.keyboard.press("q");
+      await page.waitForTimeout(50);
+    }
+
+    await page.waitForTimeout(300);
+    const perKeystroke = ((await styleMs()) - before) / keystrokes;
+    console.info(
+      `style recalculation per keystroke: ${perKeystroke.toFixed(2)} ms`,
+    );
+    expect(perKeystroke).toBeLessThan(4);
+
+    // The edit still saves with every CRLF kept.
+    await pressAndSettle("Enter");
+    await saveStagedRows("Save 1 row");
+    const [row] = await runSql<{ crlf: number; lf: number; tail: string }>(
+      `select (length(body) - length(replace(body, chr(13) || chr(10), ''))) / 2 as crlf, length(body) - length(replace(body, chr(10), '')) as lf, right(body, 25) as tail from public.${TABLE} where id = 6`,
+    );
+    expect(row).toEqual({
+      crlf: 4999,
+      lf: 4999,
+      tail: `text.${"q".repeat(keystrokes)}`,
+    });
+  }, 60_000);
 });

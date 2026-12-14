@@ -4,7 +4,18 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Column, DataTypeGroup } from "@/data/adapter";
 
+import { normalizeLineBreaks, restoreLineBreaks } from "./line-breaks";
 import { RawInput } from "./RawInput";
+
+vi.mock("./line-breaks", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./line-breaks")>();
+
+  return {
+    ...actual,
+    normalizeLineBreaks: vi.fn(actual.normalizeLineBreaks),
+    restoreLineBreaks: vi.fn(actual.restoreLineBreaks),
+  };
+});
 
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -38,6 +49,8 @@ function createColumn(group: DataTypeGroup, name: string): Column {
 const textColumn = createColumn("string", "text");
 const uuidColumn = createColumn("raw", "uuid");
 
+const mounted: Array<() => void> = [];
+
 function renderRawInput(args: {
   column?: Column;
   initialDraft?: string;
@@ -70,15 +83,14 @@ function renderRawInput(args: {
     throw new Error("Expected an input or textarea");
   }
 
-  return {
-    cleanup() {
-      act(() => {
-        root.unmount();
-      });
-      container.remove();
-    },
-    field,
-  };
+  mounted.push(() => {
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
+  });
+
+  return { field };
 }
 
 /** Sets the field's value the way typing does, so React sees the change. */
@@ -118,7 +130,12 @@ function pressKey(
 }
 
 afterEach(() => {
+  for (const unmount of mounted.splice(0)) {
+    unmount();
+  }
+
   document.body.innerHTML = "";
+  vi.clearAllMocks();
 });
 
 describe("RawInput", () => {
@@ -126,7 +143,6 @@ describe("RawInput", () => {
     const harness = renderRawInput({ value: "one line" });
 
     expect(harness.field.tagName).toBe("TEXTAREA");
-    harness.cleanup();
   });
 
   it("keeps a single-line input for other types such as uuid", () => {
@@ -136,7 +152,6 @@ describe("RawInput", () => {
     });
 
     expect(harness.field.tagName).toBe("INPUT");
-    harness.cleanup();
   });
 
   it("uses the multi-line box for any other type whose value has a line break", () => {
@@ -149,7 +164,6 @@ describe("RawInput", () => {
 
     expect(harness.field.tagName).toBe("TEXTAREA");
     expect(harness.field.value).toBe("<a>\n  <b/>\n</a>");
-    harness.cleanup();
   });
 
   it("submits an edited multi-line value with its line breaks", () => {
@@ -165,7 +179,6 @@ describe("RawInput", () => {
     expect(onSubmit).toHaveBeenCalledExactlyOnceWith(
       "Line one\nLine two\nLine 3",
     );
-    harness.cleanup();
   });
 
   it("keeps CRLF line breaks in an edited value", () => {
@@ -178,7 +191,6 @@ describe("RawInput", () => {
     pressKey(harness.field, "Enter");
 
     expect(onSubmit).toHaveBeenCalledExactlyOnceWith("Alpha\r\nGamma");
-    harness.cleanup();
   });
 
   it("does not resubmit an unchanged CRLF value", () => {
@@ -188,7 +200,6 @@ describe("RawInput", () => {
     pressKey(harness.field, "Enter");
 
     expect(onSubmit).not.toHaveBeenCalled();
-    harness.cleanup();
   });
 
   it("does not save on Shift+Enter, which adds a line instead", () => {
@@ -201,7 +212,6 @@ describe("RawInput", () => {
 
     pressKey(harness.field, "Enter");
     expect(onSubmit).toHaveBeenCalledExactlyOnceWith("one!");
-    harness.cleanup();
   });
 
   it("submits NULL for a cleared nullable text value", () => {
@@ -212,7 +222,6 @@ describe("RawInput", () => {
     pressKey(harness.field, "Enter");
 
     expect(onSubmit).toHaveBeenCalledExactlyOnceWith(null);
-    harness.cleanup();
   });
 
   it("starts from a typed character in the multi-line box", () => {
@@ -220,6 +229,59 @@ describe("RawInput", () => {
 
     expect(harness.field.tagName).toBe("TEXTAREA");
     expect(harness.field.value).toBe("x");
-    harness.cleanup();
+  });
+
+  it("does not rewrite the textarea's text on each keystroke", () => {
+    // React writes a controlled textarea's whole text (its defaultValue, the
+    // element's text node) on every update. On a large value that restyles
+    // the field on every keystroke.
+    const value = Array.from({ length: 50 }, (_, line) => `Line ${line}`).join(
+      "\r\n",
+    );
+    const harness = renderRawInput({ value });
+    const descriptor = Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      "defaultValue",
+    )!;
+    const setDefaultValue = vi.fn((field: HTMLTextAreaElement, text: string) =>
+      descriptor.set?.call(field, text),
+    );
+    Object.defineProperty(harness.field, "defaultValue", {
+      configurable: true,
+      get(this: HTMLTextAreaElement) {
+        return descriptor.get?.call(this) as string;
+      },
+      set(this: HTMLTextAreaElement, text: string) {
+        setDefaultValue(this, text);
+      },
+    });
+
+    typeValue(harness.field, `${harness.field.value}a`);
+    typeValue(harness.field, `${harness.field.value}b`);
+    typeValue(harness.field, `${harness.field.value}c`);
+
+    expect(setDefaultValue).not.toHaveBeenCalled();
+    expect(harness.field.value).toBe(`${normalizeLineBreaks(value)}abc`);
+  });
+
+  it("works out line breaks once when it opens and on save, never while typing", () => {
+    const onSubmit = vi.fn();
+    const harness = renderRawInput({ onSubmit, value: "Alpha\r\nBeta" });
+    vi.mocked(normalizeLineBreaks).mockClear();
+
+    typeValue(harness.field, "Alpha\nBetaX");
+    typeValue(harness.field, "Alpha\nBetaXY");
+    typeValue(harness.field, "Alpha\nBetaXYZ");
+
+    expect(normalizeLineBreaks).not.toHaveBeenCalled();
+    expect(restoreLineBreaks).not.toHaveBeenCalled();
+
+    pressKey(harness.field, "Enter");
+
+    expect(restoreLineBreaks).toHaveBeenCalledExactlyOnceWith(
+      "Alpha\r\nBeta",
+      "Alpha\nBetaXYZ",
+    );
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith("Alpha\r\nBetaXYZ");
   });
 });
