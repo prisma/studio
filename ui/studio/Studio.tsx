@@ -25,6 +25,7 @@ import { SchemaView } from "./views/schema/SchemaView";
 import { SqlView } from "./views/sql/SqlView";
 import { StreamView } from "./views/stream/StreamView";
 import { ActiveTableView } from "./views/table/ActiveTableView";
+import { TemporalView } from "./views/temporal/TemporalView";
 import { BasicView, ViewProps } from "./views/View";
 
 export type StudioLaunchedEventBase = {
@@ -55,14 +56,16 @@ export type StudioOperationSuccessEventBase = {
 };
 
 export type StudioOperationEventBase =
-  StudioOperationSuccessEventBase | StudioOperationErrorEventBase;
+  | StudioOperationSuccessEventBase
+  | StudioOperationErrorEventBase;
 export type StudioOperationEvent = StudioOperationEventBase & {
   eventId: string;
   timestamp: string;
 };
 
 export type StudioEventBase =
-  StudioLaunchedEventBase | StudioOperationEventBase;
+  | StudioLaunchedEventBase
+  | StudioOperationEventBase;
 export type StudioEvent = StudioEventBase & {
   eventId: string;
   timestamp: string;
@@ -92,6 +95,7 @@ export interface StudioProps {
    */
   onThemeModeChange?: (themeMode: StudioThemeMode) => void;
   streamsUrl?: string;
+  temporalUrl?: string;
   /**
    * Custom theme configuration or CSS string from shadcn
    * Supports both parsed theme object and raw CSS string
@@ -117,6 +121,7 @@ export function Studio(props: StudioProps) {
     onEvent,
     onThemeModeChange,
     streamsUrl,
+    temporalUrl,
     theme,
     themeMode,
   } = props;
@@ -136,6 +141,7 @@ export function Studio(props: StudioProps) {
       onEvent={onEvent}
       onThemeModeChange={onThemeModeChange}
       streamsUrl={streamsUrl}
+      temporalUrl={temporalUrl}
       theme={theme}
       themeMode={themeMode}
     >
@@ -149,6 +155,7 @@ const views: Record<string, (props: ViewProps) => JSX.Element | null> = {
   table: ActiveTableView,
   queries: QueriesView,
   stream: StreamView,
+  temporal: TemporalView,
   console: ConsoleView,
   sql: SqlView,
   migrations: MigrationsView,
@@ -156,7 +163,8 @@ const views: Record<string, (props: ViewProps) => JSX.Element | null> = {
 };
 
 function StudioContent() {
-  const { hasDatabase, isNavigationOpen, streamsUrl } = useStudio();
+  const { hasDatabase, isNavigationOpen, streamsUrl, temporalUrl } =
+    useStudio();
   const {
     metadata: { activeTable },
     viewParam,
@@ -177,7 +185,7 @@ function StudioContent() {
     errorState != null &&
     !hasResolvedIntrospection;
   const shouldShowDatabaseUnavailableView =
-    !hasDatabase && viewParam !== "stream";
+    !hasDatabase && viewParam !== "stream" && viewParam !== "temporal";
 
   return (
     <div
@@ -222,6 +230,9 @@ function StudioContent() {
               ) : shouldShowDatabaseUnavailableView ? (
                 <DatabaseUnavailableView
                   hasStreamsServer={typeof streamsUrl === "string"}
+                  hasTemporalServer={
+                    typeof temporalUrl === "string" && temporalUrl.length > 0
+                  }
                 />
               ) : (
                 <View />
@@ -234,10 +245,18 @@ function StudioContent() {
   );
 }
 
-function DatabaseUnavailableView(props: { hasStreamsServer: boolean }) {
-  const description = props.hasStreamsServer
-    ? "This Studio session was started without a database URL. Select a stream from the sidebar to browse stream data."
-    : "This Studio session was started without a database URL.";
+function DatabaseUnavailableView(props: {
+  hasStreamsServer: boolean;
+  hasTemporalServer: boolean;
+}) {
+  const description =
+    props.hasStreamsServer && props.hasTemporalServer
+      ? "This Studio session was started without a database URL. Select a stream or Temporal workflow view from the sidebar."
+      : props.hasStreamsServer
+        ? "This Studio session was started without a database URL. Select a stream from the sidebar to browse stream data."
+        : props.hasTemporalServer
+          ? "This Studio session was started without a database URL. Select Workflows from the sidebar to inspect workflow executions."
+          : "This Studio session was started without a database URL.";
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">

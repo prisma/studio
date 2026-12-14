@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { existsSync, type FSWatcher, watch } from "node:fs";
 import { basename, extname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -37,6 +38,26 @@ import {
   addDemoStartupFailureHint,
   ensurePortAvailable,
 } from "./startup-diagnostics";
+import {
+  buildTemporalSessionSetCookieHeader,
+  handleTemporalBffRequest,
+  hasValidTemporalSessionCookie,
+  isTemporalBffAccessAllowed,
+  isTemporalBffRequestAuthenticated,
+  isTemporalBffSecureRequest,
+  TEMPORAL_BFF_SESSION_COOKIE,
+} from "./temporal-bff-router";
+import {
+  type DemoTemporalRuntime,
+  startDemoTemporalRuntime,
+} from "./temporal-runtime";
+
+type BunServer = {
+  requestIP(
+    request: Request,
+  ): { address: string; family?: string; port?: number } | null;
+  stop(closeActiveConnections?: boolean): void;
+};
 
 declare const Bun: {
   build(options: {
@@ -58,13 +79,11 @@ declare const Bun: {
     success: boolean;
   }>;
   serve(options: {
-    fetch(request: Request): Promise<Response> | Response;
+    fetch(request: Request, server: BunServer): Promise<Response> | Response;
     idleTimeout?: number;
     hostname?: string;
     port: number;
-  }): {
-    stop(closeActiveConnections?: boolean): void;
-  };
+  }): BunServer;
   file(path: string): {
     text(): Promise<string>;
   };
@@ -103,6 +122,11 @@ const isProduction = prebuiltAssets !== null;
 const APP_PORT =
   prebuiltAssets?.appPort ??
   Number.parseInt(process.env.STUDIO_DEMO_PORT ?? "4310", 10);
+const APP_HOST =
+  process.env.STUDIO_DEMO_HOST?.trim() ||
+  process.env.HOST?.trim() ||
+  (isProduction ? "0.0.0.0" : "127.0.0.1");
+const TEMPORAL_SESSION_SECRET = randomBytes(32).toString("hex");
 const DOCUMENT_TITLE_ENABLED = resolveDemoDocumentTitle(
   process.env.STUDIO_DEMO_DOCUMENT_TITLE,
 );
@@ -117,6 +141,7 @@ const AI_ENABLED = resolveDemoAiEnabled({
 });
 const BOOT_ID = crypto.randomUUID();
 const STREAMS_PROXY_BASE_PATH = "/api/streams";
+const TEMPORAL_PROXY_BASE_PATH = "/api/temporal";
 const CACHE_CONTROL_STATIC = isProduction
   ? "public, max-age=31536000, immutable"
   : "no-cache, no-store, must-revalidate";
@@ -165,6 +190,7 @@ let seededAt: string | null = null;
 // Stripped of credentials here, so the raw URL never reaches the browser.
 let databaseLabel: string | null = null;
 let streamsServerUrl: string | null = null;
+let temporalRuntime: DemoTemporalRuntime | null = null;
 let appScript = "";
 let appStyles = "";
 let builtAssets = new Map<string, BuiltAsset>();
@@ -179,6 +205,28 @@ let queryQueue = Promise.resolve();
 const queryInsightsStore = createDemoQueryInsightsStore();
 
 const cleanupCallbacks: Array<() => Promise<void> | void> = [];
+let cleanupPromise: Promise<void> | null = null;
+
+function runCleanupCallbacks(): Promise<void> {
+  if (cleanupPromise) {
+    return cleanupPromise;
+  }
+
+  const callbacks = cleanupCallbacks.splice(0).reverse();
+  cleanupPromise = (async () => {
+    for (const callback of callbacks) {
+      try {
+        await callback();
+      } catch (error: unknown) {
+        console.error(
+          `[demo] cleanup failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
+  })();
+
+  return cleanupPromise;
+}
 
 function createAiResponseInit(status = 200): ResponseInit {
   return {
@@ -306,6 +354,25 @@ async function main(): Promise<void> {
   });
   streamsServerUrl = runtime.streamsServerUrl;
 
+  // Bundled servers only connect to an explicitly configured external Temporal
+  // server (STUDIO_TEMPORAL_ADDRESS); local binary startup is dev-only.
+  try {
+    temporalRuntime = await startDemoTemporalRuntime({
+      allowLocal: !isProduction,
+    });
+    if (temporalRuntime) {
+      const activeTemporal = temporalRuntime;
+      cleanupCallbacks.push(() => activeTemporal.cleanup());
+      console.info(
+        activeTemporal.mode === "local"
+          ? `[demo] Temporal gRPC connected at ${activeTemporal.address} (BFF: http://localhost:${APP_PORT}${TEMPORAL_PROXY_BASE_PATH})`
+          : `[demo] Temporal gRPC endpoint configured at ${activeTemporal.address} (BFF: http://localhost:${APP_PORT}${TEMPORAL_PROXY_BASE_PATH})`,
+      );
+    }
+  } catch (error) {
+    console.warn(`[demo] Temporal runtime skipped: ${toErrorMessage(error)}`);
+  }
+
   if (prebuiltAssets) {
     appScript = prebuiltAssets.appScript;
     appStyles = prebuiltAssets.appStyles;
@@ -322,15 +389,16 @@ async function main(): Promise<void> {
   }
 
   const server = Bun.serve({
-    fetch: (request) => handleRequest(request),
-    hostname: "0.0.0.0",
+    fetch: (request, activeServer) =>
+      handleRequest(request, activeServer.requestIP(request)?.address ?? null),
+    hostname: APP_HOST,
     idleTimeout: 120,
     port: APP_PORT,
   });
   cleanupCallbacks.push(() => server.stop(true));
 
   registerDemoShutdownHandlers({
-    cleanupCallbacks,
+    cleanupCallbacks: [() => runCleanupCallbacks()],
   });
 
   console.info(`[demo] Studio demo running at http://localhost:${APP_PORT}`);
@@ -364,16 +432,69 @@ async function main(): Promise<void> {
   }
 }
 
-async function handleRequest(request: Request): Promise<Response> {
+async function handleRequest(
+  request: Request,
+  peerAddress: string | null,
+): Promise<Response> {
   const url = new URL(request.url);
+  const temporalBffToken = process.env.STUDIO_TEMPORAL_BFF_TOKEN?.trim() || "";
+  const temporalAuthRequired =
+    Boolean(temporalRuntime) && temporalBffToken.length > 0;
+  const temporalAuthed =
+    !temporalAuthRequired ||
+    isTemporalBffRequestAuthenticated(
+      request,
+      temporalBffToken,
+      TEMPORAL_SESSION_SECRET,
+    );
 
   if (url.pathname === "/") {
-    return new Response(getHtmlDocument(), {
-      headers: { "Content-Type": "text/html; charset=utf-8" },
+    if (temporalAuthRequired && !temporalAuthed) {
+      return new Response(
+        getTemporalAuthHtmlDocument(
+          url.searchParams.get("temporalAuthError") === "1",
+        ),
+        {
+          headers: {
+            "Cache-Control": "no-cache, no-store, must-revalidate",
+            "Content-Type": "text/html; charset=utf-8",
+          },
+          status: 401,
+        },
+      );
+    }
+
+    const headers = new Headers({
+      "Content-Type": "text/html; charset=utf-8",
     });
+    if (
+      temporalAuthRequired &&
+      temporalAuthed &&
+      !hasValidTemporalSessionCookie(
+        request,
+        temporalBffToken,
+        TEMPORAL_SESSION_SECRET,
+      )
+    ) {
+      const secure = isTemporalBffSecureRequest(request, url);
+      headers.set(
+        "Set-Cookie",
+        buildTemporalSessionSetCookieHeader(temporalBffToken, {
+          secure,
+          sessionSecret: TEMPORAL_SESSION_SECRET,
+        }),
+      );
+    }
+    return new Response(getHtmlDocument(), { headers });
   }
 
   if (url.pathname === "/api/config") {
+    const exposeTemporal =
+      Boolean(temporalRuntime) &&
+      (await isTemporalBffAccessAllowed(request, url, {
+        peerAddress,
+        sessionSecret: TEMPORAL_SESSION_SECRET,
+      }));
     return Response.json(
       buildDemoConfig({
         aiEnabled: AI_ENABLED,
@@ -384,7 +505,10 @@ async function handleRequest(request: Request): Promise<Response> {
         queryInsightsEnabled: postgresExecutor != null,
         seededAt,
         streamsUrl: streamsServerUrl ? STREAMS_PROXY_BASE_PATH : undefined,
+        temporalAddress: exposeTemporal ? temporalRuntime?.address : undefined,
+        temporalUrl: exposeTemporal ? TEMPORAL_PROXY_BASE_PATH : undefined,
       }),
+      { headers: { "Cache-Control": "no-store" } },
     );
   }
 
@@ -394,6 +518,29 @@ async function handleRequest(request: Request): Promise<Response> {
 
   if (url.pathname === "/api/ai") {
     return await handleAiRequest(request);
+  }
+
+  if (
+    url.pathname === TEMPORAL_PROXY_BASE_PATH ||
+    url.pathname.startsWith(`${TEMPORAL_PROXY_BASE_PATH}/`)
+  ) {
+    if (!temporalRuntime) {
+      return Response.json(
+        { error: "Temporal server is not configured for this Studio session." },
+        { status: 503 },
+      );
+    }
+    const subPath = url.pathname.slice(TEMPORAL_PROXY_BASE_PATH.length) || "/";
+    return await handleTemporalBffRequest(
+      temporalRuntime.client,
+      request,
+      subPath,
+      url,
+      {
+        peerAddress,
+        sessionSecret: TEMPORAL_SESSION_SECRET,
+      },
+    );
   }
 
   if (
@@ -773,6 +920,23 @@ async function handleStreamsProxyRequest(
     request.method === "POST" ? await request.arrayBuffer() : undefined;
 
   headers.delete("host");
+  const cookieHeader = headers.get("cookie");
+  if (cookieHeader) {
+    const filteredCookies = cookieHeader
+      .split(";")
+      .map((part) => part.trim())
+      .filter((part) => {
+        if (!part) return false;
+        const eq = part.indexOf("=");
+        const name = (eq >= 0 ? part.slice(0, eq) : part).trim();
+        return name !== TEMPORAL_BFF_SESSION_COOKIE;
+      });
+    if (filteredCookies.length > 0) {
+      headers.set("cookie", filteredCookies.join("; "));
+    } else {
+      headers.delete("cookie");
+    }
+  }
 
   const response = await fetch(upstreamUrl, {
     body,
@@ -799,6 +963,29 @@ async function runSerializedQuery<T>(runner: () => Promise<T>): Promise<T> {
     () => undefined,
   );
   return await queued;
+}
+
+function getTemporalAuthHtmlDocument(hasError: boolean): string {
+  return `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Studio Temporal Authorization</title>
+  </head>
+  <body style="margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; background: #0f172a; color: #f8fafc; font-family: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;">
+    <form method="POST" action="${TEMPORAL_PROXY_BASE_PATH}/v1/session" style="width: 100%; max-width: 380px; background: #111827; border: 1px solid #1f2937; border-radius: 10px; padding: 24px; display: flex; flex-direction: column; gap: 12px;">
+      <h1 style="margin: 0; font-size: 16px; font-weight: 600;">Authorize Temporal Workbench</h1>
+      <p style="margin: 0; font-size: 13px; color: #94a3b8;">Enter the configured <code>STUDIO_TEMPORAL_BFF_TOKEN</code> to start an authenticated same-origin Studio session.</p>
+      ${hasError ? '<p role="alert" style="margin: 0; font-size: 13px; color: #f87171;">Invalid authorization token. Please try again.</p>' : ""}
+      <label style="display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: #cbd5e1;">
+        BFF Token
+        <input type="password" name="token" required autocomplete="current-password" style="padding: 8px 10px; border-radius: 6px; border: 1px solid #334155; background: #0f172a; color: #f8fafc; font-size: 13px;" />
+      </label>
+      <button type="submit" style="padding: 8px 12px; border-radius: 6px; border: 0; background: #2563eb; color: #ffffff; font-size: 13px; font-weight: 500; cursor: pointer;">Continue</button>
+    </form>
+  </body>
+</html>`;
 }
 
 function getHtmlDocument(): string {
@@ -1070,12 +1257,13 @@ function toErrorMessage(error: unknown): string {
   return String(error);
 }
 
-void main().catch((error: unknown) => {
+void main().catch(async (error: unknown) => {
   console.error(
     `[demo] startup failed: ${addDemoStartupFailureHint({
       appPort: APP_PORT,
       errorMessage: toErrorMessage(error),
     })}`,
   );
+  await runCleanupCallbacks();
   process.exit(1);
 });
