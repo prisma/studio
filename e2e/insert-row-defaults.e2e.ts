@@ -339,4 +339,26 @@ describe("insert row database defaults", () => {
     expect(middles[0]).not.toBeNull();
     expect(new Set(middles).size).toBe(1);
   });
+
+  it("goes back to the default when an explicit NULL is typed over and erased", async () => {
+    await newPage();
+    await openTable();
+    await insertRow();
+    await insertCell("note").dblclick();
+    await editor().getByRole("button", { name: "Set to NULL" }).click();
+    await expect(insertCell("note").innerText()).resolves.toBe("NULL");
+
+    // Real input: reopen the cell, type a character, erase it, press Enter.
+    // (Reopening doesn't focus the field yet: PRS-1569.)
+    await insertCell("note").dblclick();
+    await editorField().click();
+    await page.keyboard.type("x");
+    await page.keyboard.press("Backspace");
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(200);
+
+    await expect(insertCell("note").innerText()).resolves.toBe(
+      "(default) 'hello'",
+    );
+  });
 });

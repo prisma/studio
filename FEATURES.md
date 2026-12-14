@@ -614,7 +614,7 @@ Saving staged edits, discarding staged edits, and selected-row deletion all use 
 
 A new row shows what the database will do with every cell you leave untouched: `(default) now()` (the database default expression read during introspection), `(auto-increment)`, `(computed)`, `NULL`, or `(required)` when the column needs a value and has no database default.
 Saving leaves untouched columns out of the `INSERT`, so the database applies its own defaults on PostgreSQL, MySQL and SQLite; Studio never fills in `""`, `0`, `false` or a 1970 date on its own, and a required column left empty fails with the database's error instead of being saved.
-An explicit empty string or `NULL` is a deliberate action, "Set to NULL or empty string" at the bottom of the cell editor (reachable with the down arrow from the empty field), and is stored exactly as chosen; emptying the cell again returns it to the database default.
+An explicit empty string or `NULL` is a deliberate action, "Set to NULL or empty string" at the bottom of the cell editor (reachable with the down arrow from the empty field), and is stored exactly as chosen; clearing what you typed returns the cell to the database default.
 Defaults that only Prisma Client applies (`@default(cuid())`, `@default(ulid())`, `@default(uuid())`, `@updatedAt`, ...) do not exist in the database, so Studio shows those columns as `(required)`.
 
 ## Operation Console and Error Visibility
