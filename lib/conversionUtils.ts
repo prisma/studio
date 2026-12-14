@@ -69,10 +69,16 @@ export function coerceToValue(
     // A number holds integers exactly only up to 2^53, so a bigint such as
     // 9007199254740993 would become 9007199254740992 and match a different
     // row. Larger integers keep their typed digits; the database converts
-    // that text to the column's type without rounding.
+    // that text to the column's type without rounding. SQLite REAL columns
+    // keep the number: SQLite would compare the text as an exact integer and
+    // never match the rounded float such a column stores.
     const trimmedValue = value.trim();
 
-    if (/^[+-]?\d+$/.test(trimmedValue) && !Number.isSafeInteger(parsed)) {
+    if (
+      column?.datatype.affinity !== "REAL" &&
+      /^[+-]?\d+$/.test(trimmedValue) &&
+      !Number.isSafeInteger(parsed)
+    ) {
       return trimmedValue;
     }
 

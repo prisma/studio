@@ -29,6 +29,8 @@ describe("sqlite-core bigint filtering", () => {
         (9223372036854775807, 'max'),
         (-9223372036854775808, 'min'),
         (42, '42');
+      alter table "big_rows" add column "ratio" real;
+      update "big_rows" set "ratio" = "id";
     `);
 
     const [error, introspection] = await adapter.introspect({});
@@ -44,7 +46,11 @@ describe("sqlite-core bigint filtering", () => {
     database.close();
   });
 
-  async function labelsFor(operator: FilterOperator, typed: string) {
+  async function labelsFor(
+    operator: FilterOperator,
+    typed: string,
+    column = "id",
+  ) {
     const [error, result] = await adapter.query(
       {
         filter: {
@@ -52,11 +58,11 @@ describe("sqlite-core bigint filtering", () => {
           filters: [
             {
               after: "and",
-              column: "id",
+              column,
               id: "bigint-filter",
               kind: "ColumnFilter",
               operator,
-              value: coerceToValue(table.columns.id, operator, typed),
+              value: coerceToValue(table.columns[column], operator, typed),
             },
           ],
           id: "root",
@@ -86,5 +92,15 @@ describe("sqlite-core bigint filtering", () => {
     ["<", "9007199254740993", ["42", "992", "min"]],
   ] as const)("id %s %s finds %j", async (operator, typed, labels) => {
     await expect(labelsFor(operator, typed)).resolves.toEqual(labels);
+  });
+
+  // A REAL column stores both ids as 9007199254740992.0. Like PostgreSQL and
+  // MySQL, the filter compares the typed value as a float, so it still finds
+  // the rows it found before instead of none.
+  it("ratio = 9007199254740993 on a REAL column finds the rows it holds", async () => {
+    await expect(labelsFor("=", "9007199254740993", "ratio")).resolves.toEqual([
+      "992",
+      "993",
+    ]);
   });
 });
