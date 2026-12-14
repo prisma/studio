@@ -1456,9 +1456,24 @@ export function DataGrid(props: DataGridProps) {
     [columnDatatypesById, rows, selectableColumnIds],
   );
 
-  const getSelectedClipboardText = useCallback(() => {
+  // The clipboard text getters return `null` when there is nothing to copy and
+  // a string otherwise. An empty or NULL cell is an empty string: copying it
+  // must still replace the clipboard, or the next paste uses a stale value.
+  const getSelectedClipboardText = useCallback((): string | null => {
     if (!selectionRange || rows.length === 0) {
-      return "";
+      return null;
+    }
+
+    // A range kept from an earlier, longer result can cover no rows at all.
+    // There is nothing to copy then, so leave the clipboard alone.
+    if (
+      getRangeCellCount({
+        columnCount: selectableColumnIds.length,
+        range: selectionRange,
+        rowCount: rows.length,
+      }) === 0
+    ) {
+      return null;
     }
 
     return buildClipboardText({
@@ -1470,13 +1485,13 @@ export function DataGrid(props: DataGridProps) {
   }, [columnDatatypesById, rows, selectableColumnIds, selectionRange]);
 
   const getRowClipboardText = useCallback(
-    (rowIndex: number): string => {
+    (rowIndex: number): string | null => {
       if (
         rows.length === 0 ||
         selectableColumnIds.length === 0 ||
         lastSelectableColumnIndex < 0
       ) {
-        return "";
+        return null;
       }
 
       return buildClipboardText({
@@ -1494,21 +1509,28 @@ export function DataGrid(props: DataGridProps) {
     [columnDatatypesById, lastSelectableColumnIndex, rows, selectableColumnIds],
   );
 
-  const getSelectedRowClipboardText = useCallback(() => {
+  const getSelectedRowClipboardText = useCallback((): string | null => {
     if (
       !hasRowSelection ||
       rows.length === 0 ||
       selectableColumnIds.length === 0 ||
       lastSelectableColumnIndex < 0
     ) {
-      return "";
+      return null;
     }
 
-    return table
+    const selectedRows = table
       .getRowModel()
-      .rows.filter((row) => row.getIsSelected())
-      .map((row) => getRowClipboardText(row.index))
-      .filter((text) => text.length > 0)
+      .rows.filter((row) => row.getIsSelected());
+
+    if (selectedRows.length === 0) {
+      return null;
+    }
+
+    // A row whose cells are all empty is still a line, so every value lands
+    // on its own row when pasted.
+    return selectedRows
+      .map((row) => getRowClipboardText(row.index) ?? "")
       .join("\n");
   }, [
     getRowClipboardText,
@@ -1544,9 +1566,9 @@ export function DataGrid(props: DataGridProps) {
     };
   }, [columnIndexById, focusRowIndexOffset, focusedCell, rows.length]);
 
-  const getFocusedCellClipboardText = useCallback(() => {
+  const getFocusedCellClipboardText = useCallback((): string | null => {
     if (!focusedCellCopyTarget) {
-      return "";
+      return null;
     }
 
     return getSingleCellClipboardText(
@@ -1678,13 +1700,21 @@ export function DataGrid(props: DataGridProps) {
         return;
       }
 
+      // The focused cell is only an implicit target: copy it while keyboard
+      // focus is in the grid or on nothing in particular, never while it is
+      // on another control such as a toolbar button or the sidebar.
       const text = hasRowSelection
         ? getSelectedRowClipboardText()
         : hasCellSelection
           ? getSelectedClipboardText()
-          : getFocusedCellClipboardText();
+          : isKeyboardFocusInGridOrNowhere()
+            ? getFocusedCellClipboardText()
+            : null;
 
-      if (!text) {
+      // `hasNativeTextSelection()` ignores whitespace-only selections. When
+      // the grid has only an empty value to offer, let a whitespace selection
+      // on the page win instead of replacing it with "".
+      if (text == null || (text === "" && hasAnyNativeTextSelection())) {
         return;
       }
 
@@ -3053,9 +3083,9 @@ export function DataGrid(props: DataGridProps) {
 
   const getContextMenuCopy = useCallback((): {
     cellCount: number;
-    text: string;
+    text: string | null;
   } => {
-    const nothing = { cellCount: 0, text: "" };
+    const nothing = { cellCount: 0, text: null };
 
     if (!contextMenuTarget) {
       return nothing;
@@ -3096,7 +3126,7 @@ export function DataGrid(props: DataGridProps) {
 
     if (isSelected) {
       const selectedText = getSelectedClipboardText();
-      if (selectedText) {
+      if (selectedText != null) {
         return {
           cellCount: getRangeCellCount({
             columnCount: selectableColumnIds.length,
@@ -3160,7 +3190,7 @@ export function DataGrid(props: DataGridProps) {
     setGridInteractionSuppressionWindow();
     const { cellCount, text: copyText } = getContextMenuCopy();
 
-    if (!copyText && copyText !== "") {
+    if (copyText == null) {
       return;
     }
 
@@ -3487,6 +3517,19 @@ function isEditableElement(target: EventTarget | null): boolean {
   return target.isContentEditable;
 }
 
+/**
+ * Keyboard focus is in the grid, or on no control at all (the page itself).
+ */
+function isKeyboardFocusInGridOrNowhere(): boolean {
+  const activeElement = document.activeElement;
+
+  return (
+    activeElement == null ||
+    activeElement === document.body ||
+    isKeyboardFocusInGrid()
+  );
+}
+
 function hasNativeTextSelection(): boolean {
   const selection = window.getSelection();
 
@@ -3495,6 +3538,19 @@ function hasNativeTextSelection(): boolean {
   }
 
   return selection.toString().trim().length > 0;
+}
+
+/**
+ * Like `hasNativeTextSelection()`, but counts whitespace-only selections too.
+ */
+function hasAnyNativeTextSelection(): boolean {
+  const selection = window.getSelection();
+
+  if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
+    return false;
+  }
+
+  return selection.toString().length > 0;
 }
 
 function clearNativeTextSelection(): void {
