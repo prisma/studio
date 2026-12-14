@@ -312,11 +312,13 @@ export function createMySQLAdapter(
           );
         });
 
-        // TODO: handle classic partial filter object cases (e.g. uuid) here or before requesting from adapter.
+        // MySQL has no RETURNING, so Studio reads new rows back by primary key.
+        // It can only learn a key MySQL generated for AUTO_INCREMENT columns,
+        // so other key columns must be filled in. Nothing is written.
         if (!autoincrementColumn && hasPartialFilterObjects) {
           return createMySQLAdapterError({
             error: new Error(
-              "Cannot proceed with the insertion, some rows cannot be refetched after insertion.",
+              getMissingPrimaryKeyMessage({ columns, filterObjects }),
             ),
             query: getInsertQuery(details, otherRequirements),
           });
@@ -343,9 +345,9 @@ export function createMySQLAdapter(
 
           if (refetchError) {
             return createMySQLAdapterError({
-              error: new Error(
+              error: committedError(
                 "Failed to refetch inserted rows - please refresh.",
-                { cause: refetchError },
+                refetchError,
               ),
               query,
             });
@@ -354,7 +356,89 @@ export function createMySQLAdapter(
           return [null, { rows: refetchResults, query }];
         }
 
-        // has autoincrement column - insert rows one by one and refetch, taking advantage of `insertId` if inserted row has no value for this column.
+        // Several rows: insert them in one transaction, so a row MySQL
+        // rejects (for example a NOT NULL column left empty) leaves nothing
+        // behind, and saving again after fixing it doesn't duplicate rows.
+        // Each row is then read back by its AUTO_INCREMENT value.
+        if (
+          rows.length > 1 &&
+          typeof executor.executeTransaction === "function"
+        ) {
+          const { name: autoincrementColumnName } = autoincrementColumn!;
+          const insertQueries = rows.map((row) =>
+            getInsertQuery({ rows: [row], table }, otherRequirements),
+          );
+          const transactionQuery = joinQueries(insertQueries);
+
+          const [error, results] = await executor.executeTransaction(
+            insertQueries,
+            options,
+          );
+
+          if (error) {
+            return createMySQLAdapterError({ error, query: transactionQuery });
+          }
+
+          const criteria = rows.map((row, index) => ({
+            [autoincrementColumnName]:
+              row[autoincrementColumnName] ||
+              (results[index]?.[0] as { insertId?: number } | undefined)
+                ?.insertId,
+          }));
+
+          if (
+            criteria.some((criterion) => !criterion[autoincrementColumnName])
+          ) {
+            return createMySQLAdapterError({
+              error: committedError(
+                "Could not determine value for autoincrement column to refetch inserted rows.",
+              ),
+              query: transactionQuery,
+            });
+          }
+
+          const refetchQuery = getInsertRefetchQuery(
+            {
+              criteria,
+              table: withPrimaryKey(table, autoincrementColumnName),
+            },
+            otherRequirements,
+          );
+          const query = joinSequence([transactionQuery, refetchQuery]);
+          const [refetchError, refetchResults] = await executor.execute(
+            refetchQuery,
+            options,
+          );
+
+          if (refetchError) {
+            return createMySQLAdapterError({
+              error: committedError(
+                "Failed to refetch inserted rows - please refresh.",
+                refetchError,
+              ),
+              query,
+            });
+          }
+
+          // The rows are committed. If reading them back finds a different
+          // number (a key the id is only part of, or a row deleted in the
+          // meantime), report that rather than other rows as the new ones,
+          // and say they were saved so nobody saves them again.
+          if (refetchResults.length !== rows.length) {
+            return createMySQLAdapterError({
+              error: committedError(
+                `The ${rows.length} new rows were saved, but reading them back returned ${refetchResults.length}. Refresh the table to see them.`,
+              ),
+              query,
+            });
+          }
+
+          return [null, { rows: refetchResults, query }];
+        }
+
+        // One row (or an executor without transactions): insert rows one by
+        // one and refetch, taking advantage of `insertId` if the inserted row
+        // has no value for this column.
         const results = await Promise.all(
           rows.map(async (row) => {
             const insertQuery = getInsertQuery(
@@ -387,24 +471,7 @@ export function createMySQLAdapter(
             const refetchQuery = getInsertRefetchQuery(
               {
                 criteria: [{ [autoincrementColumnName]: value }],
-                table: {
-                  ...table,
-                  // FIXME: dirty hack to mark autoincrement column as THE primary key for refetching.
-                  columns: Object.values(columns).reduce(
-                    (acc, column) => {
-                      const { name: columnName } = column;
-
-                      acc[columnName] = {
-                        ...column,
-                        pkPosition:
-                          columnName === autoincrementColumnName ? 1 : null,
-                      };
-
-                      return acc;
-                    },
-                    {} as Table["columns"],
-                  ),
-                },
+                table: withPrimaryKey(table, autoincrementColumnName),
               },
               otherRequirements,
             );
@@ -468,10 +535,20 @@ export function createMySQLAdapter(
         }
 
         if (errors.length > 0) {
+          // Show MySQL's own reason (for example "Field 'name' doesn't have a
+          // default value"), not only which rows failed.
+          if (results.length === 1) {
+            return [errors[0]![1]];
+          }
+
+          const reasons = [
+            ...new Set(errors.map(([, error]) => error.message)),
+          ].join(" ");
+
           return createMySQLAdapterError({
             error: new AggregateError(
               errors.map(([, error]) => error),
-              `Row${errors.length > 1 ? "s" : ""} ${errors.map(([index]) => index).join(", ")} could not be inserted or refetched.`,
+              `Row${errors.length > 1 ? "s" : ""} ${errors.map(([index]) => index + 1).join(", ")} could not be saved: ${reasons}`,
             ),
             query: query!,
           });
@@ -800,6 +877,61 @@ export function mockIntrospect() {
     filterOperators: FilterOperator[];
     query: Query;
   } satisfies AdapterIntrospectResult;
+}
+
+function getMissingPrimaryKeyMessage(args: {
+  columns: Table["columns"];
+  filterObjects: Record<string, unknown>[];
+}): string {
+  const { columns, filterObjects } = args;
+  const pkColumnNames = Object.values(columns)
+    .filter((column) => column.pkPosition != null)
+    .sort((a, b) => a.pkPosition! - b.pkPosition!)
+    .map((column) => column.name);
+
+  if (pkColumnNames.length === 0) {
+    return "Studio can't add rows to this MySQL table because it has no primary key to find the new rows by.";
+  }
+
+  const missing = pkColumnNames.filter((name) =>
+    filterObjects.some((filterObject) => filterObject[name] == null),
+  );
+  const names = missing.map((name) => `"${name}"`).join(", ");
+
+  return `Enter a value for ${names} before saving. Studio finds a new row by its primary key, and MySQL only reports generated keys back for AUTO_INCREMENT columns. Nothing was saved.`;
+}
+
+/**
+ * Returns the table with `columnName` as its only primary key column, so
+ * rows can be read back by their AUTO_INCREMENT value.
+ */
+function withPrimaryKey(table: Table, columnName: string): Table {
+  const columns: Table["columns"] = {};
+
+  for (const column of Object.values(table.columns)) {
+    columns[column.name] = {
+      ...column,
+      pkPosition: column.name === columnName ? 1 : null,
+    };
+  }
+
+  return { ...table, columns };
+}
+
+/**
+ * An error for a write MySQL has already committed: only reading the new rows
+ * back failed. The table view treats these rows as saved (see
+ * `AdapterError.committed`), so saving again doesn't insert them twice.
+ */
+function committedError(message: string, cause?: unknown): Error {
+  return Object.assign(new Error(message, { cause }), { committed: true });
+}
+
+function joinQueries(queries: Query<unknown>[]): Query<unknown> {
+  return {
+    parameters: queries.flatMap((query) => query.parameters),
+    sql: queries.map((query) => query.sql).join(";\n"),
+  };
 }
 
 function joinSequence(

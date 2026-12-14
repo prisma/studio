@@ -1439,7 +1439,7 @@ describe("postgres-core/dml", () => {
       expect(query).toMatchInlineSnapshot(`
         {
           "parameters": [],
-          "sql": "insert into "public"."search_types" ("id", "arr_col") values ('row_insert_inline_arr', cast(array['tag1', 'tag2', 'tag3'] as text[])) returning "id", "str_col", "dt_col", "bool_col", "enum_col", "time_col", "raw_col", "num_col", "json_col", "arr_col", cast(floor(extract(epoch from now()) * 1000) as text) as "__ps_inserted_at__"",
+          "sql": "insert into "public"."search_types" ("arr_col", "id") values (cast(array['tag1', 'tag2', 'tag3'] as text[]), 'row_insert_inline_arr') returning "id", "str_col", "dt_col", "bool_col", "enum_col", "time_col", "raw_col", "num_col", "json_col", "arr_col", cast(floor(extract(epoch from now()) * 1000) as text) as "__ps_inserted_at__"",
           "transformations": undefined,
         }
       `);
@@ -1607,6 +1607,24 @@ describe("postgres-core/dml", () => {
           visitor_count: "9007199254740993",
         },
       ]);
+    });
+
+    it("still sets an undefined change to the column default (insert-only omission, PRS-1370)", () => {
+      const tableWithDefault: Table = {
+        ...table,
+        columns: {
+          ...table.columns,
+          name: { ...table.columns.name!, defaultValue: "'hello'::text" },
+        },
+      };
+
+      const query = getUpdateQuery({
+        changes: { name: undefined, role: "admin" },
+        row: mockSelectQuery()[0],
+        table: tableWithDefault,
+      });
+
+      expect(query.sql).toContain(`set "name" = default, "role" = $1`);
     });
   });
 
