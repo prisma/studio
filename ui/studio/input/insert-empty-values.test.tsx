@@ -1,5 +1,5 @@
 import { act, type ReactElement } from "react";
-import { createRoot } from "react-dom/client";
+import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Column } from "@/data/adapter";
@@ -58,10 +58,13 @@ function createColumn(args: {
   } as Column;
 }
 
+const mountedRoots: Root[] = [];
+
 function render(element: ReactElement) {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
+  mountedRoots.push(root);
 
   act(() => {
     root.render(element);
@@ -117,6 +120,11 @@ function pressEnter(element: HTMLElement) {
 }
 
 afterEach(() => {
+  act(() => {
+    for (const root of mountedRoots.splice(0)) {
+      root.unmount();
+    }
+  });
   document.body.innerHTML = "";
 });
 
@@ -403,7 +411,7 @@ describe("insert-row editors (PRS-1370)", () => {
   });
 
   it("DateInput selects no day in an untouched required date cell", () => {
-    const harness = render(
+    render(
       <DateInput
         column={createColumn({
           format: "YYYY-MM-DD",
@@ -424,7 +432,6 @@ describe("insert-row editors (PRS-1370)", () => {
         '[aria-selected="true"], [data-selected="true"]',
       ).length,
     ).toBe(0);
-    harness.container.remove();
   });
 
   it("TimeInput submits midnight typed into an untouched required time cell", () => {
