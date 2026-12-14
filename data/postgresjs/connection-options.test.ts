@@ -699,6 +699,26 @@ describe("createPostgresJSConnectionConfig URL parsing", () => {
     }
   });
 
+  it("reads SSL file parameters with tabs, newlines and surrounding whitespace the way postgres.js does", () => {
+    const readFile = createReadFileMock({ "/certs/ca.pem": "CA-PEM" });
+
+    for (const url of [
+      "postgres://user@db.example.com/mydb?sslmode=verify-full&sslrootcert=/certs/ca.pem  ",
+      "postgres://user@db.example.com/mydb?sslmode=verify-full&sslroot\tcert=/certs/ca.pem",
+      "postgres://user@db.example.com/mydb?ssl\r\nmode=verify-full&sslrootcert=/certs/ca.pem",
+    ]) {
+      const config = createPostgresJSConnectionConfig(url, { readFile });
+      const ssl = config.options.ssl as TlsSslOptions;
+
+      expect(config.connectionString).toBe(
+        "postgres://user@db.example.com/mydb",
+      );
+      expect(ssl.ca).toBe("CA-PEM");
+      expect(ssl.rejectUnauthorized).toBe(true);
+      expect(ssl.checkServerIdentity).toBeUndefined();
+    }
+  });
+
   it("keeps the database name when a space comes before the removed query", () => {
     const readFile = createReadFileMock({ "/certs/ca.pem": "CA-PEM" });
 
