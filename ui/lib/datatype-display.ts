@@ -103,3 +103,35 @@ export function describeColumnType(
     label: formatDatatypeName(datatype),
   };
 }
+
+/** What a column type tooltip shows; see {@link getColumnTypeTooltip}. */
+export interface ColumnTypeTooltip {
+  /** The SQLite affinity line, when it differs from the declared type. */
+  affinity: string | null;
+  /** The full type, or `null` for a column with no declared type. */
+  type: string | null;
+}
+
+/**
+ * Decides whether a column's type label gets a tooltip, and what it says.
+ *
+ * A tooltip only appears when it adds something the label can't show: the
+ * affinity when it differs from the declared type (SQLite), or the full type
+ * when the label is cut off because the column is narrow (every dialect).
+ * Both go in one tooltip. A label that fits and has no differing affinity
+ * gets no tooltip.
+ */
+export function getColumnTypeTooltip(
+  description: ColumnTypeDescription,
+  isTruncated: boolean,
+): ColumnTypeTooltip | null {
+  if (description.affinity) {
+    return { affinity: description.affinity, type: description.declaredType };
+  }
+
+  if (isTruncated && description.label) {
+    return { affinity: null, type: description.label };
+  }
+
+  return null;
+}

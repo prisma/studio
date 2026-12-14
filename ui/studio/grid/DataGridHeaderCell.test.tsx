@@ -1,6 +1,6 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Column } from "../../../data/adapter";
 import { DataGridHeaderCell } from "./DataGridHeaderCell";
@@ -37,11 +37,11 @@ describe("DataGridHeaderCell", () => {
 
     const contentRow = container.querySelector("div");
     const textNodes = Array.from(container.querySelectorAll("span"));
-    const name = textNodes.find((node) =>
-      node.textContent?.includes("very_long_header_name"),
+    const name = textNodes.find(
+      (node) => node.textContent === "very_long_header_name",
     );
-    const type = textNodes.find((node) =>
-      node.textContent?.includes("character varying"),
+    const type = textNodes.find(
+      (node) => node.textContent === "character varying",
     );
 
     expect(contentRow?.className).toContain("min-w-0");
@@ -242,6 +242,188 @@ describe("DataGridHeaderCell", () => {
 
       expect(header.text).toBe("coltimestamptz");
       expect(header.openTooltip()).toBeNull();
+
+      header.cleanup();
+    });
+  });
+
+  describe("keyboard access and truncated types", () => {
+    /** Makes every type label report it is clipped, as in a narrow column. */
+    function stubTruncatedTypeLabels() {
+      vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockImplementation(
+        function (this: HTMLElement) {
+          return this.hasAttribute("data-column-type-label") ? 200 : 0;
+        },
+      );
+      vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(
+        function (this: HTMLElement) {
+          return this.hasAttribute("data-column-type-label") ? 40 : 0;
+        },
+      );
+    }
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    function render(column: Partial<Column>) {
+      const container = document.createElement("div");
+      document.body.appendChild(container);
+      const root = createRoot(container);
+
+      act(() => {
+        root.render(
+          <DataGridHeaderCell column={{ name: "col", ...column } as Column} />,
+        );
+      });
+
+      const typeLabel = container.querySelector<HTMLElement>(
+        "[data-column-type-label]",
+      )!;
+      const trigger = container.querySelector<HTMLElement>(
+        "[data-column-type-trigger]",
+      )!;
+
+      return {
+        container,
+        trigger,
+        typeLabel,
+        /** Focuses `element` and returns the open tooltip's text, if any. */
+        focus(element: HTMLElement): string | null {
+          act(() => {
+            element.focus();
+          });
+
+          return (
+            document.querySelector('[role="tooltip"]')?.textContent ?? null
+          );
+        },
+        cleanup() {
+          act(() => {
+            root.unmount();
+          });
+          container.remove();
+        },
+      };
+    }
+
+    it("makes the name and type one keyboard tab stop that opens the affinity tooltip on focus", () => {
+      const header = render({
+        datatype: { affinity: "NUMERIC", name: "datetime", schema: "main" },
+      } as Partial<Column>);
+
+      expect(header.trigger.getAttribute("tabindex")).toBe("0");
+      // The column name is part of the trigger: a cut-off type sits under
+      // the pin/sort pill on hover, but the name never does.
+      expect(header.trigger.textContent).toBe("coldatetime");
+      expect(header.focus(header.trigger)).toContain(
+        "SQLite affinity: NUMERIC",
+      );
+
+      header.cleanup();
+    });
+
+    it.each([
+      [
+        "PostgreSQL",
+        { name: "datemultirange", schema: "pg_catalog" },
+        "datemultirange",
+      ],
+      ["MySQL", { name: "varchar", schema: "shop" }, "varchar"],
+      [
+        "SQLite",
+        { affinity: "INTEGER", name: "INTEGER", schema: "main" },
+        "INTEGER",
+      ],
+    ])(
+      "shows the full type when a %s type label is truncated",
+      (_dialect, datatype, expected) => {
+        stubTruncatedTypeLabels();
+        const header = render({ datatype } as Partial<Column>);
+
+        expect(header.trigger.getAttribute("tabindex")).toBe("0");
+        expect(header.focus(header.trigger)).toBe(expected);
+
+        header.cleanup();
+      },
+    );
+
+    it.each([
+      ["PostgreSQL", { name: "int4", schema: "pg_catalog" }],
+      ["MySQL", { name: "int", schema: "shop" }],
+      ["SQLite", { affinity: "TEXT", name: "text", schema: "main" }],
+    ])(
+      "adds no tooltip and no tab stop when a %s type fits and has no differing affinity",
+      (_dialect, datatype) => {
+        const header = render({ datatype } as Partial<Column>);
+
+        expect(header.trigger.hasAttribute("tabindex")).toBe(false);
+        expect(header.focus(header.trigger)).toBeNull();
+
+        header.cleanup();
+      },
+    );
+
+    it("shows one tooltip with the declared type and affinity when a SQLite label is also truncated", () => {
+      stubTruncatedTypeLabels();
+      const header = render({
+        datatype: {
+          affinity: "TEXT",
+          name: "CHARACTER VARYING(64)",
+          schema: "main",
+        },
+      } as Partial<Column>);
+
+      const tooltip = header.focus(header.trigger);
+
+      expect(tooltip).toContain("CHARACTER VARYING(64)");
+      expect(tooltip).toContain("SQLite affinity: TEXT");
+      expect(document.querySelectorAll('[role="tooltip"]')).toHaveLength(1);
+
+      header.cleanup();
+    });
+
+    it("gives every header icon an accessible name and a keyboard tab stop", () => {
+      const header = render({
+        datatype: { name: "uuid", schema: "pg_catalog" },
+        fkColumn: "id",
+        fkSchema: "public",
+        fkTable: "accounts",
+        isAutoincrement: true,
+        isComputed: true,
+        isRequired: true,
+        pkPosition: 1,
+      } as Partial<Column>);
+
+      const icons = Array.from(
+        header.container.querySelectorAll<HTMLElement>('[role="img"]'),
+      );
+
+      expect(icons.map((icon) => icon.getAttribute("aria-label"))).toEqual([
+        "Primary key",
+        "Foreign key - references public.accounts.id",
+        "Auto-increment",
+        "Computed",
+        "Required - not nullable, computed, auto-incrementing, and has no default value",
+      ]);
+      expect(icons.every((icon) => icon.getAttribute("tabindex") === "0")).toBe(
+        true,
+      );
+      expect(header.focus(icons[0]!)).toBe("Primary key");
+
+      header.cleanup();
+    });
+
+    it("renders a type name containing markup as text", () => {
+      stubTruncatedTypeLabels();
+      const markup = '<img src=x onerror="window.__pwned=1">';
+      const header = render({
+        datatype: { name: markup, schema: "main" },
+      } as Partial<Column>);
+
+      expect(header.typeLabel.textContent).toBe(markup);
+      expect(header.focus(header.trigger)).toBe(markup);
+      expect(document.querySelector("img")).toBeNull();
 
       header.cleanup();
     });

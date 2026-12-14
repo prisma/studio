@@ -73,9 +73,22 @@ This architecture governs:
 - The datatype label next to the column name MUST come from `describeColumnType` in [`ui/lib/datatype-display.ts`](../ui/lib/datatype-display.ts); header cells MUST NOT pick between `datatype.affinity` and `datatype.name` themselves.
 - The label MUST be the declared type (`datatype.name`, via `formatDatatypeName`), rendered lowercase with CSS like every other dialect.
 - The label MUST only take the width the column name leaves over (`flex-1`, flex-basis 0), so a long declared type truncates before the column name does.
-- When a column has an affinity that differs from its declared type (SQLite: `datetime` -> `NUMERIC`), the label MUST be a standard ShadCN `Tooltip` trigger whose content shows the declared type exactly as introspected and `SQLite affinity: <AFFINITY>`. When they match (ignoring case), the label MUST NOT be a tooltip trigger.
+- Whether the type gets a tooltip, and what it says, MUST come from `getColumnTypeTooltip` in the same file. A tooltip appears only when it adds information the label can't show:
+  - the affinity differs from the declared type (SQLite: `datetime` -> `NUMERIC`): the declared type exactly as introspected plus `SQLite affinity: <AFFINITY>`;
+  - the label is cut off (every dialect, measured with `useIsTruncated` in [`ui/hooks/use-is-truncated.ts`](../ui/hooks/use-is-truncated.ts)): the full type;
+  - both: one tooltip with both lines.
+    A label that fits and has no differing affinity MUST NOT get a tooltip.
 - A column with no declared type (SQLite allows untyped columns) MUST fall back to its affinity as the label, with a tooltip saying it has no declared type.
-- Dialects that do not set `affinity` (PostgreSQL, MySQL) MUST render exactly as before. SQL view result columns set `affinity` to their inferred type name, so they get no tooltip.
+- SQL view result columns set `affinity` to their inferred type name, so they only get a tooltip when the label is cut off.
+- The column name and type together MUST be the standard ShadCN `Tooltip` trigger. A cut-off type sits at the header's right edge, where the controls pill covers it on hover, so the name is what a pointer can reach.
+- Type tooltip text comes from the database and can be any length, so it MUST wrap and clamp (`max-w-80`, `break-all`, `line-clamp-6`) and MUST be rendered as text, never as HTML.
+
+## Keyboard Access Contract
+
+- Every header detail shown in a tooltip MUST also be reachable with Tab. The key, foreign key, auto-increment, computed and required icons are tab stops with `role="img"` and an `aria-label` that matches their tooltip text, and their tooltip opens on focus.
+- The name-and-type trigger MUST be a tab stop only while it has a tooltip, so headers without hidden information add no tab stops.
+- Focus MUST be visible with a subtle inset ring (`focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring`); the header clips anything drawn outside its content.
+- Tooltips do not open on touch (Radix tooltips ignore touch by design); touch access is out of scope for header details.
 
 ## Testing Requirements
 
@@ -90,3 +103,4 @@ Changes to header controls MUST include test coverage for:
 - shrink-safe header content that clips instead of forcing width
 - sticky corner-header layering above pinned selector cells
 - declared-type labels, affinity tooltips only when the affinity differs, and the untyped-column fallback (unit tests plus `e2e/sqlite-declared-types.e2e.ts` against `pnpm demo:sqlite`)
+- full-type tooltips for cut-off labels in each dialect, no tooltip or tab stop for labels that fit, and keyboard access to every header tooltip (unit tests plus `e2e/header-type-tooltips.e2e.ts` against the Postgres demo)

@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { describeColumnType, formatDatatypeName } from "./datatype-display";
+import {
+  describeColumnType,
+  formatDatatypeName,
+  getColumnTypeTooltip,
+} from "./datatype-display";
 
 /**
  * Acceptance criteria for displaying PostgreSQL datatype aliases
@@ -137,5 +141,82 @@ describe("describeColumnType", () => {
     expect(
       describeColumnType({ affinity: "text", name: "text", schema: "sql" }),
     ).toEqual({ affinity: null, declaredType: "text", label: "text" });
+  });
+});
+
+describe("getColumnTypeTooltip", () => {
+  const sqliteDatetime = describeColumnType({
+    affinity: "NUMERIC",
+    name: "DateTime",
+    schema: "main",
+  });
+  const postgresMultirange = describeColumnType({
+    name: "datemultirange",
+    schema: "pg_catalog",
+  });
+  const mysqlVarchar = describeColumnType({ name: "varchar", schema: "shop" });
+
+  it("adds nothing when the label fits and there is no differing affinity", () => {
+    expect(getColumnTypeTooltip(postgresMultirange, false)).toBeNull();
+    expect(getColumnTypeTooltip(mysqlVarchar, false)).toBeNull();
+    expect(
+      getColumnTypeTooltip(
+        describeColumnType({
+          affinity: "INTEGER",
+          name: "integer",
+          schema: "main",
+        }),
+        false,
+      ),
+    ).toBeNull();
+  });
+
+  it("shows the full type when the label is truncated, in every dialect", () => {
+    expect(getColumnTypeTooltip(postgresMultirange, true)).toEqual({
+      affinity: null,
+      type: "datemultirange",
+    });
+    expect(getColumnTypeTooltip(mysqlVarchar, true)).toEqual({
+      affinity: null,
+      type: "varchar",
+    });
+  });
+
+  it("shows the declared type as written and the affinity when they differ", () => {
+    expect(getColumnTypeTooltip(sqliteDatetime, false)).toEqual({
+      affinity: "NUMERIC",
+      type: "DateTime",
+    });
+  });
+
+  it("shows one tooltip, not two, when the label is truncated and has an affinity", () => {
+    expect(getColumnTypeTooltip(sqliteDatetime, true)).toEqual({
+      affinity: "NUMERIC",
+      type: "DateTime",
+    });
+  });
+
+  it("says an untyped column has no declared type", () => {
+    expect(
+      getColumnTypeTooltip(
+        describeColumnType({ affinity: "BLOB", name: "", schema: "main" }),
+        false,
+      ),
+    ).toEqual({ affinity: "BLOB", type: null });
+  });
+
+  it("uses the label shown in the header for Postgres catalog aliases", () => {
+    expect(
+      getColumnTypeTooltip(
+        describeColumnType({
+          name: "timestamptz",
+          schema: "pg_catalog",
+        }),
+        true,
+      ),
+    ).toEqual({
+      affinity: null,
+      type: formatDatatypeName({ name: "timestamptz", schema: "pg_catalog" }),
+    });
   });
 });
