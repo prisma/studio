@@ -47,7 +47,7 @@ It deliberately excludes:
   - The standard ShadCN `Popover` primitive does not provide that interaction contract by itself.
 - Editor footer actions:
   - [`ui/studio/input/InputActions.tsx`](../ui/studio/input/InputActions.tsx) and, in insert-row drafts, [`ui/studio/input/insert-empty-value.tsx`](../ui/studio/input/insert-empty-value.tsx) (`Set to NULL`, `Set to empty string`).
-  - They are compact text buttons in the editor footer, next to the `Esc` hint, because a full ShadCN `Button` row would make every cell popover taller. They stay native `<button>` elements. The insert-row actions carry a `↓` hint: the down arrow moves focus from the empty input to them (`usePopoverActions`), because Tab is taken by cell navigation.
+  - They are compact text buttons in the editor footer, next to the `Esc` hint, because a full ShadCN `Button` row would make every cell popover taller. They stay native `<button>` elements. The footer is one row: `Esc Cancel changes` on the left, the insert-row actions on the right as one short sentence, `↓ Set to NULL or empty string`, where only the value words are buttons (named in full, `Set to NULL`, for assistive technology). The `↓` hint says the down arrow moves focus from the empty field to them (`usePopoverActions`), because Tab is taken by cell navigation.
 
 ### Inline Filter Pills
 
