@@ -35,7 +35,10 @@ export function DefaultValueCell(props: DefaultValueCellProps) {
         <TooltipContent side="bottom" className="max-w-sm text-xs">
           <p>The database fills this in when the row is saved:</p>
           <code className="break-all font-mono">
-            {truncate(expression, MAX_TOOLTIP_EXPRESSION_LENGTH)}
+            {truncate(
+              getExactDefaultExpression(props.defaultValue),
+              MAX_TOOLTIP_EXPRESSION_LENGTH,
+            )}
           </code>
         </TooltipContent>
       </Tooltip>
@@ -81,6 +84,15 @@ export function formatDefaultExpression(defaultValue: string): string {
   const literalWithCast = /^('(?:[^']|'')*')::[\w ."[\]]+$/.exec(defaultValue);
 
   return literalWithCast ? literalWithCast[1]! : defaultValue;
+}
+
+/**
+ * The default exactly as the database reports it, for the tooltip, so an
+ * engineer can see the full expression (cast included) in one hover. Only an
+ * empty default is shown as `''`, so it isn't blank.
+ */
+export function getExactDefaultExpression(defaultValue: string): string {
+  return defaultValue === "" ? "''" : defaultValue;
 }
 
 function truncate(text: string, maxLength: number): string {

@@ -338,6 +338,19 @@ describe("insert row database defaults", () => {
 
     expect(middles[0]).not.toBeNull();
     expect(new Set(middles).size).toBe(1);
+
+    // Editors without those actions keep the two-column footer, which also
+    // sets the editor's width: the same as before for every other editor.
+    await page.keyboard.press("Escape");
+    await insertCell("weight").dblclick();
+    await editor().waitFor();
+    const footerDisplay = await editor()
+      .getByRole("button", { name: /Cancel changes/ })
+      .evaluate(
+        (button) =>
+          getComputedStyle(button.parentElement!.parentElement!).display,
+      );
+    expect(footerDisplay).toBe("grid");
   });
 
   it("goes back to the default when an explicit NULL is typed over and erased", async () => {

@@ -358,7 +358,7 @@ export function createMySQLAdapter(
 
         // Several rows: insert them in one transaction, so a row MySQL
         // rejects (for example a NOT NULL column left empty) leaves nothing
-        // behind and saving again cannot duplicate the rows that went in.
+        // behind, and saving again after fixing it doesn't duplicate rows.
         // Each row is then read back by its AUTO_INCREMENT value.
         if (
           rows.length > 1 &&

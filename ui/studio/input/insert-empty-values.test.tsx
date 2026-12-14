@@ -696,6 +696,33 @@ describe("insert-row editors (PRS-1370)", () => {
       };
     };
 
+    it("EnumInput lets a required enum with no default go back to untouched in the insert row", () => {
+      const onSubmit = vi.fn();
+      const harness = render(
+        <EnumInput
+          column={enumColumn({ nullable: false })}
+          context="insert"
+          onSubmit={onSubmit}
+          options={["User", "Admin"]}
+          readonly={false}
+          showSaveAction={false}
+          value="Admin"
+        />,
+      );
+      const untouched = [...harness.container.querySelectorAll("button")].find(
+        (button) => button.textContent === "(required)",
+      );
+
+      expect(untouched).toBeDefined();
+
+      act(() => {
+        untouched!.click();
+      });
+      pressEnter(untouched!);
+
+      expect(onSubmit).toHaveBeenCalledWith(undefined);
+    });
+
     it("EnumInput calls an untouched required enum with no default required, not default", () => {
       const harness = render(
         <EnumInput

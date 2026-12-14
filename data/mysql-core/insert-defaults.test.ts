@@ -20,7 +20,7 @@ describeMysql("mysql-core insert defaults", () => {
   const tables = [
     "insert_defaults_demo",
     "insert_required_types_demo",
-    "UserRole",
+    "insert_userrole_demo",
     "insert_hostile_demo",
     "insert_atomic_demo",
   ];
@@ -62,12 +62,12 @@ describeMysql("mysql-core insert defaults", () => {
     // it on MySQL. \`@default(ulid())\` lives only in Prisma Client, so the
     // database has no default for \`id\`.
     await pool.query(`
-      CREATE TABLE \`UserRole\` (
+      CREATE TABLE \`insert_userrole_demo\` (
         \`id\` VARCHAR(191) NOT NULL,
         \`weight\` INT NOT NULL DEFAULT 0,
         \`name\` ENUM('User', 'Admin') NOT NULL,
         \`displayName\` VARCHAR(191) NOT NULL,
-        UNIQUE INDEX \`UserRole_name_key\`(\`name\`),
+        UNIQUE INDEX \`insert_userrole_demo_name_key\`(\`name\`),
         PRIMARY KEY (\`id\`)
       )
     `);
@@ -222,16 +222,16 @@ describeMysql("mysql-core insert defaults", () => {
   });
 
   it("reporter's table: fails clearly instead of storing an empty displayName", async () => {
-    const [error] = await insert("UserRole", [
+    const [error] = await insert("insert_userrole_demo", [
       { id: "01JTESTULID0000000000000000", name: "User" },
     ]);
 
     expect(error?.message).toMatch(/displayName/);
-    expect(await count("UserRole")).toBe(0);
+    expect(await count("insert_userrole_demo")).toBe(0);
   });
 
   it("reporter's table: applies weight's default and keeps an explicit empty displayName", async () => {
-    const [error, result] = await insert("UserRole", [
+    const [error, result] = await insert("insert_userrole_demo", [
       { displayName: "", id: "01JTESTULID0000000000000001", name: "Admin" },
     ]);
 
@@ -244,12 +244,12 @@ describeMysql("mysql-core insert defaults", () => {
   });
 
   it("reporter's table: names the primary key column when it is left empty", async () => {
-    const [error] = await insert("UserRole", [
+    const [error] = await insert("insert_userrole_demo", [
       { displayName: "Users", name: "User" },
     ]);
 
     expect(error?.message).toMatch(/"id"/);
-    expect(await count("UserRole")).toBe(1);
+    expect(await count("insert_userrole_demo")).toBe(1);
   });
 
   it("does not invent '', 0, false, 1970 or {} for required columns left empty", async () => {

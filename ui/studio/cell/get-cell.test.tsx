@@ -1,9 +1,13 @@
 import type { Cell as TableCell } from "@tanstack/react-table";
 import { act } from "react";
-import { createRoot } from "react-dom/client";
+import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
 
 import type { Column } from "../../../data/adapter";
+import {
+  formatDefaultExpression,
+  getExactDefaultExpression,
+} from "./DefaultValueCell";
 import { getCell } from "./get-cell";
 
 (
@@ -188,24 +192,27 @@ describe("getCell", () => {
   });
 
   describe("untouched cells in the insert row (PRS-1370)", () => {
+    const mountedRoots: Root[] = [];
+
+    afterEach(() => {
+      act(() => {
+        for (const root of mountedRoots.splice(0)) {
+          root.unmount();
+        }
+      });
+    });
+
     function renderUntouched(column: Column) {
       const container = document.createElement("div");
       document.body.appendChild(container);
       const root = createRoot(container);
+      mountedRoots.push(root);
 
       act(() => {
         root.render(<>{getCell({ cell: createCell(undefined), column })}</>);
       });
 
-      return {
-        cleanup() {
-          act(() => {
-            root.unmount();
-          });
-          container.remove();
-        },
-        container,
-      };
+      return { container };
     }
 
     it.each([
@@ -222,8 +229,6 @@ describe("getCell", () => {
         );
 
         expect(harness.container.textContent).toBe("(required)");
-
-        harness.cleanup();
       },
     );
 
@@ -238,8 +243,6 @@ describe("getCell", () => {
       );
 
       expect(harness.container.textContent).toBe("(default) now()");
-
-      harness.cleanup();
     });
 
     it("shows a Postgres literal default without its type cast", () => {
@@ -253,8 +256,6 @@ describe("getCell", () => {
       );
 
       expect(harness.container.textContent).toBe("(default) 'User'");
-
-      harness.cleanup();
     });
 
     it("shows an empty-string default as '' instead of nothing (MySQL reports it unquoted)", () => {
@@ -268,8 +269,6 @@ describe("getCell", () => {
       );
 
       expect(harness.container.textContent).toBe("(default) ''");
-
-      harness.cleanup();
     });
 
     it("renders a hostile default expression as plain text", () => {
@@ -286,8 +285,6 @@ describe("getCell", () => {
       expect(harness.container.textContent).toBe(
         "(default) '<img src=x onerror=alert(1)>'",
       );
-
-      harness.cleanup();
     });
 
     it("shortens a very long default expression", () => {
@@ -302,8 +299,12 @@ describe("getCell", () => {
 
       expect(harness.container.textContent.length).toBeLessThan(200);
       expect(harness.container.textContent).toMatch(/…$/);
+    });
 
-      harness.cleanup();
+    it("keeps the exact expression for the tooltip, cast included", () => {
+      expect(formatDefaultExpression("'-1'::integer")).toBe("'-1'");
+      expect(getExactDefaultExpression("'-1'::integer")).toBe("'-1'::integer");
+      expect(getExactDefaultExpression("")).toBe("''");
     });
 
     it("shows NULL for a nullable column with no default", () => {
@@ -312,8 +313,6 @@ describe("getCell", () => {
       );
 
       expect(harness.container.textContent).toBe("NULL");
-
-      harness.cleanup();
     });
   });
 });
