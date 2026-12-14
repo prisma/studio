@@ -2,15 +2,9 @@ import { Cell } from "@tanstack/react-table";
 import { isObjectType } from "remeda";
 
 import type { Column } from "../../../data/adapter";
-import {
-  DEFAULT_ARRAY_DISPLAY,
-  DEFAULT_BOOLEAN,
-  DEFAULT_JSON,
-  DEFAULT_NUMERIC,
-  getDate0,
-} from "../../../data/defaults";
+import { DEFAULT_ARRAY_DISPLAY, DEFAULT_JSON } from "../../../data/defaults";
 import { BYTES_DISPLAY_LIMIT, formatBytesAsHex } from "../../lib/format-bytes";
-import { DefaultValueCell } from "./DefaultValueCell";
+import { DefaultValueCell, RequiredValueCell } from "./DefaultValueCell";
 import { HighlightSearchMatch } from "./highlight-search-match";
 import { StringCell } from "./StringCell";
 
@@ -22,11 +16,14 @@ export interface GetCellProps {
 
 export function getCell(props: GetCellProps) {
   const { cell, column, searchTerm } = props;
-  const { datatype, defaultValue, fkColumn, nullable } = column;
-  const { format, group, isArray } = datatype;
+  const { datatype, defaultValue, nullable } = column;
+  const { group, isArray } = datatype;
 
   const value = cell.getValue();
 
+  // `undefined` only appears in the insert row, for a cell the user has not
+  // touched. Studio leaves such a column out of the INSERT, so show what the
+  // database will do with it, never a value Studio would invent.
   if (value === undefined) {
     if (defaultValue != null) {
       return <DefaultValueCell defaultValue={defaultValue} />;
@@ -36,41 +33,7 @@ export function getCell(props: GetCellProps) {
       return <NullCell />;
     }
 
-    // we don't attempt to input anything for foreign keys, as it'll probably fail
-    // due to referential integrity checks!
-    if (fkColumn) {
-      return null;
-    }
-
-    if (isArray) {
-      return (
-        <span className="text-muted-foreground">{DEFAULT_ARRAY_DISPLAY}</span>
-      );
-    }
-
-    if (group === "string") {
-      return <EmptyStringCell />;
-    }
-
-    if (group === "numeric") {
-      return <span className="text-muted-foreground">{DEFAULT_NUMERIC}</span>;
-    }
-
-    if ((group === "datetime" || group === "time") && format) {
-      return <span className="text-muted-foreground">{getDate0(format)}</span>;
-    }
-
-    if (group === "boolean") {
-      return (
-        <span className="text-muted-foreground">{String(DEFAULT_BOOLEAN)}</span>
-      );
-    }
-
-    if (group === "json") {
-      return <span className="text-muted-foreground">{DEFAULT_JSON}</span>;
-    }
-
-    return null;
+    return <RequiredValueCell />;
   }
 
   if (value === null) {

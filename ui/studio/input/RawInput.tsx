@@ -14,6 +14,7 @@ import { usePopoverActions } from "../../components/ui/popover-cell";
 import { Textarea } from "../../components/ui/textarea";
 import type { CellEditNavigationDirection } from "./get-input";
 import { InputActions } from "./InputActions";
+import { InsertExplicitValueActions } from "./insert-empty-value";
 import {
   hasLineBreak,
   normalizeLineBreaks,
@@ -74,12 +75,10 @@ export function RawInput(props: RawInputProps) {
     () => normalizeLineBreaks(valueAsString),
     [valueAsString],
   );
-  const emptyValue =
-    context === "insert" && defaultValue != null
-      ? undefined
-      : nullable
-        ? null
-        : "";
+  // In the insert row an emptied cell goes back to untouched: the database
+  // decides (default, NULL or an error). An empty string is an explicit
+  // action there (see `InsertExplicitValueActions`).
+  const emptyValue = context === "insert" ? undefined : nullable ? null : "";
 
   // Text edits in a multi-line box. Other types (uuid, inet, ...) keep a
   // single-line input unless their value already has a line break, which a
@@ -95,6 +94,14 @@ export function RawInput(props: RawInputProps) {
     setValue,
     value: inputValue,
   } = useInput({ initialValue });
+  // An explicit empty string or NULL shows as an empty field. Emptying it
+  // after an edit returns the insert cell to untouched; confirming it
+  // without an edit keeps the explicit value.
+  const editedRef = useRef(initialDraft !== undefined);
+  const handleChange: typeof handleOnChange = (event) => {
+    editedRef.current = true;
+    handleOnChange(event);
+  };
   // Where the caret goes when the editor opens. After a typed first
   // character, at the end, so the next keystrokes add to it. In a value that
   // has line breaks, also at the end, so a stray keystroke can't replace a
@@ -142,6 +149,7 @@ export function RawInput(props: RawInputProps) {
     const handleInput = (event: Event) => {
       // See MultilineField: React must not see this event.
       event.stopPropagation();
+      editedRef.current = true;
       setValue(textarea.value);
     };
 
@@ -184,7 +192,13 @@ export function RawInput(props: RawInputProps) {
   const { handleSave, handleCancel, handleKeyDown } = usePopoverActions({
     onNavigate,
     onSave: () => {
-      if (inputValue !== normalizedValue) {
+      const clearsExplicitValue =
+        context === "insert" &&
+        value !== undefined &&
+        !inputValue &&
+        editedRef.current;
+
+      if (inputValue !== normalizedValue || clearsExplicitValue) {
         onSubmit(
           !inputValue
             ? emptyValue
@@ -216,7 +230,7 @@ export function RawInput(props: RawInputProps) {
           aria-required={isRequired}
           className={`${FIELD_CLASS_NAME} cell-input-leading`}
           disabled={readonly}
-          onChange={handleOnChange}
+          onChange={handleChange}
           onFocus={handleFocus}
           required={isRequired}
           type="text"
@@ -229,11 +243,22 @@ export function RawInput(props: RawInputProps) {
         onSave={handleSave}
         saveText={
           !inputValue
-            ? `Set to ${emptyValue === null ? "NULL" : emptyValue === undefined ? "default value" : emptyValue === "" ? "empty string" : emptyValue}`
+            ? `Set to ${emptyValue === null ? "NULL" : emptyValue === undefined ? (defaultValue != null ? "default value" : "untouched") : emptyValue === "" ? "empty string" : emptyValue}`
             : undefined
         }
         showSave={showSaveAction}
-      />
+      >
+        {!inputValue ? (
+          <InsertExplicitValueActions
+            allowEmptyString={column.datatype.group === "string"}
+            column={column}
+            context={context}
+            disabled={readonly}
+            onSubmit={onSubmit}
+            value={value}
+          />
+        ) : null}
+      </InputActions>
     </div>
   );
 }

@@ -107,6 +107,7 @@ Required semantics:
 - `Cmd/Ctrl` + arrow keys stage the current value and move editing into the adjacent editable cell in that direction when one exists.
 - Pointer/focus dismissal outside the editor MUST stage the current value before the popover closes when the input changed.
 - Escape triggers cancel.
+- Editor footer actions marked with `EDITOR_ACTION_ATTRIBUTE` (the insert row's `Set to NULL` and `Set to empty string`) MUST be reachable without a mouse. The down arrow (no modifiers) moves focus from an empty input, textarea or checkbox to the first action and on to the next; the up arrow moves back, ending on the input. A focused action handles `Enter` and `Space` itself, like a native button, and `Escape` still cancels. Tab keeps its cell-navigation behavior, so filling a row with Tab is unchanged.
 - The inline editor popover MUST keep the cancel action but MUST NOT expose a per-cell save button once table-level staging is enabled.
 - Staging should only submit when value changed according to component rules.
 - Empty value semantics (`NULL`, default, empty string) MUST be explicit and type-aware per input component.
@@ -143,6 +144,17 @@ Existing-row cell edits MUST stage into table-scoped UI state before persistence
 - Discarding staged edits MUST be a table-level confirmation flow that counts affected staged cells before the staged rows and staged updates are cleared.
 
 For bulk paste, value coercion is handled in table view before invoking update mutations.
+
+## Insert-Row Defaults Contract
+
+Studio never invents a value for a column the user did not touch in an insert-row draft (PRS-1370):
+
+- An untouched draft cell holds `undefined`. `getCell` MUST render it as what the database will do: `(default) <expression>` when `column.defaultValue` is set (`DefaultValueCell`, expression shortened and rendered as text), `NULL` when the column is nullable, otherwise `(required)` (`RequiredValueCell`). It MUST NOT render a placeholder value (`(empty string)`, `0`, `false`, `Date(0)`, `{}`).
+- Insert-context editors MUST start an untouched cell empty (`prefillsRequiredPlaceholder` is false for `context === "insert"`), and emptying a cell MUST submit `undefined`, which returns it to untouched. That includes a cell holding an explicit `NULL` or `""`, which also shows as an empty input: emptying it after an edit submits `undefined`, while confirming it without an edit keeps the explicit value. Explicit `NULL` (nullable columns with a default) and explicit `""` (text editors) are separate actions (`InsertExplicitValueActions`, which hides an action that would not change the value and offers `""` only for `string` columns). `EnumInput` offers explicit `(NULL)` (nullable columns) and an untouched choice labelled `(default value)` or `(required)` (columns with a default, or NOT NULL), so a picked value can be taken back. Editors MUST label an untouched cell with what the database will do (`describeUntouchedInsertValue`: `(default value)`, `NULL` or `(required)`), and an explicit `NULL` as `NULL`.
+- `applyTransformations({ context: "insert" })` MUST leave `undefined` values out of the statement and send every other value as entered: `null` is `NULL` and `""` is `""`. It MUST NOT add values for required columns. Update and filter paths keep their own empty-value rules (an `undefined` update change still sets the column to `DEFAULT`).
+- Dialects without a `DEFAULT` keyword inside `VALUES` (SQLite) MUST NOT combine rows that touch different columns into one statement: `getInsertQueries` splits rows into runs with the same touched columns (one statement each, run in one transaction; when the executor has no `executeTransaction`, a save that needs several statements MUST be refused with nothing written) and writes an untouched row with `DEFAULT VALUES`.
+- MySQL has no `RETURNING`, so it reads new rows back by primary key. A row whose primary key is neither entered nor `AUTO_INCREMENT` MUST be rejected before anything is written, with a message naming the key column. Rows whose keys are all entered go in as one multi-row `INSERT`. Several rows on an `AUTO_INCREMENT` table MUST be inserted in one transaction (`executeTransaction`) and read back by their generated values afterwards, so a row MySQL rejects leaves nothing behind. An executor without `executeTransaction` still inserts such rows one by one, as before. An error raised after the rows are committed (reading them back failed or returned another number of rows) MUST set `AdapterError.committed`; `useActiveTableInsert` then resolves instead of throwing, so the new-row drafts are cleared and the rows are read again, rather than staying staged for a second insert.
+- Defaults that only Prisma Client applies are invisible to introspection; such columns show as `(required)`.
 
 Do not call adapter persistence methods directly from input components.
 

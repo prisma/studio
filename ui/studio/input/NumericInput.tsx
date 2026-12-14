@@ -6,6 +6,10 @@ import { Label } from "../../components/ui/label";
 import { usePopoverActions } from "../../components/ui/popover-cell";
 import type { CellEditNavigationDirection } from "./get-input";
 import { InputActions } from "./InputActions";
+import {
+  InsertExplicitValueActions,
+  prefillsRequiredPlaceholder,
+} from "./insert-empty-value";
 import { useInput } from "./use-input";
 
 // `\d+\.?\d*` would let `\d+` and `\d*` divide the same digits between
@@ -85,25 +89,21 @@ export function NumericInput(props: NumericInputProps) {
     showSaveAction,
     value,
   } = props;
-  const { defaultValue, fkColumn, isRequired } = column;
+  const { isRequired } = column;
+  const prefill = prefillsRequiredPlaceholder(column, context);
 
   const valueAsString =
-    value == null
-      ? isRequired && !fkColumn
-        ? String(DEFAULT_NUMERIC)
-        : ""
-      : String(value);
-  const emptyValue =
-    context === "insert" && defaultValue != null
-      ? undefined
-      : isRequired && !fkColumn
-        ? 0
-        : null;
+    value == null ? (prefill ? String(DEFAULT_NUMERIC) : "") : String(value);
+  const emptyValue = context === "insert" ? undefined : prefill ? 0 : null;
 
   const { setValue: setCurrentValue, value: currentValue } = useInput({
     initialValue: initialDraft ?? valueAsString,
   });
   const [validationError, setValidationError] = useState<string | null>(null);
+  // An explicit NULL shows as an empty input. Emptying it after an edit
+  // returns the insert cell to untouched; confirming it without an edit
+  // keeps the NULL.
+  const editedRef = useRef(initialDraft !== undefined);
   // A typed first character opens the editor; keep the caret after it so
   // the next keystrokes add to it instead of replacing the selected text.
   const keepCaretAfterDraftRef = useRef(initialDraft !== undefined);
@@ -124,11 +124,15 @@ export function NumericInput(props: NumericInputProps) {
     onNavigate,
     onSave: () => {
       const currentValueForComparison =
-        !currentValue && isRequired && !fkColumn
-          ? String(DEFAULT_NUMERIC)
-          : currentValue;
+        !currentValue && prefill ? String(DEFAULT_NUMERIC) : currentValue;
 
-      if (currentValueForComparison !== valueAsString) {
+      const clearsExplicitValue =
+        context === "insert" &&
+        value !== undefined &&
+        currentValue === "" &&
+        editedRef.current;
+
+      if (currentValueForComparison !== valueAsString || clearsExplicitValue) {
         if (currentValue === "") {
           onSubmit(emptyValue);
 
@@ -204,6 +208,7 @@ export function NumericInput(props: NumericInputProps) {
           inputMode="numeric"
           lang="en_EN"
           onChange={(event) => {
+            editedRef.current = true;
             setCurrentValue(event.target.value);
             setValidationError(null);
           }}
@@ -234,7 +239,17 @@ export function NumericInput(props: NumericInputProps) {
             : undefined
         }
         showSave={showSaveAction}
-      />
+      >
+        {currentValue === "" ? (
+          <InsertExplicitValueActions
+            column={column}
+            context={context}
+            disabled={readonly}
+            value={value}
+            onSubmit={onSubmit}
+          />
+        ) : null}
+      </InputActions>
     </div>
   );
 }

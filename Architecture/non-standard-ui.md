@@ -45,6 +45,9 @@ It deliberately excludes:
 - Why it stays non-standard:
   - Cell editing needs spreadsheet-specific behavior: commit on click-away, close on `Enter`/`Esc`, directional keyboard navigation, and tight sizing against the underlying grid cell.
   - The standard ShadCN `Popover` primitive does not provide that interaction contract by itself.
+- Editor footer actions:
+  - [`ui/studio/input/InputActions.tsx`](../ui/studio/input/InputActions.tsx) and, in insert-row drafts, [`ui/studio/input/insert-empty-value.tsx`](../ui/studio/input/insert-empty-value.tsx) (`Set to NULL`, `Set to empty string`).
+  - They are compact text buttons in the editor footer, next to the `Esc` hint, because a full ShadCN `Button` row would make every cell popover taller. They stay native `<button>` elements. The footer keeps its two equal columns (they set the editor's width), except when it holds insert-row actions: then it is one row (a CSS `:has()` rule on `data-studio-editor-action`), `Esc Cancel changes` on the left and the actions on the right as one short sentence, `↓ Set to NULL or empty string`, where only the value words are buttons (named in full, `Set to NULL`, for assistive technology). The `↓` hint says the down arrow moves focus from the empty field to them (`usePopoverActions`), because Tab is taken by cell navigation.
 
 ### Inline Filter Pills
 
@@ -456,6 +459,19 @@ These are the current high-signal places where Studio is bypassing a plausible s
   - The label names the connected database but has no action, since Studio cannot switch databases. A `Button` trigger made screen readers announce a control that does nothing.
   - The trigger is the plain-text name under the `Database` heading (`tabIndex={0}`, no role) so keyboard users can still open the tooltip with the full cleaned label when it truncates, while screen readers read the full text without focusing it. It marks Enter, F2 and arrow keys as handled so the table view's page-wide grid keys skip them while it has focus.
   - Its `tabIndex` and `onKeyDown` carry justified disables for `jsx-a11y/no-noninteractive-tabindex` and `jsx-a11y/no-static-element-interactions`: both rules' fixes (a native control or an interactive role) would announce an action that doesn't exist.
+- Required internals:
+  - `Tooltip`, `TooltipTrigger`, `TooltipContent`, `TooltipProvider`
+
+### Grid Header Detail Tooltips
+
+- Canonical component:
+  - `DataGridHeaderCell` in [`ui/studio/grid/DataGridHeaderCell.tsx`](../ui/studio/grid/DataGridHeaderCell.tsx)
+- Closest standard ShadCN alternative:
+  - `Tooltip` with a `Button` as its trigger
+- Why it stays non-standard:
+  - The key, foreign key, auto-increment, computed and required icons and the column name and type are information, not actions. A `Button` trigger would make screen readers announce controls that do nothing, inside a header cell that is already a drag handle.
+  - The icons are `role="img"` with a short `aria-label` and `tabIndex={0}`, and the name-and-type text gets `tabIndex={0}` only while it has a tooltip (a cut-off type or name, or a differing SQLite affinity), so keyboard users can open the same tooltips a pointer can. Both carry justified disables for `jsx-a11y/no-noninteractive-tabindex`: the rule's fix (a native control or an interactive role) would announce an action that doesn't exist.
+  - Escape that closes one of their tooltips (focused or hovered) only dismisses it: the grid's page-wide Escape handler skips it, so the cell selection stays, and the key still reaches dnd-kit so a column drag started on a trigger cancels. Other grid keys behave as they do with focus on the header cell itself, which was already a tab stop.
 - Required internals:
   - `Tooltip`, `TooltipTrigger`, `TooltipContent`, `TooltipProvider`
 

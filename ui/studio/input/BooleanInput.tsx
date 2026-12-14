@@ -1,4 +1,5 @@
 import type { CheckedState } from "@radix-ui/react-checkbox";
+import { useState } from "react";
 
 import { Checkbox } from "@/ui/components/ui/checkbox";
 import { useStableUiStateKey, useUiState } from "@/ui/hooks/use-ui-state";
@@ -9,6 +10,11 @@ import { Label } from "../../components/ui/label";
 import { usePopoverActions } from "../../components/ui/popover-cell";
 import type { CellEditNavigationDirection } from "./get-input";
 import { InputActions } from "./InputActions";
+import {
+  describeUntouchedInsertValue,
+  InsertExplicitValueActions,
+  prefillsRequiredPlaceholder,
+} from "./insert-empty-value";
 
 export interface BooleanInputProps {
   column: Column;
@@ -30,14 +36,14 @@ export function BooleanInput(props: BooleanInputProps) {
     showSaveAction,
     value,
   } = props;
-  const { defaultValue, fkColumn, isRequired } = column;
+  const { isRequired } = column;
 
-  const indeterminateValue =
-    context === "insert" && defaultValue != null ? undefined : null;
+  // In the insert row "indeterminate" means untouched: the database decides.
+  const indeterminateValue = context === "insert" ? undefined : null;
 
   const valueWithDefaults =
     value == null
-      ? isRequired && !fkColumn
+      ? prefillsRequiredPlaceholder(column, context)
         ? DEFAULT_BOOLEAN
         : "indeterminate"
       : Boolean(value);
@@ -49,9 +55,27 @@ export function BooleanInput(props: BooleanInputProps) {
     { cleanupOnUnmount: true },
   );
 
+  // An explicit NULL and an untouched insert cell both show as
+  // "indeterminate". Cycling an explicit NULL back to it returns the cell to
+  // untouched; confirming it without a click keeps the NULL.
+  const [edited, setEdited] = useState(false);
+  const isExplicitNull = context === "insert" && value === null && !edited;
+
   const { handleCancel, handleKeyDown, handleSave } = usePopoverActions({
     onNavigate,
     onSave: () => {
+      const clearsExplicitNull =
+        context === "insert" &&
+        value === null &&
+        edited &&
+        inputValue === "indeterminate";
+
+      if (clearsExplicitNull) {
+        onSubmit(undefined);
+
+        return true;
+      }
+
       if (inputValue === valueWithDefaults) {
         return false;
       }
@@ -73,17 +97,23 @@ export function BooleanInput(props: BooleanInputProps) {
           checked={inputValue}
           disabled={readonly}
           id="boolean-input"
-          onCheckedChange={() =>
+          onCheckedChange={() => {
+            setEdited(true);
+            // In the insert row any column can go back to untouched (the
+            // database decides); when editing, only a nullable one can be
+            // set to NULL.
             setInputValue((prev) =>
-              !isRequired && prev === true ? "indeterminate" : !prev,
-            )
-          }
+              (context === "insert" || !isRequired) && prev === true
+                ? "indeterminate"
+                : !prev,
+            );
+          }}
         />
         <Label htmlFor="boolean-input">
           {inputValue === "indeterminate"
-            ? indeterminateValue === null
-              ? "NULL"
-              : "(default value)"
+            ? context === "insert" && !isExplicitNull
+              ? describeUntouchedInsertValue(column)
+              : "NULL"
             : String(inputValue)}
         </Label>
       </div>
@@ -92,7 +122,17 @@ export function BooleanInput(props: BooleanInputProps) {
         onCancel={handleCancel}
         onSave={handleSave}
         showSave={showSaveAction}
-      />
+      >
+        {inputValue === "indeterminate" ? (
+          <InsertExplicitValueActions
+            column={column}
+            context={context}
+            disabled={readonly}
+            value={isExplicitNull ? null : undefined}
+            onSubmit={() => onSubmit(null)}
+          />
+        ) : null}
+      </InputActions>
     </div>
   );
 }

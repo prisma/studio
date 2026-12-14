@@ -1,6 +1,6 @@
 import dayjs from "dayjs";
 import localeData from "dayjs/plugin/localeData";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import type { Column } from "../../../data/adapter";
 import { getDate0 } from "../../../data/defaults";
@@ -17,6 +17,10 @@ import {
 import { useStableUiStateKey, useUiState } from "../../hooks/use-ui-state";
 import type { CellEditNavigationDirection } from "./get-input";
 import { InputActions } from "./InputActions";
+import {
+  InsertExplicitValueActions,
+  prefillsRequiredPlaceholder,
+} from "./insert-empty-value";
 import {
   getTypedTemporalKind,
   readTypedTemporal,
@@ -96,28 +100,21 @@ export function DateInput(props: DateInputProps) {
     startEmpty,
     value,
   } = props;
-  const { datatype, defaultValue, fkColumn, isRequired } = column;
+  const { datatype, isRequired } = column;
   const { format, group } = datatype;
 
   if (!format) {
     throw new Error("DateInput requires a format in the datatype.");
   }
 
+  const prefill = prefillsRequiredPlaceholder(column, context);
   const kind = getTypedTemporalKind(format);
 
   const valueAsString =
-    value == null
-      ? isRequired && !fkColumn
-        ? getDate0(format)
-        : ""
-      : String(value);
+    value == null ? (prefill ? getDate0(format) : "") : String(value);
 
   const emptyValue =
-    context === "insert" && defaultValue != null
-      ? undefined
-      : isRequired && !fkColumn
-        ? getDate0(format)
-        : null;
+    context === "insert" ? undefined : prefill ? getDate0(format) : null;
 
   const initialSelectedDate = useMemo(() => {
     const calendarDate = getCalendarDate(valueAsString, kind);
@@ -137,8 +134,8 @@ export function DateInput(props: DateInputProps) {
     `${statePrefix}:selected-date`,
     // An empty draft has no day selected. Otherwise a click on the stored
     // day, meant to restore it, would deselect it and saving would stage
-    // the empty value.
-    startEmpty ? undefined : initialSelectedDate,
+    // the empty value. An empty insert draft has no stored day either.
+    startEmpty || valueAsString === "" ? undefined : initialSelectedDate,
     { cleanupOnUnmount: true },
   );
   const [currentMonth, setCurrentMonth] = useUiState<Date>(
@@ -164,12 +161,20 @@ export function DateInput(props: DateInputProps) {
 
   const {
     handleOnChange: baseHandleOnChange,
-    setValue,
+    setValue: baseSetValue,
     value: inputValue,
   } = useInput({
     initialValue: startEmpty ? "" : valueAsString,
     stateKey: `${statePrefix}:input`,
   });
+  // An explicit NULL shows as an empty input. Emptying it after an edit
+  // returns the insert cell to untouched; confirming it without an edit
+  // keeps the NULL. Backspace and Delete open the editor already edited.
+  const editedRef = useRef(startEmpty === true);
+  const setValue = (nextValue: string) => {
+    editedRef.current = true;
+    baseSetValue(nextValue);
+  };
 
   const hasTimePrecision = group === "time" || format.includes(":");
   // Only what the user typed is checked. The stored value came from the
@@ -186,6 +191,7 @@ export function DateInput(props: DateInputProps) {
   const localTimezoneLabel = getLocalUtcOffsetLabel(selectedDate ?? new Date());
 
   const handleOnChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+    editedRef.current = true;
     baseHandleOnChange(event);
     setIsProblemVisible(false);
 
@@ -259,12 +265,18 @@ export function DateInput(props: DateInputProps) {
       }
 
       const formattedInputValue =
-        !inputValue && isRequired && !fkColumn
+        !inputValue && prefill
           ? getComparableDateValue(getDate0(format), kind)
           : getComparableDateValue(inputValue, kind);
       const formattedValue = getComparableDateValue(valueAsString, kind);
 
-      if (formattedInputValue !== formattedValue) {
+      const clearsExplicitValue =
+        context === "insert" &&
+        value !== undefined &&
+        !inputValue &&
+        editedRef.current;
+
+      if (formattedInputValue !== formattedValue || clearsExplicitValue) {
         onSubmit(!inputValue ? emptyValue : inputValue);
 
         return true;
@@ -577,7 +589,17 @@ export function DateInput(props: DateInputProps) {
             : undefined
         }
         showSave={showSaveAction}
-      />
+      >
+        {!inputValue ? (
+          <InsertExplicitValueActions
+            column={column}
+            context={context}
+            disabled={readonly}
+            value={value}
+            onSubmit={onSubmit}
+          />
+        ) : null}
+      </InputActions>
     </div>
   );
 }
