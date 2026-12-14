@@ -33,7 +33,7 @@ describe("getAllowedHosts", () => {
   it("does not allow other host names", () => {
     const allowed = getAllowedHosts("127.0.0.1", 4330);
 
-    expect(allowed.has("rebind.example:4330")).toBe(false);
+    expect(allowed.has("other.example:4330")).toBe(false);
     expect(allowed.has("localhost:4331")).toBe(false);
     expect(allowed.has("localhost")).toBe(false);
   });

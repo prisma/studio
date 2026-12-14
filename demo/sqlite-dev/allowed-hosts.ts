@@ -2,9 +2,8 @@
  * The `Host` header values the SQLite demo answers to: localhost, 127.0.0.1,
  * [::1] and the host it listens on, each on its port.
  *
- * Checking Host (not only Origin) stops DNS rebinding: a page on
- * rebind.example re-pointed at 127.0.0.1 sends matching `Host` and `Origin`
- * headers for rebind.example.
+ * The demo checks `Host` as well as `Origin`: it only answers requests
+ * addressed to one of these names.
  */
 export function getAllowedHosts(host: string, port: number): Set<string> {
   return new Set(

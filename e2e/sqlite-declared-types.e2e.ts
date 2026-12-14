@@ -234,14 +234,14 @@ describe("SQLite demo query endpoint", () => {
     });
   }
 
-  it("rejects requests addressed to another host name (DNS rebinding)", async () => {
+  it("rejects requests addressed to another host name", async () => {
     const { port } = new URL(baseUrl);
-    const rebound = `rebind.example:${port}`;
+    const otherHost = `other.example:${port}`;
 
     await expect(
-      postWithHost(rebound, { Origin: `http://${rebound}` }),
+      postWithHost(otherHost, { Origin: `http://${otherHost}` }),
     ).resolves.toBe(403);
-    await expect(postWithHost(rebound)).resolves.toBe(403);
+    await expect(postWithHost(otherHost)).resolves.toBe(403);
     await expect(postWithHost(`localhost:${port}`)).resolves.toBe(200);
     await expect(postWithHost(`127.0.0.1:${port}`)).resolves.toBe(200);
   });
