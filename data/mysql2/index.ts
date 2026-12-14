@@ -2,6 +2,8 @@ import type { Pool, PoolConnection } from "mysql2/promise";
 
 import { AbortError, getAbortResult, type SequenceExecutor } from "../executor";
 import { getCancelQuery } from "../mysql-core/utility";
+import type { Query } from "../query";
+import { fillPlaceholders } from "./fill-placeholders";
 
 export function createMySQL2Executor(pool: Pool): SequenceExecutor {
   return {
@@ -10,7 +12,7 @@ export function createMySQL2Executor(pool: Pool): SequenceExecutor {
 
       if (!abortSignal) {
         try {
-          const [result] = await pool.query(query.sql, query.parameters);
+          const [result] = await pool.query(toSql(pool, query), []);
 
           return [null, asArray(result)] as never;
         } catch (error: unknown) {
@@ -57,10 +59,7 @@ export function createMySQL2Executor(pool: Pool): SequenceExecutor {
           return getAbortResult();
         }
 
-        const queryPromise = (connection || pool).query(
-          query.sql,
-          query.parameters,
-        );
+        const queryPromise = (connection || pool).query(toSql(pool, query), []);
 
         const queryResult = await Promise.race([queryPromise, abortionPromise]);
 
@@ -96,20 +95,23 @@ export function createMySQL2Executor(pool: Pool): SequenceExecutor {
       let connection: PoolConnection | undefined;
 
       try {
-        connection = await pool.getConnection();
+        const sequenceConnection = await pool.getConnection();
+        connection = sequenceConnection;
 
         const [query0, query1] = sequence;
 
-        const [result0] = await connection
-          .query(query0.sql, query0.parameters)
+        // Formatting runs inside each statement's promise, so an error in it
+        // lands in that statement's result slot.
+        const [result0] = await Promise.resolve()
+          .then(() => sequenceConnection.query(toSql(pool, query0), []))
           .catch((error) => [error as Error]);
 
         if (result0 instanceof Error) {
           return [[result0]];
         }
 
-        const [result1] = await connection
-          .query(query1.sql, query1.parameters)
+        const [result1] = await Promise.resolve()
+          .then(() => sequenceConnection.query(toSql(pool, query1), []))
           .catch((error) => [error as Error]);
 
         if (result1 instanceof Error) {
@@ -147,7 +149,7 @@ export function createMySQL2Executor(pool: Pool): SequenceExecutor {
             throw new AbortError();
           }
 
-          const [result] = await connection.query(query.sql, query.parameters);
+          const [result] = await connection.query(toSql(pool, query), []);
           results.push(asArray(result));
         }
 
@@ -173,8 +175,19 @@ async function cancelQuery(pool: Pool, threadId: unknown): Promise<void> {
   const query = getCancelQuery(threadId);
 
   try {
-    await pool.query(query.sql, query.parameters);
+    await pool.query(toSql(pool, query), []);
   } catch (error: unknown) {
     console.error("Failed to cancel query:", error);
   }
+}
+
+/**
+ * Returns the statement with its parameters filled in, escaped by the pool
+ * exactly as mysql2 escapes them. It is sent with an empty parameter list, so
+ * mysql2 sends it as is.
+ */
+function toSql(pool: Pool, query: Query<unknown>): string {
+  return fillPlaceholders(query.sql, query.parameters, (placeholder, value) =>
+    pool.format(placeholder, [value]),
+  );
 }
