@@ -22,6 +22,7 @@ async function flushMicrotasks() {
 afterEach(() => {
   document.body.innerHTML = "";
   delete document.body.dataset.studioSuppressCellOpenUntil;
+  vi.restoreAllMocks();
 });
 
 describe("PopoverCell", () => {
@@ -352,6 +353,9 @@ describe("PopoverCell", () => {
   it("ignores the keyCode 229 Enter Safari sends just after a composition ends", async () => {
     // Safari ends the composition first, then sends the Enter that confirmed
     // it with keyCode 229 and isComposing false.
+    vi.spyOn(navigator, "vendor", "get").mockReturnValue(
+      "Apple Computer, Inc.",
+    );
     const onSave = vi.fn(() => true);
     const editor = await renderKeyboardEditor({ onSave });
 
@@ -374,6 +378,36 @@ describe("PopoverCell", () => {
     editor.fire("compositionstart");
     expect(editor.pressKey("Enter", { keyCode: 229 })).toBe(false);
     expect(onSave).not.toHaveBeenCalled();
+    editor.unmount();
+  });
+
+  it("saves on a keyCode 229 Enter right after a composition ends outside Safari", async () => {
+    // An Android keyboard ends the composition of the word being typed,
+    // then sends Enter, which some report with keyCode 229.
+    vi.spyOn(navigator, "vendor", "get").mockReturnValue("Google Inc.");
+    const onSave = vi.fn(() => true);
+    const editor = await renderKeyboardEditor({ onSave });
+
+    editor.fire("compositionstart");
+    editor.fire("compositionend");
+    expect(editor.pressKey("Enter", { keyCode: 229 })).toBe(true);
+    expect(onSave).toHaveBeenCalledTimes(1);
+    editor.unmount();
+  });
+
+  it("in Safari, treats only the one key after a composition as its confirmation", async () => {
+    // A composition can also end with a click on a candidate, with no key.
+    vi.spyOn(navigator, "vendor", "get").mockReturnValue(
+      "Apple Computer, Inc.",
+    );
+    const onSave = vi.fn(() => true);
+    const editor = await renderKeyboardEditor({ onSave });
+
+    editor.fire("compositionstart");
+    editor.fire("compositionend");
+    expect(editor.pressKey("a", { keyCode: 229 })).toBe(false);
+    expect(editor.pressKey("Enter", { keyCode: 229 })).toBe(true);
+    expect(onSave).toHaveBeenCalledTimes(1);
     editor.unmount();
   });
 

@@ -573,13 +573,8 @@ describe("editing multi-line text", () => {
     await expectStoredBody(3, `${SINGLE_LINE}!`);
   });
 
-  it("does not save on a keyCode 229 Enter that comes just after a composition ends", async () => {
-    // Safari's order: the composition ends first, then the Enter that
-    // confirmed it arrives with keyCode 229 and isComposing false.
-    await openTable();
-    await openEditor(2);
-    await moveCaretToEnd();
-
+  /** Types Japanese through an input method, ends the composition, then sends Enter with keyCode 229. */
+  async function composeThenEnter229() {
     const cdp = await context.newCDPSession(page);
     await cdp.send("Input.imeSetComposition", {
       selectionEnd: 3,
@@ -601,12 +596,41 @@ describe("editing multi-line text", () => {
       windowsVirtualKeyCode: 13,
     });
     await page.waitForTimeout(300);
+  }
+
+  it("in Safari, does not save on the keyCode 229 Enter that comes just after a composition ends", async () => {
+    // Safari's order: the composition ends first, then the Enter that
+    // confirmed it arrives with keyCode 229 and isComposing false. Chromium
+    // stands in for Safari here by reporting Apple as its vendor.
+    await openTable();
+    await page.evaluate(() => {
+      Object.defineProperty(Navigator.prototype, "vendor", {
+        configurable: true,
+        get: () => "Apple Computer, Inc.",
+      });
+    });
+    await openEditor(2);
+    await moveCaretToEnd();
+    await composeThenEnter229();
 
     expect(await editor().count()).toBe(1);
     expect(await stagedCellCount()).toBe(0);
     await expect(field().inputValue()).resolves.toBe(`${SINGLE_LINE}日本`);
 
     await pressAndSettle("Enter");
+    await saveStagedRows("Save 1 row");
+    await expectStoredBody(3, `${SINGLE_LINE}日本`);
+  });
+
+  it("outside Safari, saves on a keyCode 229 Enter that comes just after a composition ends", async () => {
+    // An Android keyboard ends the composition of the word being typed, then
+    // sends Enter, which some report with keyCode 229. That Enter saves.
+    await openTable();
+    await openEditor(2);
+    await moveCaretToEnd();
+    await composeThenEnter229();
+
+    expect(await editor().count()).toBe(0);
     await saveStagedRows("Save 1 row");
     await expectStoredBody(3, `${SINGLE_LINE}日本`);
   });
