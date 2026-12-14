@@ -27,6 +27,7 @@ These instructions apply to the `@prisma/studio-core` package.
 - The demo database is ephemeral and resets when the demo process stops.
 - Seed data lives in `demo/ppg-dev/seed-database.ts` (`seedDatabase`). Add/adjust seed data when needed to reproduce scenarios.
 - To render Studio under `React.StrictMode` (as a Next.js dev host does), open the demo with `?strict=1`, for example `http://localhost:4310/?strict=1#view=sql`. Without it, the demo renders without StrictMode. `<html data-studio-demo-strict-mode>` shows which mode is active.
+- The main demo is Postgres-only. For SQLite-only behaviour, run `pnpm demo:sqlite` (default port 4330, `STUDIO_DEMO_PORT` to change it): Studio with the SQLite adapter over an in-memory `bun:sqlite` database seeded from `demo/sqlite-dev/seed.sql`, or an existing file via `STUDIO_SQLITE_DEMO_DB`. It builds assets once at startup, so restart it after changes. E2E tests that need it start their own copy (see `e2e/sqlite-declared-types.e2e.ts`) or use `STUDIO_SQLITE_E2E_URL`.
 
 ## Important Guardrails
 
@@ -75,6 +76,8 @@ Every change, however small, ends with evidence that it works. This is a require
 - **Use a real browser for browser behaviour.** happy-dom/jsdom unit tests do not reproduce focus and blur, clipboard paste, modifier-key drags, keystroke timing, scrolling or visibility. Cover those with a Playwright test in `e2e/*.e2e.ts` and run `pnpm test:e2e`. To show it fails without your change, run it against a demo built from `main` with `STUDIO_E2E_URL`.
 - **Keep tests independent.** Unmount rendered components in `afterEach`, not at the end of each test body. A failing test skips its own cleanup and leaves its `window` listeners mounted, which can make the next test fail or pass for the wrong reason.
 - **Use real input as evidence.** Synthetic `dispatchEvent` calls (fake paste, keydown or mouse events) are fine for narrowing a bug down, but not as the only proof of how real input behaves.
+- **Move the pointer like a person.** Playwright's `hover()` jumps straight onto the element. A real pointer crosses the rest of the UI first, and anything that appears on hover (such as the header's pin/sort pill) can cover the target. For hover behaviour, also move the pointer in with `page.mouse.move(..., { steps })` from where a user would come, and assert on that.
+- **Test the unhappy paths.** Anything shown on hover must also be reachable with the keyboard, proven by a test that presses Tab. Server code you add, demos included, must answer malformed or hostile input with a 4xx, never a 500 or a hang: test each shape it rejects.
 - **Don't lean on broken suites.** If tests that cover the area you changed already fail on `main` (for example parts of the heavy table suite), they give no signal. Say so, then fix them or add coverage that runs. Never count them as verification.
 - **Manual checks are checks, not proof.** Driving the demo by hand or with a browser tool is useful, but turn what you verified into an automated test, or report it explicitly as "checked by hand only".
 - **Test every place the code runs.** When you change a shared component (for example `DataGrid`, used by the table view and the SQL view), check each view that uses it.
