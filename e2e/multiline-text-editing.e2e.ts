@@ -39,6 +39,7 @@ import {
 } from "vitest";
 
 import { DEMO_START_TIMEOUT_MS, type RunningDemo, startDemo } from "./demo";
+import { ownTable } from "./own-table";
 
 const TABLE = `multiline_text_e2e_${randomUUID().replaceAll("-", "")}`;
 const SCREENSHOT_DIR = process.env.STUDIO_E2E_SCREENSHOT_DIR;
@@ -63,7 +64,7 @@ const ROWS: Array<{ body: string; id: number }> = [
 ];
 
 let baseUrl = process.env.STUDIO_E2E_URL ?? "";
-let tableCreated = false;
+const table = ownTable((sql) => runSql(sql), TABLE);
 let demo: RunningDemo | undefined;
 let browser: Browser;
 let context: BrowserContext;
@@ -188,20 +189,13 @@ beforeAll(async () => {
   }
 
   browser = await chromium.launch();
-  // Fails, rather than reusing it, if a table of that name already exists.
-  await runSql(
-    `create table public.${TABLE} (id integer primary key, body text, code uuid)`,
-  );
-  tableCreated = true;
+  await table.create("id integer primary key, body text, code uuid");
 }, DEMO_START_TIMEOUT_MS + 30_000);
 
 afterAll(async () => {
   await browser?.close();
 
-  // Only a table this run created is dropped.
-  if (tableCreated) {
-    await runSql(`drop table if exists public.${TABLE}`).catch(() => {});
-  }
+  await table.drop();
 
   demo?.stop();
 });

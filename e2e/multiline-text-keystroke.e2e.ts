@@ -21,6 +21,7 @@ import { type Browser, chromium } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { DEMO_START_TIMEOUT_MS, type RunningDemo, startDemo } from "./demo";
+import { ownTable } from "./own-table";
 
 // Its own table per run, created without dropping anything first, so a run
 // never touches a table it didn't create.
@@ -31,7 +32,7 @@ const KEYS = 40;
 const enabled = process.env.STUDIO_E2E_BENCH === "1";
 
 let baseUrl = process.env.STUDIO_E2E_URL ?? "";
-let tableCreated = false;
+const table = ownTable((sql) => runSql(sql), TABLE);
 let demo: RunningDemo | undefined;
 let browser: Browser;
 
@@ -66,10 +67,7 @@ describe.skipIf(!enabled)("multi-line text editing benchmark", () => {
     }
 
     browser = await chromium.launch();
-    await runSql(
-      `create table public.${TABLE} (id integer primary key, body text)`,
-    );
-    tableCreated = true;
+    await table.create("id integer primary key, body text");
     await runSql(
       `insert into public.${TABLE} values (1, (select string_agg('Line ' || lpad(g::text, 5, '0') || ' of a long multi-line note, with plenty of text.', chr(13) || chr(10)) from generate_series(1, ${LINES}) g))`,
     );
@@ -78,10 +76,7 @@ describe.skipIf(!enabled)("multi-line text editing benchmark", () => {
   afterAll(async () => {
     await browser?.close();
 
-    // Only a table this run created is dropped.
-    if (tableCreated) {
-      await runSql(`drop table if exists public.${TABLE}`).catch(() => {});
-    }
+    await table.drop();
 
     demo?.stop();
   });
