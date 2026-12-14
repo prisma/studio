@@ -22,7 +22,10 @@ const table = `bigint_filter_e2e_${randomUUID().slice(0, 8)}`;
 
 async function runSql(sql: string): Promise<void> {
   const response = await fetch(`${baseUrl}/api/query`, {
-    body: JSON.stringify({ procedure: "query", query: { parameters: [], sql } }),
+    body: JSON.stringify({
+      procedure: "query",
+      query: { parameters: [], sql },
+    }),
     headers: { "Content-Type": "application/json" },
     method: "POST",
   });
