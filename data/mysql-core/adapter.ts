@@ -345,9 +345,9 @@ export function createMySQLAdapter(
 
           if (refetchError) {
             return createMySQLAdapterError({
-              error: new Error(
+              error: committedError(
                 "Failed to refetch inserted rows - please refresh.",
-                { cause: refetchError },
+                refetchError,
               ),
               query,
             });
@@ -390,7 +390,7 @@ export function createMySQLAdapter(
             criteria.some((criterion) => !criterion[autoincrementColumnName])
           ) {
             return createMySQLAdapterError({
-              error: new Error(
+              error: committedError(
                 "Could not determine value for autoincrement column to refetch inserted rows.",
               ),
               query: transactionQuery,
@@ -412,9 +412,9 @@ export function createMySQLAdapter(
 
           if (refetchError) {
             return createMySQLAdapterError({
-              error: new Error(
+              error: committedError(
                 "Failed to refetch inserted rows - please refresh.",
-                { cause: refetchError },
+                refetchError,
               ),
               query,
             });
@@ -426,7 +426,7 @@ export function createMySQLAdapter(
           // and say they were saved so nobody saves them again.
           if (refetchResults.length !== rows.length) {
             return createMySQLAdapterError({
-              error: new Error(
+              error: committedError(
                 `The ${rows.length} new rows were saved, but reading them back returned ${refetchResults.length}. Refresh the table to see them.`,
               ),
               query,
@@ -916,6 +916,15 @@ function withPrimaryKey(table: Table, columnName: string): Table {
   }
 
   return { ...table, columns };
+}
+
+/**
+ * An error for a write MySQL has already committed: only reading the new rows
+ * back failed. The table view treats these rows as saved (see
+ * `AdapterError.committed`), so saving again doesn't insert them twice.
+ */
+function committedError(message: string, cause?: unknown): Error {
+  return Object.assign(new Error(message, { cause }), { committed: true });
 }
 
 function joinQueries(queries: Query<unknown>[]): Query<unknown> {

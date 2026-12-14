@@ -621,8 +621,8 @@ Saving staged edits, discarding staged edits, and selected-row deletion all use 
 ## Database Defaults in New Rows
 
 A new row shows what the database will do with every cell you leave untouched: `(default) now()` (the database default expression read during introspection), `(auto-increment)`, `(computed)`, `NULL`, or `(required)` when the column needs a value and has no database default.
-Saving leaves untouched columns out of the `INSERT`, so the database applies its own defaults on PostgreSQL, MySQL and SQLite; Studio never fills in `""`, `0`, `false` or a 1970 date on its own, and a required column left empty fails with the database's error instead of being saved (on MySQL, in strict mode, which is MySQL's default; without it MySQL fills in `''` or `0` itself).
-An explicit empty string or `NULL` is a deliberate action, "Set to NULL or empty string" at the bottom of the cell editor (reachable with the down arrow from the empty field), and is stored exactly as chosen; clearing what you typed returns the cell to the database default.
+Saving leaves untouched columns out of the `INSERT`, so the database applies its own defaults on PostgreSQL, MySQL and SQLite; Studio never fills in `""`, `0`, `false` or a 1970 date on its own, and for a required column left empty the database decides: it usually rejects the row with its own error (MySQL does in strict mode, its default; without it MySQL fills in `''` or `0`), though a trigger or domain default can still supply a value.
+An explicit `NULL` or empty string is a deliberate action at the bottom of the cell editor ("Set to …", reachable with the down arrow from the empty field), offered only where it changes the result: `NULL` on nullable columns that have a default, the empty string on text columns. It is stored exactly as chosen; clearing what you typed returns the cell to the database default.
 Defaults that only Prisma Client applies (`@default(cuid())`, `@default(ulid())`, `@default(uuid())`, `@updatedAt`, ...) do not exist in the database, so Studio shows those columns as `(required)`.
 
 ## Operation Console and Error Visibility

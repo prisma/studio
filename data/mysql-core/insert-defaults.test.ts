@@ -259,12 +259,14 @@ describeMysql("mysql-core insert defaults", () => {
   });
 
   it("reporter's table: names the primary key column when it is left empty", async () => {
+    const before = await count("insert_userrole_demo");
     const [error] = await insert("insert_userrole_demo", [
       { displayName: "Users", name: "User" },
     ]);
 
     expect(error?.message).toMatch(/"id"/);
-    expect(await count("insert_userrole_demo")).toBe(1);
+    // Nothing was written, whether or not earlier tests added rows.
+    expect(await count("insert_userrole_demo")).toBe(before);
   });
 
   it("does not invent '', 0, false, 1970 or {} for required columns left empty", async () => {
@@ -312,6 +314,8 @@ describeMysql("mysql-core insert defaults", () => {
     // so instead of returning three rows for two.
     expect(result).toBeUndefined();
     expect(error?.message).toMatch(/saved/i);
+    // The table view treats these rows as saved, so they aren't saved twice.
+    expect(error?.committed).toBe(true);
     expect(await count("insert_composite_demo")).toBe(3);
   });
 

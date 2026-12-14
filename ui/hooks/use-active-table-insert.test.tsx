@@ -326,6 +326,63 @@ describe("useActiveTableInsert", () => {
     cleanup();
   });
 
+  it("treats rows the database saved but couldn't read back as saved, so they aren't saved twice", async () => {
+    const harness = renderHookHarness({ pageIndex: 0, pageSize: 25 });
+    const { adapter, onEvent } = harness;
+
+    await waitFor(() => harness.getInsert() != null);
+
+    const committedError = Object.assign(
+      new Error("The 2 new rows were saved, but reading them back returned 3."),
+      { committed: true, query: { parameters: [], sql: "insert" } },
+    );
+
+    (adapter.insert as ReturnType<typeof vi.fn>).mockResolvedValueOnce([
+      committedError,
+    ]);
+    const queryCallsBefore = (adapter.query as ReturnType<typeof vi.fn>).mock
+      .calls.length;
+
+    const insert = harness.getInsert();
+
+    if (!insert) {
+      throw new Error("insert hook was not rendered");
+    }
+
+    let caught: unknown;
+
+    await act(async () => {
+      try {
+        await insert.mutateAsync([{ name: "A" }, { name: "B" }]);
+      } catch (error) {
+        caught = error;
+      }
+    });
+    await flush();
+
+    // Resolving (not throwing) lets the table view clear the new-row drafts
+    // and finish saving; the rows are then read again from the database.
+    expect(caught).toBeUndefined();
+    expect(
+      (adapter.query as ReturnType<typeof vi.fn>).mock.calls.length,
+    ).toBeGreaterThan(queryCallsBefore);
+    // The read-back problem is still reported as an error event.
+    expect(
+      onEvent.mock.calls.some((call: unknown[]) => {
+        const event = call[0] as {
+          name: string;
+          payload: { operation: string };
+        };
+        return (
+          event.name === "studio_operation_error" &&
+          event.payload.operation === "insert"
+        );
+      }),
+    ).toBe(true);
+
+    harness.cleanup();
+  });
+
   it("does not self-heal introspection on a non-type-mismatch insert error", async () => {
     const invalidateSpy = vi.spyOn(QueryClient.prototype, "invalidateQueries");
     const { adapter, cleanup, getInsert } = renderHookHarness({

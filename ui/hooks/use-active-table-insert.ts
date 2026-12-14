@@ -41,6 +41,16 @@ export function useActiveTableInsert(query: UseActiveTableQueryProps) {
         // is preserved.
         selfHealOnWriteError({ error, queryClient });
 
+        // The rows are stored; only reading them back failed. Resolve, so the
+        // table view clears the new-row drafts (saving them again would insert
+        // them twice) and the rows are read again from the database.
+        if (error.committed) {
+          return addRowIdToResult(
+            { rows: [], query: error.query ?? { parameters: [], sql: "" } },
+            activeTable,
+          );
+        }
+
         throw error;
       }
 
