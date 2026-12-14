@@ -386,6 +386,115 @@ describe("insert-row editors (PRS-1370)", () => {
       expect(onSubmit).toHaveBeenCalledWith(undefined);
     });
 
+    it.each([
+      {
+        editor: "JsonInput",
+        column: createColumn({
+          defaultValue: "'{}'::jsonb",
+          group: "json",
+          nullable: true,
+          typeName: "jsonb",
+        }),
+        Component: JsonInput,
+        typed: "{}",
+      },
+      {
+        editor: "TimeInput",
+        column: createColumn({
+          defaultValue: "'12:00:00'::time",
+          format: "HH:mm:ss",
+          group: "time",
+          nullable: true,
+          typeName: "time",
+        }),
+        Component: TimeInput,
+        typed: "10:00:00",
+      },
+      {
+        editor: "DateInput",
+        column: createColumn({
+          defaultValue: "CURRENT_DATE",
+          format: "YYYY-MM-DD",
+          group: "datetime",
+          nullable: true,
+          typeName: "date",
+        }),
+        Component: DateInput,
+        typed: "2026-12-14",
+      },
+    ])(
+      "$editor: an explicit NULL, typed over and erased, submits undefined; unedited it stays",
+      ({ column, Component, typed }) => {
+        const onSubmit = vi.fn();
+        const edited = render(
+          <Component
+            column={column}
+            context="insert"
+            onSubmit={onSubmit}
+            readonly={false}
+            showSaveAction={false}
+            value={null}
+          />,
+        );
+
+        inputText(edited.input(), typed);
+        inputText(edited.input(), "");
+        pressEnter(edited.input());
+
+        expect(onSubmit).toHaveBeenCalledWith(undefined);
+
+        const keep = vi.fn();
+        const unedited = render(
+          <Component
+            column={column}
+            context="insert"
+            onSubmit={keep}
+            readonly={false}
+            showSaveAction={false}
+            value={null}
+          />,
+        );
+
+        pressEnter(unedited.input());
+
+        expect(keep).not.toHaveBeenCalled();
+      },
+    );
+
+    it("BooleanInput: an explicit NULL cycled back to empty submits undefined", () => {
+      const onSubmit = vi.fn();
+      const harness = render(
+        <BooleanInput
+          column={createColumn({
+            defaultValue: "true",
+            group: "boolean",
+            nullable: true,
+            typeName: "bool",
+          })}
+          context="insert"
+          onSubmit={onSubmit}
+          readonly={false}
+          showSaveAction={false}
+          value={null}
+        />,
+      );
+      const checkbox =
+        harness.container.querySelector<HTMLElement>('[role="checkbox"]')!;
+
+      // empty -> false -> true -> empty
+      for (let click = 0; click < 3; click++) {
+        act(() => {
+          checkbox.click();
+        });
+      }
+
+      expect(harness.container.textContent).toContain("(default value)");
+
+      pressEnter(checkbox);
+
+      expect(onSubmit).toHaveBeenCalledWith(undefined);
+    });
+
     it("NumericInput: confirming an explicit NULL without editing keeps it", () => {
       const onSubmit = vi.fn();
       const harness = render(

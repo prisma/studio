@@ -1,6 +1,6 @@
 import dayjs from "dayjs";
 import localeData from "dayjs/plugin/localeData";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import type { Column } from "../../../data/adapter";
 import { getDate0 } from "../../../data/defaults";
@@ -161,12 +161,20 @@ export function DateInput(props: DateInputProps) {
 
   const {
     handleOnChange: baseHandleOnChange,
-    setValue,
+    setValue: baseSetValue,
     value: inputValue,
   } = useInput({
     initialValue: startEmpty ? "" : valueAsString,
     stateKey: `${statePrefix}:input`,
   });
+  // An explicit NULL shows as an empty input. Emptying it after an edit
+  // returns the insert cell to untouched; confirming it without an edit
+  // keeps the NULL. Backspace and Delete open the editor already edited.
+  const editedRef = useRef(startEmpty === true);
+  const setValue = (nextValue: string) => {
+    editedRef.current = true;
+    baseSetValue(nextValue);
+  };
 
   const hasTimePrecision = group === "time" || format.includes(":");
   // Only what the user typed is checked. The stored value came from the
@@ -183,6 +191,7 @@ export function DateInput(props: DateInputProps) {
   const localTimezoneLabel = getLocalUtcOffsetLabel(selectedDate ?? new Date());
 
   const handleOnChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+    editedRef.current = true;
     baseHandleOnChange(event);
     setIsProblemVisible(false);
 
@@ -261,7 +270,13 @@ export function DateInput(props: DateInputProps) {
           : getComparableDateValue(inputValue, kind);
       const formattedValue = getComparableDateValue(valueAsString, kind);
 
-      if (formattedInputValue !== formattedValue) {
+      const clearsExplicitValue =
+        context === "insert" &&
+        value !== undefined &&
+        !inputValue &&
+        editedRef.current;
+
+      if (formattedInputValue !== formattedValue || clearsExplicitValue) {
         onSubmit(!inputValue ? emptyValue : inputValue);
 
         return true;

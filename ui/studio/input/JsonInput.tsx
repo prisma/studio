@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useRef } from "react";
 
 import type { Column } from "../../../data/adapter";
 import { DEFAULT_ARRAY_DISPLAY, DEFAULT_JSON } from "../../../data/defaults";
@@ -57,6 +57,14 @@ export function JsonInput(props: JsonInputProps) {
   const { handleOnChange, value: currentValue } = useInput({
     initialValue: startEmpty ? "" : valueAsString,
   });
+  // An explicit NULL shows as an empty input. Emptying it after an edit
+  // returns the insert cell to untouched; confirming it without an edit
+  // keeps the NULL. Backspace and Delete open the editor already edited.
+  const editedRef = useRef(startEmpty === true);
+  const handleChange: typeof handleOnChange = (event) => {
+    editedRef.current = true;
+    handleOnChange(event);
+  };
 
   const { handleSave, handleCancel, handleKeyDown } = usePopoverActions({
     onNavigate,
@@ -68,7 +76,13 @@ export function JsonInput(props: JsonInputProps) {
             : DEFAULT_JSON
           : currentValue;
 
-      if (currentValueForComparison !== valueAsString) {
+      const clearsExplicitValue =
+        context === "insert" &&
+        value !== undefined &&
+        !currentValue &&
+        editedRef.current;
+
+      if (currentValueForComparison !== valueAsString || clearsExplicitValue) {
         onSubmit(
           !currentValue
             ? emptyValue
@@ -95,7 +109,7 @@ export function JsonInput(props: JsonInputProps) {
           className="cell-input-base appearance-none w-full border-none outline-none shadow-none bg-transparent focus-visible:ring-0 resize px-(--studio-cell-spacing)"
           disabled={readonly}
           lang="en_EN"
-          onChange={handleOnChange}
+          onChange={handleChange}
           required={isRequired}
           rows={5}
           value={currentValue}

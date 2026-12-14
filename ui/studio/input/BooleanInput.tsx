@@ -1,4 +1,5 @@
 import type { CheckedState } from "@radix-ui/react-checkbox";
+import { useState } from "react";
 
 import { Checkbox } from "@/ui/components/ui/checkbox";
 import { useStableUiStateKey, useUiState } from "@/ui/hooks/use-ui-state";
@@ -54,9 +55,27 @@ export function BooleanInput(props: BooleanInputProps) {
     { cleanupOnUnmount: true },
   );
 
+  // An explicit NULL and an untouched insert cell both show as
+  // "indeterminate". Cycling an explicit NULL back to it returns the cell to
+  // untouched; confirming it without a click keeps the NULL.
+  const [edited, setEdited] = useState(false);
+  const isExplicitNull = context === "insert" && value === null && !edited;
+
   const { handleCancel, handleKeyDown, handleSave } = usePopoverActions({
     onNavigate,
     onSave: () => {
+      const clearsExplicitNull =
+        context === "insert" &&
+        value === null &&
+        edited &&
+        inputValue === "indeterminate";
+
+      if (clearsExplicitNull) {
+        onSubmit(undefined);
+
+        return true;
+      }
+
       if (inputValue === valueWithDefaults) {
         return false;
       }
@@ -78,15 +97,16 @@ export function BooleanInput(props: BooleanInputProps) {
           checked={inputValue}
           disabled={readonly}
           id="boolean-input"
-          onCheckedChange={() =>
+          onCheckedChange={() => {
+            setEdited(true);
             setInputValue((prev) =>
               !isRequired && prev === true ? "indeterminate" : !prev,
-            )
-          }
+            );
+          }}
         />
         <Label htmlFor="boolean-input">
           {inputValue === "indeterminate"
-            ? context === "insert" && value !== null
+            ? context === "insert" && !isExplicitNull
               ? describeUntouchedInsertValue(column)
               : "NULL"
             : String(inputValue)}
@@ -103,7 +123,7 @@ export function BooleanInput(props: BooleanInputProps) {
             column={column}
             context={context}
             disabled={readonly}
-            value={value}
+            value={isExplicitNull ? null : undefined}
             onSubmit={() => onSubmit(null)}
           />
         ) : null}
