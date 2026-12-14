@@ -9,6 +9,7 @@ import {
 import { createUrl } from "@/ui/hooks/use-navigation";
 import { cn } from "@/ui/lib/utils";
 
+import { useOptionalStudio } from "../../context";
 import {
   TEMPORAL_SPAN_STATUS,
   TemporalSectionLabel,
@@ -182,6 +183,15 @@ export function TemporalRelatedPanel(props: {
   } = props;
   const uniqueEntities = uniqueCorrelatedEntities(correlatedEntities);
   const children = childrenOf(execution, spans);
+  const studio = useOptionalStudio();
+  const canViewTable = studio?.isViewAllowed
+    ? studio.isViewAllowed("table")
+    : true;
+  const canViewStream = studio?.isViewAllowed
+    ? studio.isViewAllowed("stream")
+    : true;
+  const visibleEntities = canViewTable ? uniqueEntities : [];
+  const showStreamsLink = canViewStream && Boolean(streamsUrl);
   const root = rootOf(execution);
   const parent = execution.parentWorkflowId;
   const ownDepth = (root ? 1 : 0) + (parent ? 1 : 0);
@@ -246,7 +256,7 @@ export function TemporalRelatedPanel(props: {
         )}
       </section>
 
-      {uniqueEntities.length > 0 || streamsUrl ? (
+      {visibleEntities.length > 0 || showStreamsLink ? (
         <section
           className="flex flex-col gap-2 border-t border-border pt-4"
           data-testid="temporal-correlated-data"
@@ -255,7 +265,7 @@ export function TemporalRelatedPanel(props: {
             Correlated Data &amp; Streams
           </TemporalSectionLabel>
           <ul className="flex flex-col gap-1">
-            {uniqueEntities.map((entity) => {
+            {visibleEntities.map((entity) => {
               const filter = JSON.stringify({
                 after: "and",
                 filters: [
@@ -314,7 +324,7 @@ export function TemporalRelatedPanel(props: {
                 </li>
               );
             })}
-            {streamsUrl ? (
+            {showStreamsLink ? (
               <li>
                 <a
                   href={createUrl({

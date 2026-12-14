@@ -142,7 +142,8 @@ function sortStreams(streams: StudioStream[]): StudioStream[] {
 }
 
 export function useStreams(args?: UseStreamsArgs) {
-  const { streamsUrl } = useStudio();
+  const { isViewAllowed, streamsUrl } = useStudio();
+  const isStreamAllowed = isViewAllowed ? isViewAllowed("stream") : true;
   const refreshIntervalMs = args?.refreshIntervalMs;
   const streamsListUrl = useMemo(
     () => createStreamsListUrl(streamsUrl),
@@ -151,7 +152,7 @@ export function useStreams(args?: UseStreamsArgs) {
   const hasStreamsServer = streamsListUrl.length > 0;
 
   const query = useQuery<StudioStream[]>({
-    enabled: hasStreamsServer,
+    enabled: hasStreamsServer && isStreamAllowed,
     queryFn: async ({ signal }) => {
       const response = await fetch(streamsListUrl, {
         signal,

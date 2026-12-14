@@ -11,8 +11,11 @@ import { CustomTheme } from "../hooks/use-theme";
 import { cn } from "../lib/utils";
 import { StudioCommandPaletteProvider } from "./CommandPalette";
 import {
+  type StudioChromeOptions,
   StudioContextProvider,
+  type StudioLocation,
   type StudioThemeMode,
+  type StudioView,
   useStudio,
 } from "./context";
 import { IntrospectionStatusNotice } from "./IntrospectionStatusNotice";
@@ -74,6 +77,21 @@ export type StudioEvent = StudioEventBase & {
 export interface StudioProps {
   adapter: Adapter;
   /**
+   * Restricts Studio to the listed views. Disallowed views are hidden from
+   * navigation, the command palette, cross-view links, and toast jump actions,
+   * and hash URLs targeting them fall back to the first runnable allowed view
+   * (rewriting the hash in place). Passing an empty array (`[]`) or only views
+   * unsupported by the active session disables all views (fails closed). Omit
+   * to allow all views.
+   */
+  allowedViews?: readonly StudioView[];
+  /**
+   * Controls optional host-facing Studio chrome elements (sidebar navigation,
+   * inset card framing, command palette, table heading, column type/badge
+   * metadata, and schema refresh). Every option defaults to `true`.
+   */
+  chrome?: StudioChromeOptions;
+  /**
    * Names the database this Studio is connected to, e.g. `Acme / production`
    * or a connection URL. Shown in the sidebar instead of the name the
    * database reports. Credentials and query parameters are always stripped;
@@ -89,6 +107,11 @@ export interface StudioProps {
   hasDatabase?: boolean;
   llm?: StudioLlm;
   onEvent?: (error: StudioEvent) => void;
+  /**
+   * Called whenever Studio's resolved location (`view`, `schema`, `table`)
+   * changes after introspection settles.
+   */
+  onLocationChange?: (location: StudioLocation) => void;
   /**
    * Called when the user picks a theme mode inside Studio while `themeMode` is
    * set. Without it, Studio hides its appearance controls.
@@ -114,11 +137,14 @@ export interface StudioProps {
 export function Studio(props: StudioProps) {
   const {
     adapter,
+    allowedViews,
+    chrome,
     databaseLabel,
     documentTitle,
     hasDatabase = true,
     llm,
     onEvent,
+    onLocationChange,
     onThemeModeChange,
     streamsUrl,
     temporalUrl,
@@ -134,11 +160,14 @@ export function Studio(props: StudioProps) {
   return (
     <StudioContextProvider
       adapter={adapter}
+      allowedViews={allowedViews}
+      chrome={chrome}
       databaseLabel={databaseLabel}
       documentTitle={documentTitle}
       hasDatabase={hasDatabase}
       llm={llm}
       onEvent={onEvent}
+      onLocationChange={onLocationChange}
       onThemeModeChange={onThemeModeChange}
       streamsUrl={streamsUrl}
       temporalUrl={temporalUrl}
@@ -150,7 +179,10 @@ export function Studio(props: StudioProps) {
   );
 }
 
-const views: Record<string, (props: ViewProps) => JSX.Element | null> = {
+const views: Record<
+  StudioView | "default",
+  (props: ViewProps) => JSX.Element | null
+> = {
   schema: SchemaView,
   table: ActiveTableView,
   queries: QueriesView,
@@ -163,8 +195,19 @@ const views: Record<string, (props: ViewProps) => JSX.Element | null> = {
 };
 
 function StudioContent() {
-  const { hasDatabase, isNavigationOpen, streamsUrl, temporalUrl } =
-    useStudio();
+  const {
+    allowedViews,
+    chrome,
+    hasDatabase,
+    isNavigationOpen,
+    isViewAllowed,
+    streamsUrl,
+    temporalUrl,
+  } = useStudio();
+  const showNavigation = chrome?.navigation ?? true;
+  const isInset = chrome?.inset ?? true;
+  const canView = (view: StudioView) =>
+    isViewAllowed ? isViewAllowed(view) : true;
   const {
     metadata: { activeTable },
     viewParam,
@@ -177,15 +220,31 @@ function StudioContent() {
     "flex min-w-0 max-w-full flex-col w-full h-full min-h-0 overflow-hidden font-sans",
   );
 
-  const View = views[viewParam ?? "default"] ?? BasicView;
+  const View =
+    (viewParam && viewParam in views
+      ? views[viewParam as StudioView]
+      : undefined) ?? BasicView;
+  const hasNoAllowedView = allowedViews !== undefined && viewParam == null;
+  const isNonDatabaseView = viewParam === "stream" || viewParam === "temporal";
+  const hasSidebarIntrospectionNotice =
+    showNavigation && isNavigationOpen && canView("table");
   const shouldShowStartupIntrospectionRecovery =
+    !hasNoAllowedView &&
     hasDatabase &&
-    viewParam === "table" &&
+    (viewParam === "table" ||
+      (!hasSidebarIntrospectionNotice && !isNonDatabaseView)) &&
     activeTable == null &&
     errorState != null &&
     !hasResolvedIntrospection;
   const shouldShowDatabaseUnavailableView =
-    !hasDatabase && viewParam !== "stream" && viewParam !== "temporal";
+    !hasNoAllowedView && !hasDatabase && !isNonDatabaseView;
+  const hasRecoverableIntrospectionWarning =
+    !hasNoAllowedView &&
+    !hasSidebarIntrospectionNotice &&
+    hasDatabase &&
+    !isNonDatabaseView &&
+    errorState != null &&
+    hasResolvedIntrospection;
 
   return (
     <div
@@ -196,32 +255,60 @@ function StudioContent() {
       <StudioCommandPaletteProvider>
         <div className={containerClasses}>
           <div
-            className="relative flex h-full min-h-0 w-full min-w-0 gap-0 overflow-hidden rounded-lg bg-sidebar"
+            className={cn(
+              "relative flex h-full min-h-0 w-full min-w-0 gap-0 overflow-hidden",
+              isInset ? "rounded-lg bg-sidebar" : "bg-background",
+            )}
             data-testid="studio-shell"
           >
-            <AnimatePresence mode="wait">
-              {isNavigationOpen && (
-                <motion.div
-                  // Clip while animating so the sidebar never slides under the page.
-                  className="shrink-0 overflow-hidden"
-                  initial={{ width: 0, opacity: 0 }}
-                  animate={{ width: "auto", opacity: 1 }}
-                  exit={{ width: 0, opacity: 0 }}
-                  transition={{ duration: 0.14 }}
-                >
-                  <Navigation />
-                </motion.div>
-              )}
-            </AnimatePresence>
+            {showNavigation ? (
+              <AnimatePresence mode="wait">
+                {isNavigationOpen && (
+                  <motion.div
+                    // Clip while animating so the sidebar never slides under the page.
+                    className={cn(
+                      "shrink-0 overflow-hidden",
+                      !isInset && "border-r border-border bg-sidebar",
+                    )}
+                    initial={{ width: 0, opacity: 0 }}
+                    animate={{ width: "auto", opacity: 1 }}
+                    exit={{ width: 0, opacity: 0 }}
+                    transition={{ duration: 0.14 }}
+                  >
+                    <Navigation />
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            ) : null}
 
             <motion.div
               // Desk and sheet: the page is a white card on the frame, inset so it
-              // never butts against the sidebar.
-              className="m-1.5 flex min-h-0 min-w-0 flex-1 flex-col self-stretch overflow-hidden rounded-lg border border-border bg-background shadow-xs"
+              // never butts against the sidebar unless the embedder asks for a flush pane.
+              className={cn(
+                "flex min-h-0 min-w-0 flex-1 flex-col self-stretch overflow-hidden bg-background",
+                isInset && "m-1.5 rounded-lg border border-border shadow-xs",
+              )}
               data-testid="studio-main-pane"
               transition={{ duration: 0.14 }}
             >
-              {shouldShowStartupIntrospectionRecovery ? (
+              {hasRecoverableIntrospectionWarning && errorState ? (
+                <div className="shrink-0 border-b border-border bg-card px-3 py-2">
+                  <IntrospectionStatusNotice
+                    compact
+                    description="Studio is showing the last successful schema snapshot."
+                    isRetrying={isRefetching}
+                    message={errorState.message}
+                    onRetry={() => void refetch()}
+                    queryPreview={errorState.queryPreview}
+                    source={errorState.adapterSource}
+                    title="Schema refresh failed"
+                    variant="warning"
+                  />
+                </div>
+              ) : null}
+              {hasNoAllowedView ? (
+                <NoAllowedViewsView />
+              ) : shouldShowStartupIntrospectionRecovery ? (
                 <StartupIntrospectionRecoveryView
                   errorState={errorState}
                   isRetrying={isRefetching}
@@ -229,10 +316,15 @@ function StudioContent() {
                 />
               ) : shouldShowDatabaseUnavailableView ? (
                 <DatabaseUnavailableView
-                  hasStreamsServer={typeof streamsUrl === "string"}
-                  hasTemporalServer={
-                    typeof temporalUrl === "string" && temporalUrl.length > 0
+                  hasStreamsServer={
+                    typeof streamsUrl === "string" && canView("stream")
                   }
+                  hasTemporalServer={
+                    typeof temporalUrl === "string" &&
+                    temporalUrl.length > 0 &&
+                    canView("temporal")
+                  }
+                  showNavigation={showNavigation}
                 />
               ) : (
                 <View />
@@ -245,12 +337,28 @@ function StudioContent() {
   );
 }
 
+function NoAllowedViewsView() {
+  return (
+    <div
+      className="flex h-full min-h-0 flex-col bg-background"
+      data-testid="studio-no-allowed-views"
+    >
+      <StudioHeader />
+      <div className="flex flex-1 items-center justify-center px-6 py-10 text-sm text-muted-foreground">
+        No Studio views are enabled for this session.
+      </div>
+    </div>
+  );
+}
+
 function DatabaseUnavailableView(props: {
   hasStreamsServer: boolean;
   hasTemporalServer: boolean;
+  showNavigation: boolean;
 }) {
-  const description =
-    props.hasStreamsServer && props.hasTemporalServer
+  const description = !props.showNavigation
+    ? "This Studio session was started without a database URL."
+    : props.hasStreamsServer && props.hasTemporalServer
       ? "This Studio session was started without a database URL. Select a stream or Temporal workflow view from the sidebar."
       : props.hasStreamsServer
         ? "This Studio session was started without a database URL. Select a stream from the sidebar to browse stream data."

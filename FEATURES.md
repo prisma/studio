@@ -665,6 +665,12 @@ Palette theme toggles stay interactive in browsers that expose the View Transiti
 Shared buttons, inputs, filter pills, visualizer nodes, confirmation dialogs, staged-cell overlays, grid cells, compact pagination controls, and the Prisma navigation mark resolve readable dark-mode treatment from those theme tokens and assets, so toolbar controls, page pickers, inline filters, schema cards, prompts, staged edits, table values, and the Studio brand chrome stay visible on dark host surfaces.
 When Studio runs in a full-page shell whose document has no host-authored background, it also syncs the resolved theme to the document root (`color-scheme` plus Studio's background color), so overscroll areas and the space behind Studio's rounded corners match the active theme instead of staying white. Host pages that style their own `<html>`/`<body>` background are left untouched.
 
+## Host Embedding Controls
+
+Embedded hosts that own their own navigation or product chrome can pass optional `allowedViews`, `chrome` (`navigation`, `inset`, `commandPalette`, `tableHeading`, `columnTypes`, `columnBadges`, `refreshSchema`), and `onLocationChange` props to `Studio`.
+`allowedViews` hides disallowed views across navigation, the command palette, cross-view links, and toast actions, falls back to the first runnable allowed view (rewriting disallowed hash targets in place), and fails closed when no allowed view is runnable.
+All options default to Studio's standalone behavior when omitted, so existing hosts see no change.
+
 ## Embeddable Recorded Schema and Branch Comparison
 
 `SchemaDiff` exposes the Migrations view's model cards, relation canvas, and schema panel without Studio providers or navigation.

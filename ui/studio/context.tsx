@@ -57,6 +57,88 @@ const REDUCED_MOTION_MEDIA_QUERY = "(prefers-reduced-motion: reduce)";
 
 export type StudioThemeMode = "dark" | "light" | "system";
 
+export const STUDIO_VIEWS = [
+  "table",
+  "schema",
+  "queries",
+  "console",
+  "sql",
+  "migrations",
+  "stream",
+  "temporal",
+] as const;
+
+export type StudioView = (typeof STUDIO_VIEWS)[number];
+
+const STUDIO_VIEW_SET: ReadonlySet<string> = new Set(STUDIO_VIEWS);
+
+export function isStudioView(value: unknown): value is StudioView {
+  return typeof value === "string" && STUDIO_VIEW_SET.has(value);
+}
+
+export const DATABASE_STUDIO_VIEWS: ReadonlySet<StudioView> = new Set([
+  "table",
+  "schema",
+  "queries",
+  "console",
+  "sql",
+  "migrations",
+]);
+
+export interface StudioChromeOptions {
+  /**
+   * Show PK, FK, auto-increment, and computed badges in table column headers
+   * (the required `*` indicator remains visible). Defaults to `true`.
+   */
+  columnBadges?: boolean;
+  /**
+   * Show inline database column type labels in table column headers and the
+   * type/nullable header strip in cell editors. When `false`, truncated column
+   * headers still show a name-only tooltip without a type line. Defaults to
+   * `true`.
+   */
+  columnTypes?: boolean;
+  /** Enable Studio's command palette and its ⌘K / Ctrl+K shortcut. Defaults to `true`. */
+  commandPalette?: boolean;
+  /** Frame the main pane as an inset card inside the shell. Set to `false` for flush embedding. Defaults to `true`. */
+  inset?: boolean;
+  /**
+   * Show Studio's left navigation sidebar and its header toggle button. When
+   * `false`, the host is responsible for displaying which database or service
+   * is open. Defaults to `true`.
+   */
+  navigation?: boolean;
+  /** Show the "Refresh schema" button in the table toolbar and its tooltip hint. Defaults to `true`. */
+  refreshSchema?: boolean;
+  /**
+   * Show the active table name heading visibly in the table toolbar. When
+   * `false`, the heading remains visually hidden (`sr-only`) for accessibility.
+   * Defaults to `true`.
+   */
+  tableHeading?: boolean;
+}
+
+export type ResolvedStudioChromeOptions = Required<StudioChromeOptions>;
+
+export const DEFAULT_STUDIO_CHROME: ResolvedStudioChromeOptions = {
+  columnBadges: true,
+  columnTypes: true,
+  commandPalette: true,
+  inset: true,
+  navigation: true,
+  refreshSchema: true,
+  tableHeading: true,
+};
+
+export interface StudioLocation {
+  /** Active database schema name, or `""` when `hasDatabase` is `false`. */
+  schema: string;
+  /** Active table name when `view === "table"` and a table is selected; otherwise `null`. */
+  table: string | null;
+  /** Active resolved Studio view, or `null` when unknown or when `allowedViews` leaves no runnable view. */
+  view: StudioView | null;
+}
+
 type DocumentWithViewTransition = Document & {
   startViewTransition?: (update: () => void | Promise<void>) => {
     finished: Promise<void>;
@@ -129,7 +211,8 @@ function prefersReducedMotion(): boolean {
 }
 
 function getViewTransitionStarter():
-  DocumentWithViewTransition["startViewTransition"] | undefined {
+  | DocumentWithViewTransition["startViewTransition"]
+  | undefined {
   if (typeof document === "undefined" || prefersReducedMotion()) {
     return undefined;
   }
@@ -277,11 +360,15 @@ function normalizeStudioUiState(
  */
 interface StudioContextValue {
   adapter: Adapter;
+  allowedViews?: readonly StudioView[];
+  chrome: ResolvedStudioChromeOptions;
   /** The embedder's database label, already stripped of credentials. */
   databaseLabel: string | null;
   documentTitle: boolean;
   hasDatabase: boolean;
+  isViewAllowed: (view: StudioView) => boolean;
   llm?: StudioLlm;
+  onLocationChange?: (location: StudioLocation) => void;
   queryInsights?: Adapter["queryInsights"];
   streamsUrl?: string;
   temporalUrl?: string;
@@ -329,11 +416,14 @@ const StudioContext = createContext<StudioContextValue | undefined>(undefined);
 
 export type StudioContextProviderProps = PropsWithChildren<{
   adapter: Adapter;
+  allowedViews?: readonly StudioView[];
+  chrome?: StudioChromeOptions;
   databaseLabel?: string;
   documentTitle?: boolean;
   hasDatabase?: boolean;
   llm?: StudioLlm;
   onEvent?: (event: StudioEvent) => void;
+  onLocationChange?: (location: StudioLocation) => void;
   onThemeModeChange?: (themeMode: StudioThemeMode) => void;
   streamsUrl?: string;
   temporalUrl?: string;
@@ -345,7 +435,10 @@ export function StudioContextProvider(props: StudioContextProviderProps) {
   const {
     children,
     onEvent: emitEvent,
+    onLocationChange,
     adapter,
+    allowedViews: rawAllowedViews,
+    chrome: rawChrome,
     databaseLabel: rawDatabaseLabel,
     documentTitle = false,
     hasDatabase = true,
@@ -356,6 +449,57 @@ export function StudioContextProvider(props: StudioContextProviderProps) {
     theme,
     themeMode: hostThemeMode,
   } = props;
+  const chromeColumnBadges =
+    rawChrome?.columnBadges ?? DEFAULT_STUDIO_CHROME.columnBadges;
+  const chromeColumnTypes =
+    rawChrome?.columnTypes ?? DEFAULT_STUDIO_CHROME.columnTypes;
+  const chromeCommandPalette =
+    rawChrome?.commandPalette ?? DEFAULT_STUDIO_CHROME.commandPalette;
+  const chromeInset = rawChrome?.inset ?? DEFAULT_STUDIO_CHROME.inset;
+  const chromeNavigation =
+    rawChrome?.navigation ?? DEFAULT_STUDIO_CHROME.navigation;
+  const chromeRefreshSchema =
+    rawChrome?.refreshSchema ?? DEFAULT_STUDIO_CHROME.refreshSchema;
+  const chromeTableHeading =
+    rawChrome?.tableHeading ?? DEFAULT_STUDIO_CHROME.tableHeading;
+  const chrome = useMemo<ResolvedStudioChromeOptions>(
+    () => ({
+      columnBadges: chromeColumnBadges,
+      columnTypes: chromeColumnTypes,
+      commandPalette: chromeCommandPalette,
+      inset: chromeInset,
+      navigation: chromeNavigation,
+      refreshSchema: chromeRefreshSchema,
+      tableHeading: chromeTableHeading,
+    }),
+    [
+      chromeColumnBadges,
+      chromeColumnTypes,
+      chromeCommandPalette,
+      chromeInset,
+      chromeNavigation,
+      chromeRefreshSchema,
+      chromeTableHeading,
+    ],
+  );
+  const allowedViewsKey =
+    rawAllowedViews === undefined ? "__all__" : JSON.stringify(rawAllowedViews);
+  const allowedViews = useMemo<readonly StudioView[] | undefined>(
+    () => (rawAllowedViews === undefined ? undefined : [...rawAllowedViews]),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [allowedViewsKey],
+  );
+  const allowedViewSet = useMemo<ReadonlySet<StudioView> | null>(
+    () => (allowedViews === undefined ? null : new Set(allowedViews)),
+    [allowedViews],
+  );
+  const isViewAllowed = useCallback(
+    (view: StudioView) =>
+      allowedViewSet === null ? true : allowedViewSet.has(view),
+    [allowedViewSet],
+  );
+  const isViewAllowedRef = useRef(isViewAllowed);
+  isViewAllowedRef.current = isViewAllowed;
   // Strip credentials once, at the boundary, so no raw connection string is
   // ever held in Studio state or rendered.
   const databaseLabel = useMemo(
@@ -548,7 +692,8 @@ export function StudioContextProvider(props: StudioContextProviderProps) {
   const getOrCreateRowsCollection = useCallback(
     <T,>(key: string, factory: () => T): T => {
       const existingCollection = rowsCollectionCacheRef.current.get(key) as
-        T | undefined;
+        | T
+        | undefined;
 
       if (existingCollection != null) {
         return existingCollection;
@@ -638,12 +783,16 @@ export function StudioContextProvider(props: StudioContextProviderProps) {
         }
 
         toast.error(`"${payload.operation}" operation failed`, {
-          action: {
-            label: "Console",
-            onClick: () => {
-              window.location.hash = createUrl({ viewParam: "console" });
-            },
-          },
+          ...(isViewAllowedRef.current("console")
+            ? {
+                action: {
+                  label: "Console",
+                  onClick: () => {
+                    window.location.hash = createUrl({ viewParam: "console" });
+                  },
+                },
+              }
+            : {}),
           description: payload.error.message,
         });
       }
@@ -823,10 +972,14 @@ export function StudioContextProvider(props: StudioContextProviderProps) {
       <StudioContext.Provider
         value={{
           adapter,
+          allowedViews,
+          chrome,
           databaseLabel,
           documentTitle,
           hasDatabase,
+          isViewAllowed,
           llm,
+          onLocationChange,
           queryInsights,
           streamsUrl,
           temporalUrl,

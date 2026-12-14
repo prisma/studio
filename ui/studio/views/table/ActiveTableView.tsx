@@ -141,7 +141,18 @@ const FOCUSED_CELL_REPEAT_DELAY_MS = 50;
 
 export function ActiveTableView(_props: ViewProps) {
   const isMutating = Boolean(useIsMutating());
-  const { adapter, hasAiFilter, requestLlm, temporalUrl } = useStudio();
+  const {
+    adapter,
+    chrome,
+    hasAiFilter,
+    isViewAllowed,
+    requestLlm,
+    temporalUrl,
+  } = useStudio();
+  const showTableHeading = chrome?.tableHeading ?? true;
+  const showRefreshSchema = chrome?.refreshSchema ?? true;
+  const canViewStream = isViewAllowed ? isViewAllowed("stream") : true;
+  const canViewTemporal = isViewAllowed ? isViewAllowed("temporal") : true;
   const {
     metadata: { activeTable },
     createUrl,
@@ -421,7 +432,7 @@ export function ActiveTableView(_props: ViewProps) {
     [activeTable?.columns, rowSelectionState, rows],
   );
   const tableHistoryUrl = useMemo(() => {
-    if (!activeTable || !hasPrismaWalStream) {
+    if (!canViewStream || !activeTable || !hasPrismaWalStream) {
       return null;
     }
 
@@ -437,20 +448,31 @@ export function ActiveTableView(_props: ViewProps) {
       streamParam: "prisma-wal",
       viewParam: "stream",
     });
-  }, [activeTable, createUrl, hasPrismaWalStream, selectedRowHistoryClause]);
+  }, [
+    activeTable,
+    canViewStream,
+    createUrl,
+    hasPrismaWalStream,
+    selectedRowHistoryClause,
+  ]);
   const tableHistoryAriaLabel = useMemo(() => {
-    if (!activeTable || !hasPrismaWalStream) {
+    if (!canViewStream || !activeTable || !hasPrismaWalStream) {
       return null;
     }
 
     return selectedRowHistoryClause
       ? `Open history for selected ${activeTable.schema}.${activeTable.name} row`
       : `Open history for ${activeTable.schema}.${activeTable.name}`;
-  }, [activeTable, hasPrismaWalStream, selectedRowHistoryClause]);
+  }, [
+    activeTable,
+    canViewStream,
+    hasPrismaWalStream,
+    selectedRowHistoryClause,
+  ]);
 
   // Reverse jump from a selected Postgres row into Temporal Workflows matching its single-column PK value.
   const selectedRowWorkflowUrl = useMemo(() => {
-    if (!activeTable || !temporalUrl) {
+    if (!canViewTemporal || !activeTable || !temporalUrl) {
       return null;
     }
     const selectedRowIds = Object.entries(rowSelectionState)
@@ -490,6 +512,7 @@ export function ActiveTableView(_props: ViewProps) {
     });
   }, [
     activeTable,
+    canViewTemporal,
     createUrl,
     rowSelectionState,
     rows,
@@ -1690,6 +1713,7 @@ export function ActiveTableView(_props: ViewProps) {
     <>
       <StudioHeader
         title={activeTable.name}
+        hideTitleVisually={!showTableHeading}
         className={
           editingFilter.filters.length > 0 ? "border-b-0 pb-2" : undefined
         }
@@ -1738,28 +1762,30 @@ export function ActiveTableView(_props: ViewProps) {
                   </TooltipContent>
                 </Tooltip>
               ) : null}
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Button
-                    aria-label="Refresh schema"
-                    variant="ghost"
-                    size="icon"
-                    className="size-8 text-muted-foreground hover:text-foreground"
-                    onClick={() => void refreshSchema()}
-                    disabled={isIntrospectionRefetching}
-                  >
-                    <Columns3Cog
-                      data-icon="inline-start"
-                      className={cn(
-                        isIntrospectionRefetching && "animate-pulse",
-                      )}
-                    />
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent side="bottom" align="end">
-                  Refresh schema
-                </TooltipContent>
-              </Tooltip>
+              {showRefreshSchema ? (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      aria-label="Refresh schema"
+                      variant="ghost"
+                      size="icon"
+                      className="size-8 text-muted-foreground hover:text-foreground"
+                      onClick={() => void refreshSchema()}
+                      disabled={isIntrospectionRefetching}
+                    >
+                      <Columns3Cog
+                        data-icon="inline-start"
+                        className={cn(
+                          isIntrospectionRefetching && "animate-pulse",
+                        )}
+                      />
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent side="bottom" align="end">
+                    Refresh schema
+                  </TooltipContent>
+                </Tooltip>
+              ) : null}
               <Tooltip>
                 <TooltipTrigger asChild>
                   <Button

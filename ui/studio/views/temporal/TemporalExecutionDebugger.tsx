@@ -277,7 +277,9 @@ export function TemporalExecutionDebugger(
     void setTemporalEventParam(null, replace);
   };
 
-  const { hasDatabase, streamsUrl, temporalUrl } = useStudio();
+  const { hasDatabase, isViewAllowed, streamsUrl, temporalUrl } = useStudio();
+  const canViewStream = isViewAllowed ? isViewAllowed("stream") : true;
+  const canViewTable = isViewAllowed ? isViewAllowed("table") : true;
   const introspection = useIntrospection();
   const { streams } = useStreams();
   const targetStream =
@@ -579,6 +581,9 @@ export function TemporalExecutionDebugger(
 
   const entityLinksBySource = useMemo(() => {
     const bySource = new Map<string, Map<string, PayloadEntityLink>>();
+    if (!canViewTable) {
+      return bySource;
+    }
     for (const entity of correlatedEntities) {
       if (!entity.jsonPath) continue;
       let pathMap = bySource.get(entity.source);
@@ -612,7 +617,7 @@ export function TemporalExecutionDebugger(
       });
     }
     return bySource;
-  }, [correlatedEntities, createUrl]);
+  }, [canViewTable, correlatedEntities, createUrl]);
 
   const workflowTaskFailure = data?.workflowTaskFailure ?? null;
   const fullHistoryDownloadUrl =
@@ -1133,7 +1138,9 @@ export function TemporalExecutionDebugger(
                     Open Parent Run
                   </DropdownMenuItem>
                 ) : null}
-                {execution && typeof streamsUrl === "string" ? (
+                {execution &&
+                canViewStream &&
+                typeof streamsUrl === "string" ? (
                   <DropdownMenuItem asChild>
                     <a
                       href={createUrl({
@@ -1147,7 +1154,7 @@ export function TemporalExecutionDebugger(
                     </a>
                   </DropdownMenuItem>
                 ) : null}
-                {execution && hasDatabase ? (
+                {execution && canViewTable && hasDatabase ? (
                   <DropdownMenuItem asChild>
                     <a
                       href={createUrl({

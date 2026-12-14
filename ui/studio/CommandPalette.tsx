@@ -339,7 +339,20 @@ export function StudioCommandPaletteProvider(props: PropsWithChildren) {
     [paletteUiState.isOpen, setIsOpen, viewActions],
   );
 
+  const { chrome } = useStudio();
+  const isCommandPaletteEnabled = chrome?.commandPalette ?? true;
+
   useEffect(() => {
+    if (!isCommandPaletteEnabled && paletteUiState.isOpen) {
+      setIsOpen(false);
+    }
+  }, [isCommandPaletteEnabled, paletteUiState.isOpen, setIsOpen]);
+
+  useEffect(() => {
+    if (!isCommandPaletteEnabled) {
+      return;
+    }
+
     function handleKeyDown(event: KeyboardEvent) {
       if (
         event.key.toLowerCase() !== "k" ||
@@ -358,7 +371,7 @@ export function StudioCommandPaletteProvider(props: PropsWithChildren) {
     return () => {
       window.removeEventListener("keydown", handleKeyDown);
     };
-  }, [setIsOpen]);
+  }, [isCommandPaletteEnabled, setIsOpen]);
 
   return (
     <CommandPaletteContext.Provider value={commandPaletteRegistryContextValue}>
@@ -366,7 +379,7 @@ export function StudioCommandPaletteProvider(props: PropsWithChildren) {
         value={commandPaletteStateContextValue}
       >
         {children}
-        <StudioCommandPalette />
+        {isCommandPaletteEnabled ? <StudioCommandPalette /> : null}
       </CommandPaletteStateContext.Provider>
     </CommandPaletteContext.Provider>
   );
@@ -374,10 +387,12 @@ export function StudioCommandPaletteProvider(props: PropsWithChildren) {
 
 function StudioCommandPalette() {
   const {
+    chrome,
     hasDatabase,
     isDarkMode,
     isNavigationOpen,
     isThemeModeLocked,
+    isViewAllowed,
     setThemeMode,
     streamsUrl,
     temporalUrl,
@@ -434,8 +449,10 @@ function StudioCommandPalette() {
         }),
       );
   }, [query, viewActions]);
+  const canViewTable = isViewAllowed ? isViewAllowed("table") : true;
+  const canViewTemporal = isViewAllowed ? isViewAllowed("temporal") : true;
   const visibleTableItems = useMemo(() => {
-    if (!hasDatabase) {
+    if (!hasDatabase || !canViewTable) {
       return [];
     }
 
@@ -454,12 +471,13 @@ function StudioCommandPalette() {
       },
       section: "tables",
     }));
-  }, [createUrl, hasDatabase, tables]);
-  const overflowTableCount = hasDatabase
-    ? Math.max(tables.length - visibleTableItems.length, 0)
-    : 0;
+  }, [canViewTable, createUrl, hasDatabase, tables]);
+  const overflowTableCount =
+    hasDatabase && canViewTable
+      ? Math.max(tables.length - visibleTableItems.length, 0)
+      : 0;
   const moreTablesItem = useMemo<CommandPaletteItem | null>(() => {
-    if (overflowTableCount === 0) {
+    if (overflowTableCount === 0 || chrome?.navigation === false) {
       return null;
     }
 
@@ -482,6 +500,7 @@ function StudioCommandPalette() {
       section: "tables",
     };
   }, [
+    chrome?.navigation,
     isNavigationOpen,
     overflowTableCount,
     setTableSearchUiState,
@@ -548,9 +567,12 @@ function StudioCommandPalette() {
   const viewItems = useMemo(() => {
     const items: CommandPaletteItem[] = [];
 
+    const canView = (view: Parameters<typeof isViewAllowed>[0]) =>
+      isViewAllowed ? isViewAllowed(view) : true;
+
     if (hasDatabase) {
-      items.push(
-        {
+      if (canView("schema")) {
+        items.push({
           disabled: false,
           icon: GalleryVerticalEnd,
           id: "view:schema",
@@ -560,8 +582,10 @@ function StudioCommandPalette() {
             window.location.hash = createUrl({ viewParam: "schema" });
           },
           section: "views",
-        },
-        {
+        });
+      }
+      if (canView("console")) {
+        items.push({
           disabled: false,
           icon: BetweenVerticalStart,
           id: "view:console",
@@ -571,8 +595,10 @@ function StudioCommandPalette() {
             window.location.hash = createUrl({ viewParam: "console" });
           },
           section: "views",
-        },
-        {
+        });
+      }
+      if (canView("sql")) {
+        items.push({
           disabled: false,
           icon: FileCode2,
           id: "view:sql",
@@ -582,11 +608,11 @@ function StudioCommandPalette() {
             window.location.hash = createUrl({ viewParam: "sql" });
           },
           section: "views",
-        },
-      );
+        });
+      }
     }
 
-    if (hasTemporal) {
+    if (hasTemporal && canView("temporal")) {
       const ns = temporalNamespace;
       const temporalLabel = (name: string) =>
         isTemporalOnly ? name : `Temporal ${name}`;
@@ -742,6 +768,7 @@ function StudioCommandPalette() {
     hasDatabase,
     hasTemporal,
     isTemporalOnly,
+    isViewAllowed,
     query,
     temporalCapabilities,
     temporalFollow,
@@ -758,7 +785,9 @@ function StudioCommandPalette() {
   }, [query]);
 
   const isTemporalConnected =
-    typeof temporalUrl === "string" && temporalUrl.length > 0;
+    canViewTemporal &&
+    typeof temporalUrl === "string" &&
+    temporalUrl.length > 0;
   const isTemporalSearchActive =
     isTemporalConnected && isOpen && temporalSearch.length >= 2;
   const isScheduleSearchEnabled =

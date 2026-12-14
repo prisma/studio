@@ -15,6 +15,7 @@ import {
 } from "../../lib/datatype-display";
 import { cn } from "../../lib/utils";
 import { ColumnBadge } from "../ColumnBadge";
+import { useOptionalStudio } from "../context";
 import { HEADER_TOOLTIP_TRIGGER_ATTRIBUTE } from "./header-tooltip-trigger";
 
 // Header details are hover tooltips; keyboard users reach the same tooltips by
@@ -76,17 +77,22 @@ function HeaderTooltipIcon(props: {
 function ColumnNameAndType(props: {
   datatype: Column["datatype"];
   name: string;
+  showType: boolean;
 }) {
-  const { datatype, name } = props;
+  const { datatype, name, showType } = props;
   const description = describeColumnType(datatype);
   const [nameRef, isNameTruncated] = useIsTruncated<HTMLSpanElement>(name);
   const [labelRef, isTypeTruncated] = useIsTruncated<HTMLSpanElement>(
-    description.label,
+    showType ? description.label : "",
   );
-  const tooltip = getColumnTypeTooltip(description, {
-    isTypeTruncated,
-    truncatedName: isNameTruncated ? name : null,
-  });
+  const tooltip = showType
+    ? getColumnTypeTooltip(description, {
+        isTypeTruncated,
+        truncatedName: isNameTruncated ? name : null,
+      })
+    : isNameTruncated
+      ? { affinity: null, name, type: null }
+      : null;
   const hasTooltip = tooltip != null;
   // Controlled so the trigger can stop showing a tooltip (the column was
   // widened) without switching Radix between controlled and uncontrolled.
@@ -127,13 +133,15 @@ function ColumnNameAndType(props: {
             {/* `flex-1` (flex-basis 0) gives the type only the width the
                 column name leaves over, so a long type truncates first and
                 never takes width from the name. */}
-            <span
-              ref={labelRef}
-              data-column-type-label=""
-              className="min-w-0 flex-1 truncate lowercase text-muted-foreground"
-            >
-              {description.label}
-            </span>
+            {showType ? (
+              <span
+                ref={labelRef}
+                data-column-type-label=""
+                className="min-w-0 flex-1 truncate lowercase text-muted-foreground"
+              >
+                {description.label}
+              </span>
+            ) : null}
           </span>
         </TooltipTrigger>
         {tooltip && (
@@ -146,19 +154,23 @@ function ColumnNameAndType(props: {
                 {tooltip.name}
               </p>
             )}
-            <p
-              className={cn(
-                "line-clamp-6 break-all",
-                tooltip.type != null && "font-mono",
-              )}
-            >
-              {tooltip.type ?? "No declared type"}
-            </p>
-            {tooltip.affinity && (
-              <p className="text-muted-foreground">
-                SQLite affinity: {tooltip.affinity}
-              </p>
-            )}
+            {showType ? (
+              <>
+                <p
+                  className={cn(
+                    "line-clamp-6 break-all",
+                    tooltip.type != null && "font-mono",
+                  )}
+                >
+                  {tooltip.type ?? "No declared type"}
+                </p>
+                {tooltip.affinity && (
+                  <p className="text-muted-foreground">
+                    SQLite affinity: {tooltip.affinity}
+                  </p>
+                )}
+              </>
+            ) : null}
           </TooltipContent>
         )}
       </Tooltip>
@@ -167,6 +179,9 @@ function ColumnNameAndType(props: {
 }
 
 export function DataGridHeaderCell({ column }: { column: Column }) {
+  const studio = useOptionalStudio();
+  const showBadges = studio?.chrome?.columnBadges ?? true;
+  const showTypes = studio?.chrome?.columnTypes ?? true;
   const {
     datatype,
     fkColumn,
@@ -181,12 +196,12 @@ export function DataGridHeaderCell({ column }: { column: Column }) {
 
   return (
     <div className="flex min-w-0 items-center gap-1 overflow-hidden">
-      {pkPosition != null && (
+      {showBadges && pkPosition != null && (
         <HeaderTooltipIcon label="Primary key">
           <ColumnBadge kind="primary-key" size="sm" />
         </HeaderTooltipIcon>
       )}
-      {fkColumn != null && (
+      {showBadges && fkColumn != null && (
         <HeaderTooltipIcon
           label="Foreign key"
           tooltip={`Foreign key - references ${[fkSchema, fkTable, fkColumn]
@@ -196,12 +211,12 @@ export function DataGridHeaderCell({ column }: { column: Column }) {
           <ColumnBadge kind="foreign-key" size="sm" />
         </HeaderTooltipIcon>
       )}
-      {isAutoincrement && (
+      {showBadges && isAutoincrement && (
         <HeaderTooltipIcon label="Auto-increment">
           <ArrowUp10 size={12} className="text-muted-foreground" />
         </HeaderTooltipIcon>
       )}
-      {isComputed && (
+      {showBadges && isComputed && (
         <HeaderTooltipIcon label="Computed">
           <Calculator size={12} className="text-muted-foreground" />
         </HeaderTooltipIcon>
@@ -214,7 +229,7 @@ export function DataGridHeaderCell({ column }: { column: Column }) {
           <Asterisk size={12} className="text-destructive" />
         </HeaderTooltipIcon>
       )}
-      <ColumnNameAndType datatype={datatype} name={name} />
+      <ColumnNameAndType datatype={datatype} name={name} showType={showTypes} />
     </div>
   );
 }
