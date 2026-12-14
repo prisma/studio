@@ -141,7 +141,9 @@ const FOCUSED_CELL_REPEAT_DELAY_MS = 50;
 
 export function ActiveTableView(_props: ViewProps) {
   const isMutating = Boolean(useIsMutating());
-  const { adapter, hasAiFilter, requestLlm, temporalUrl } = useStudio();
+  const { adapter, chrome, hasAiFilter, requestLlm, temporalUrl } = useStudio();
+  const showTableHeading = chrome?.tableHeading ?? true;
+  const showRefreshSchema = chrome?.refreshSchema ?? true;
   const {
     metadata: { activeTable },
     createUrl,
@@ -1689,7 +1691,7 @@ export function ActiveTableView(_props: ViewProps) {
   return (
     <>
       <StudioHeader
-        title={activeTable.name}
+        title={showTableHeading ? activeTable.name : undefined}
         className={
           editingFilter.filters.length > 0 ? "border-b-0 pb-2" : undefined
         }
@@ -1738,28 +1740,30 @@ export function ActiveTableView(_props: ViewProps) {
                   </TooltipContent>
                 </Tooltip>
               ) : null}
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Button
-                    aria-label="Refresh schema"
-                    variant="ghost"
-                    size="icon"
-                    className="size-8 text-muted-foreground hover:text-foreground"
-                    onClick={() => void refreshSchema()}
-                    disabled={isIntrospectionRefetching}
-                  >
-                    <Columns3Cog
-                      data-icon="inline-start"
-                      className={cn(
-                        isIntrospectionRefetching && "animate-pulse",
-                      )}
-                    />
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent side="bottom" align="end">
-                  Refresh schema
-                </TooltipContent>
-              </Tooltip>
+              {showRefreshSchema ? (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      aria-label="Refresh schema"
+                      variant="ghost"
+                      size="icon"
+                      className="size-8 text-muted-foreground hover:text-foreground"
+                      onClick={() => void refreshSchema()}
+                      disabled={isIntrospectionRefetching}
+                    >
+                      <Columns3Cog
+                        data-icon="inline-start"
+                        className={cn(
+                          isIntrospectionRefetching && "animate-pulse",
+                        )}
+                      />
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent side="bottom" align="end">
+                    Refresh schema
+                  </TooltipContent>
+                </Tooltip>
+              ) : null}
               <Tooltip>
                 <TooltipTrigger asChild>
                   <Button

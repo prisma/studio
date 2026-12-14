@@ -4,11 +4,12 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
 } from "react";
 
 import { Adapter, AdapterIntrospectResult } from "@/data";
 
-import { useStudio } from "../studio/context";
+import { type StudioView, useStudio } from "../studio/context";
 import {
   getStudioServiceForView,
   recordStudioServiceLocation,
@@ -62,6 +63,7 @@ export function createUrl(values: UrlValues) {
 
 function getDefaultParams(args: {
   adapter: Adapter;
+  allowedViews?: readonly StudioView[];
   hasDatabase: boolean;
   hasStreamsServer: boolean;
   hasTemporalServer: boolean;
@@ -69,6 +71,7 @@ function getDefaultParams(args: {
 }) {
   const {
     adapter,
+    allowedViews,
     hasDatabase,
     hasStreamsServer,
     hasTemporalServer,
@@ -84,13 +87,19 @@ function getDefaultParams(args: {
   const pageSize = "25";
   const search = "";
   const searchScope = "table";
-  const view = !hasDatabase
+  const preferredView: StudioView = !hasDatabase
     ? hasStreamsServer
       ? "stream"
       : hasTemporalServer
         ? "temporal"
         : "table"
     : "table";
+  const view: StudioView =
+    allowedViews &&
+    allowedViews.length > 0 &&
+    !allowedViews.includes(preferredView)
+      ? (allowedViews[0] ?? preferredView)
+      : preferredView;
 
   return {
     schema,
@@ -137,13 +146,20 @@ function buildNavigationTableNames(introspection: AdapterIntrospectResult) {
 function useNavigationInternal() {
   const {
     adapter,
+    allowedViews,
     hasDatabase,
     hasQueryInsights,
+    isViewAllowed,
     navigationTableNamesCollection,
+    onLocationChange,
     streamsUrl,
     temporalUrl,
   } = useStudio();
-  const { data: introspection, isFetching } = useIntrospection();
+  const {
+    data: introspection,
+    hasResolvedIntrospection,
+    isFetching,
+  } = useIntrospection();
 
   const { schemas } = introspection;
   const hasTemporalServer =
@@ -152,12 +168,20 @@ function useNavigationInternal() {
     () =>
       getDefaultParams({
         adapter,
+        allowedViews,
         hasDatabase,
         hasStreamsServer: typeof streamsUrl === "string",
         hasTemporalServer,
         introspection,
       }),
-    [adapter, hasDatabase, hasTemporalServer, introspection, streamsUrl],
+    [
+      adapter,
+      allowedViews,
+      hasDatabase,
+      hasTemporalServer,
+      introspection,
+      streamsUrl,
+    ],
   );
 
   useEffect(() => {
@@ -267,7 +291,7 @@ function useNavigationInternal() {
     activeTables && resolvedTableParam
       ? activeTables[resolvedTableParam]
       : undefined;
-  const resolvedViewParam =
+  const candidateViewParam =
     !hasDatabase && viewParam === "temporal" && hasTemporalServer
       ? "temporal"
       : !hasDatabase && typeof streamsUrl === "string"
@@ -279,6 +303,47 @@ function useNavigationInternal() {
             : viewParam === "temporal" && !hasTemporalServer
               ? defaults.view
               : viewParam;
+  const resolvedViewParam =
+    candidateViewParam &&
+    isViewAllowed &&
+    !isViewAllowed(candidateViewParam as StudioView)
+      ? defaults.view
+      : candidateViewParam;
+
+  const lastReportedLocationKeyRef = useRef<string | null>(null);
+  const onLocationChangeRef = useRef(onLocationChange);
+  onLocationChangeRef.current = onLocationChange;
+
+  useEffect(() => {
+    if (!onLocationChangeRef.current) {
+      return;
+    }
+    if (hasDatabase && !hasResolvedIntrospection) {
+      return;
+    }
+
+    const nextView = (resolvedViewParam as StudioView | null) ?? null;
+    const nextSchema = resolvedSchemaParam ?? "";
+    const nextTable = resolvedTableParam ?? null;
+    const key = `${nextView ?? ""}|${nextSchema}|${nextTable ?? ""}`;
+
+    if (lastReportedLocationKeyRef.current === key) {
+      return;
+    }
+    lastReportedLocationKeyRef.current = key;
+
+    onLocationChangeRef.current({
+      schema: nextSchema,
+      table: nextTable,
+      view: nextView,
+    });
+  }, [
+    hasDatabase,
+    hasResolvedIntrospection,
+    resolvedSchemaParam,
+    resolvedTableParam,
+    resolvedViewParam,
+  ]);
 
   const { storedRawHash } = useStoredRawHash();
   const [serviceLocations, setServiceLocations] =

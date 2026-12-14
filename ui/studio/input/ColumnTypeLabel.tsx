@@ -9,6 +9,7 @@ import {
   TooltipTrigger,
 } from "../../components/ui/tooltip";
 import { formatDatatypeName } from "../../lib/datatype-display";
+import { useOptionalStudio } from "../context";
 
 export interface ColumnTypeLabelProps {
   column: Column;
@@ -33,6 +34,11 @@ export function ColumnTypeLabel(
   props: PropsWithChildren<ColumnTypeLabelProps>,
 ) {
   const { children, column } = props;
+  const studio = useOptionalStudio();
+
+  if (studio?.chrome?.columnTypes === false) {
+    return <>{children}</>;
+  }
   const typeName = formatDatatypeName(column.datatype);
   const isArray = column.datatype.isArray;
 

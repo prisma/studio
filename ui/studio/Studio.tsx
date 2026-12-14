@@ -11,8 +11,11 @@ import { CustomTheme } from "../hooks/use-theme";
 import { cn } from "../lib/utils";
 import { StudioCommandPaletteProvider } from "./CommandPalette";
 import {
+  type StudioChromeOptions,
   StudioContextProvider,
+  type StudioLocation,
   type StudioThemeMode,
+  type StudioView,
   useStudio,
 } from "./context";
 import { IntrospectionStatusNotice } from "./IntrospectionStatusNotice";
@@ -74,6 +77,18 @@ export type StudioEvent = StudioEventBase & {
 export interface StudioProps {
   adapter: Adapter;
   /**
+   * Restricts Studio to the listed views. Disallowed views are hidden from
+   * navigation, the command palette, and toast jump actions, and hash URLs
+   * targeting them fall back to the first allowed view. Omit to allow all views.
+   */
+  allowedViews?: readonly StudioView[];
+  /**
+   * Controls optional host-facing Studio chrome elements (sidebar navigation,
+   * inset card framing, command palette, table heading, column type/badge
+   * metadata, and schema refresh). Every option defaults to `true`.
+   */
+  chrome?: StudioChromeOptions;
+  /**
    * Names the database this Studio is connected to, e.g. `Acme / production`
    * or a connection URL. Shown in the sidebar instead of the name the
    * database reports. Credentials and query parameters are always stripped;
@@ -89,6 +104,11 @@ export interface StudioProps {
   hasDatabase?: boolean;
   llm?: StudioLlm;
   onEvent?: (error: StudioEvent) => void;
+  /**
+   * Called whenever Studio's resolved location (`view`, `schema`, `table`)
+   * changes after introspection settles.
+   */
+  onLocationChange?: (location: StudioLocation) => void;
   /**
    * Called when the user picks a theme mode inside Studio while `themeMode` is
    * set. Without it, Studio hides its appearance controls.
@@ -114,11 +134,14 @@ export interface StudioProps {
 export function Studio(props: StudioProps) {
   const {
     adapter,
+    allowedViews,
+    chrome,
     databaseLabel,
     documentTitle,
     hasDatabase = true,
     llm,
     onEvent,
+    onLocationChange,
     onThemeModeChange,
     streamsUrl,
     temporalUrl,
@@ -134,11 +157,14 @@ export function Studio(props: StudioProps) {
   return (
     <StudioContextProvider
       adapter={adapter}
+      allowedViews={allowedViews}
+      chrome={chrome}
       databaseLabel={databaseLabel}
       documentTitle={documentTitle}
       hasDatabase={hasDatabase}
       llm={llm}
       onEvent={onEvent}
+      onLocationChange={onLocationChange}
       onThemeModeChange={onThemeModeChange}
       streamsUrl={streamsUrl}
       temporalUrl={temporalUrl}
@@ -163,8 +189,10 @@ const views: Record<string, (props: ViewProps) => JSX.Element | null> = {
 };
 
 function StudioContent() {
-  const { hasDatabase, isNavigationOpen, streamsUrl, temporalUrl } =
+  const { chrome, hasDatabase, isNavigationOpen, streamsUrl, temporalUrl } =
     useStudio();
+  const showNavigation = chrome?.navigation ?? true;
+  const isInset = chrome?.inset ?? true;
   const {
     metadata: { activeTable },
     viewParam,
@@ -196,28 +224,36 @@ function StudioContent() {
       <StudioCommandPaletteProvider>
         <div className={containerClasses}>
           <div
-            className="relative flex h-full min-h-0 w-full min-w-0 gap-0 overflow-hidden rounded-lg bg-sidebar"
+            className={cn(
+              "relative flex h-full min-h-0 w-full min-w-0 gap-0 overflow-hidden",
+              isInset ? "rounded-lg bg-sidebar" : "bg-background",
+            )}
             data-testid="studio-shell"
           >
-            <AnimatePresence mode="wait">
-              {isNavigationOpen && (
-                <motion.div
-                  // Clip while animating so the sidebar never slides under the page.
-                  className="shrink-0 overflow-hidden"
-                  initial={{ width: 0, opacity: 0 }}
-                  animate={{ width: "auto", opacity: 1 }}
-                  exit={{ width: 0, opacity: 0 }}
-                  transition={{ duration: 0.14 }}
-                >
-                  <Navigation />
-                </motion.div>
-              )}
-            </AnimatePresence>
+            {showNavigation ? (
+              <AnimatePresence mode="wait">
+                {isNavigationOpen && (
+                  <motion.div
+                    // Clip while animating so the sidebar never slides under the page.
+                    className="shrink-0 overflow-hidden"
+                    initial={{ width: 0, opacity: 0 }}
+                    animate={{ width: "auto", opacity: 1 }}
+                    exit={{ width: 0, opacity: 0 }}
+                    transition={{ duration: 0.14 }}
+                  >
+                    <Navigation />
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            ) : null}
 
             <motion.div
               // Desk and sheet: the page is a white card on the frame, inset so it
-              // never butts against the sidebar.
-              className="m-1.5 flex min-h-0 min-w-0 flex-1 flex-col self-stretch overflow-hidden rounded-lg border border-border bg-background shadow-xs"
+              // never butts against the sidebar unless the embedder asks for a flush pane.
+              className={cn(
+                "flex min-h-0 min-w-0 flex-1 flex-col self-stretch overflow-hidden bg-background",
+                isInset && "m-1.5 rounded-lg border border-border shadow-xs",
+              )}
               data-testid="studio-main-pane"
               transition={{ duration: 0.14 }}
             >

@@ -129,10 +129,13 @@ export function Navigation({ className }: NavigationProps) {
     hasDatabase,
     hasQueryInsights,
     isDarkMode,
+    isViewAllowed,
     navigationWidth,
     setNavigationWidth,
     temporalUrl,
   } = useStudio();
+  const canView = (view: Parameters<typeof isViewAllowed>[0]) =>
+    isViewAllowed ? isViewAllowed(view) : true;
   const [serviceLocations] = useUiState<StudioServiceLocations>(
     SERVICE_LOCATIONS_UI_STATE_KEY,
     NO_SERVICE_LOCATIONS,
@@ -699,93 +702,105 @@ export function Navigation({ className }: NavigationProps) {
         <>
           <Navigation.SchemaSelector />
 
-          <Navigation.Block label={`${databaseLabel} views`}>
-            <Navigation.Item
-              asChild
-              isActive={viewParam === "schema"}
-              className={navigationItemClasses}
-            >
-              <a
-                href={createUrl({
-                  schemaParam,
-                  viewParam: "schema",
-                })}
-                className="w-full"
-              >
-                <Network aria-hidden />
-                Visualizer
-              </a>
-            </Navigation.Item>
-            {hasQueryInsights && (
-              <Navigation.Item
-                asChild
-                isActive={viewParam === "queries"}
-                className={navigationItemClasses}
-              >
-                <a
-                  href={createUrl({
-                    schemaParam,
-                    viewParam: "queries",
-                  })}
-                  className="w-full"
+          {canView("schema") ||
+          (hasQueryInsights && canView("queries")) ||
+          canView("console") ||
+          canView("sql") ||
+          (hasMigrationHistory && canView("migrations")) ? (
+            <Navigation.Block label={`${databaseLabel} views`}>
+              {canView("schema") && (
+                <Navigation.Item
+                  asChild
+                  isActive={viewParam === "schema"}
+                  className={navigationItemClasses}
                 >
-                  <Activity aria-hidden />
-                  Queries
-                </a>
-              </Navigation.Item>
-            )}
-            <Navigation.Item
-              asChild
-              isActive={viewParam === "console"}
-              className={navigationItemClasses}
-            >
-              <a
-                href={createUrl({
-                  schemaParam,
-                  viewParam: "console",
-                })}
-                className="w-full"
-              >
-                <ScrollText aria-hidden />
-                Console
-              </a>
-            </Navigation.Item>
-            <Navigation.Item
-              asChild
-              isActive={viewParam === "sql"}
-              className={navigationItemClasses}
-            >
-              <a
-                href={createUrl({
-                  schemaParam,
-                  viewParam: "sql",
-                })}
-                className="w-full"
-              >
-                <Code2 aria-hidden />
-                SQL
-              </a>
-            </Navigation.Item>
-            {hasMigrationHistory && (
-              <Navigation.Item
-                asChild
-                isActive={viewParam === "migrations"}
-                className={navigationItemClasses}
-              >
-                <a
-                  href={createUrl({
-                    schemaParam,
-                    viewParam: "migrations",
-                  })}
-                  className="w-full"
-                  data-testid="navigation-migrations-item"
+                  <a
+                    href={createUrl({
+                      schemaParam,
+                      viewParam: "schema",
+                    })}
+                    className="w-full"
+                  >
+                    <Network aria-hidden />
+                    Visualizer
+                  </a>
+                </Navigation.Item>
+              )}
+              {hasQueryInsights && canView("queries") && (
+                <Navigation.Item
+                  asChild
+                  isActive={viewParam === "queries"}
+                  className={navigationItemClasses}
                 >
-                  <History aria-hidden />
-                  Migrations
-                </a>
-              </Navigation.Item>
-            )}
-          </Navigation.Block>
+                  <a
+                    href={createUrl({
+                      schemaParam,
+                      viewParam: "queries",
+                    })}
+                    className="w-full"
+                  >
+                    <Activity aria-hidden />
+                    Queries
+                  </a>
+                </Navigation.Item>
+              )}
+              {canView("console") && (
+                <Navigation.Item
+                  asChild
+                  isActive={viewParam === "console"}
+                  className={navigationItemClasses}
+                >
+                  <a
+                    href={createUrl({
+                      schemaParam,
+                      viewParam: "console",
+                    })}
+                    className="w-full"
+                  >
+                    <ScrollText aria-hidden />
+                    Console
+                  </a>
+                </Navigation.Item>
+              )}
+              {canView("sql") && (
+                <Navigation.Item
+                  asChild
+                  isActive={viewParam === "sql"}
+                  className={navigationItemClasses}
+                >
+                  <a
+                    href={createUrl({
+                      schemaParam,
+                      viewParam: "sql",
+                    })}
+                    className="w-full"
+                  >
+                    <Code2 aria-hidden />
+                    SQL
+                  </a>
+                </Navigation.Item>
+              )}
+              {hasMigrationHistory && canView("migrations") && (
+                <Navigation.Item
+                  asChild
+                  isActive={viewParam === "migrations"}
+                  className={navigationItemClasses}
+                >
+                  <a
+                    href={createUrl({
+                      schemaParam,
+                      viewParam: "migrations",
+                    })}
+                    className="w-full"
+                    data-testid="navigation-migrations-item"
+                  >
+                    <History aria-hidden />
+                    Migrations
+                  </a>
+                </Navigation.Item>
+              )}
+            </Navigation.Block>
+          ) : null}
 
           <Navigation.SearchableBlock
             blockKey="tables"
@@ -1048,7 +1063,12 @@ export function Navigation({ className }: NavigationProps) {
  * The palette (themes, views, actions) is otherwise only reachable by shortcut.
  */
 function CommandMenuHint() {
+  const { chrome } = useStudio();
   const commandPalette = useCommandPalette();
+
+  if (chrome?.commandPalette === false) {
+    return null;
+  }
 
   return (
     <div className="sticky bottom-0 mt-auto shrink-0 bg-sidebar px-2 pt-2 pb-3">
