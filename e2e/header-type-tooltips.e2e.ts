@@ -270,6 +270,36 @@ describe("PostgreSQL column header details", () => {
     expect(await selected.count()).toBe(0);
   });
 
+  it("keeps the cell selection when Escape closes a tooltip opened by hovering", async () => {
+    await scrollToColumn("datemultirange_col");
+    const selected = page.locator("td[data-selected]");
+
+    await page
+      .locator('td[data-grid-row-index="0"][data-grid-column-id="date_col"]')
+      .click();
+    await page
+      .locator(
+        'td[data-grid-row-index="2"][data-grid-column-id="daterange_col"]',
+      )
+      .click({ modifiers: ["Shift"] });
+    const selectedBefore = await selected.count();
+
+    expect(selectedBefore).toBeGreaterThan(1);
+
+    // Hover only: focus stays in the grid.
+    await columnName("datemultirange_col").hover();
+    await tooltip().waitFor({ timeout: ACTION_TIMEOUT_MS });
+    await page.keyboard.press("Escape");
+    await tooltip().waitFor({ state: "detached" });
+
+    expect(await selected.count()).toBe(selectedBefore);
+
+    // Clean up: Escape with no tooltip open clears the selection as before.
+    await page.mouse.move(0, 0);
+    await page.keyboard.press("Escape");
+    expect(await selected.count()).toBe(0);
+  });
+
   it.each([
     [
       "a header icon",

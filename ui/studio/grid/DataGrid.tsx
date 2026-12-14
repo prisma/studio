@@ -111,7 +111,11 @@ import {
   isFocusedCellInView,
   isKeyboardFocusInGrid,
 } from "./focused-cell";
-import { isHeaderTooltipTrigger } from "./header-tooltip-trigger";
+import {
+  isEscapeClosingHeaderTooltip,
+  isHeaderTooltipTrigger,
+  watchHeaderTooltipEscapes,
+} from "./header-tooltip-trigger";
 import {
   getCellSelectionAnchor,
   getCellSelectionFocus,
@@ -1976,6 +1980,8 @@ export function DataGrid(props: DataGridProps) {
     setRowSelection,
   ]);
 
+  useEffect(() => watchHeaderTooltipEscapes(), []);
+
   useEffect(() => {
     if (!hasAnySelection(selectionState) && !hasRowSelection) {
       return;
@@ -1987,8 +1993,12 @@ export function DataGrid(props: DataGridProps) {
       }
 
       if (event.key === "Escape") {
-        // Escape on a header tooltip trigger only closes its tooltip.
-        if (isHeaderTooltipTrigger(event.target)) {
+        // Escape that closes a header tooltip (focused or hovered) only
+        // closes the tooltip.
+        if (
+          isHeaderTooltipTrigger(event.target) ||
+          isEscapeClosingHeaderTooltip(event)
+        ) {
           return;
         }
 
