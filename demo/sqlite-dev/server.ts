@@ -198,10 +198,11 @@ function getOriginHost(origin: string): string | null {
 }
 
 const TRANSACTION_CONTROL_REGEX =
-  /^(?:\s|--[^\n]*(?:\n|$)|\/\*[\s\S]*?(?:\*\/|$))*(?:begin|commit|end|rollback|savepoint|release)\b/i;
+  /^(?:[\s;]|--[^\n]*(?:\n|$)|\/\*[\s\S]*?(?:\*\/|$))*(?:begin|commit|end|rollback|savepoint|release)\b/i;
 
 /**
- * Whether `sql` starts (after comments) with a statement that controls a
+ * Whether `sql` starts (after comments and empty statements, which SQLite
+ * skips: `;commit` still commits) with a statement that controls a
  * transaction. Inside a transaction batch those would end or split the
  * transaction the demo opened, so the batch's rollback couldn't undo them.
  */

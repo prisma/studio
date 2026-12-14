@@ -490,32 +490,40 @@ describe("SQLite demo query endpoint", () => {
     expect(error?.message).toMatch(/UNIQUE constraint failed/);
   });
 
-  it("refuses transaction control inside a transaction batch", async () => {
-    await post({
-      procedure: "query",
-      query: query(
-        "create table if not exists tx_probe (id integer primary key)",
-      ),
-    });
-    const response = await post({
-      procedure: "transaction",
-      queries: [
-        query("insert into tx_probe values (101)"),
-        query("commit"),
-        query("select * from no_such_table"),
-      ],
-    });
-    const [error] = (await response.json()) as [{ message: string } | null];
+  it.each([
+    ["commit", 101],
+    // SQLite skips empty statements, so these still commit.
+    [";commit", 102],
+    ["; ;  /* first */ ;\n-- then\nCOMMIT", 103],
+  ])(
+    "refuses transaction control inside a transaction batch: %j",
+    async (control, id) => {
+      await post({
+        procedure: "query",
+        query: query(
+          "create table if not exists tx_probe (id integer primary key)",
+        ),
+      });
+      const response = await post({
+        procedure: "transaction",
+        queries: [
+          query(`insert into tx_probe values (${id})`),
+          query(control),
+          query("select * from no_such_table"),
+        ],
+      });
+      const [error] = (await response.json()) as [{ message: string } | null];
 
-    expect(error?.message).toMatch(/transaction/i);
+      expect(error?.message).toMatch(/transaction control/i);
 
-    const check = await post({
-      procedure: "query",
-      query: query("select count(*) as n from tx_probe where id = 101"),
-    });
+      const check = await post({
+        procedure: "query",
+        query: query(`select count(*) as n from tx_probe where id = ${id}`),
+      });
 
-    expect(await check.json()).toEqual([null, [{ n: 0 }]]);
-  });
+      expect(await check.json()).toEqual([null, [{ n: 0 }]]);
+    },
+  );
 
   it("leaves a transaction it didn't open alone when its own BEGIN fails", async () => {
     await post({
