@@ -279,6 +279,17 @@ describe("SQLite demo query endpoint", () => {
     expect(rows).toEqual([{ "a;b": 1 }]);
   });
 
+  it("runs a query whose identifier is named like an Object.prototype member", async () => {
+    const response = await post({
+      procedure: "query",
+      query: query("select 1 as constructor;"),
+    });
+    const [error, rows] = (await response.json()) as [unknown, unknown[]];
+
+    expect(error).toBeNull();
+    expect(rows).toEqual([{ constructor: 1 }]);
+  });
+
   it("keeps integers above 2^53 exact", async () => {
     const response = await post({
       procedure: "query",

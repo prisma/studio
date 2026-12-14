@@ -67,21 +67,23 @@ const TRANSITIONS: readonly (readonly State[])[] = [
   /* End     */ [1,   7,  5,    5,      5,     5,   5,      5],
 ];
 
-const KEYWORDS: Record<string, Token> = {
-  create: Token.Create,
-  end: Token.End,
-  explain: Token.Explain,
-  temp: Token.Temp,
-  temporary: Token.Temp,
-  trigger: Token.Trigger,
-};
+// Maps, not object literals: a word like `constructor` must not find an
+// Object.prototype member.
+const KEYWORDS = new Map<string, Token>([
+  ["create", Token.Create],
+  ["end", Token.End],
+  ["explain", Token.Explain],
+  ["temp", Token.Temp],
+  ["temporary", Token.Temp],
+  ["trigger", Token.Trigger],
+]);
 
-const CLOSING_QUOTE: Record<string, string> = {
-  '"': '"',
-  "'": "'",
-  "[": "]",
-  "`": "`",
-};
+const CLOSING_QUOTE = new Map<string, string>([
+  ['"', '"'],
+  ["'", "'"],
+  ["[", "]"],
+  ["`", "`"],
+]);
 
 /** Reads the token at `start`; returns it and the index just past it. */
 function readToken(sql: string, start: number): [Token, number] {
@@ -107,7 +109,7 @@ function readToken(sql: string, start: number): [Token, number] {
     return [Token.Whitespace, end === -1 ? sql.length : end + 2];
   }
 
-  const closing = CLOSING_QUOTE[char];
+  const closing = CLOSING_QUOTE.get(char);
 
   if (closing) {
     // A doubled closing quote ('it''s') reads as two adjacent quoted tokens,
@@ -124,7 +126,7 @@ function readToken(sql: string, start: number): [Token, number] {
       end += 1;
     }
 
-    const keyword = KEYWORDS[sql.slice(start, end).toLowerCase()];
+    const keyword = KEYWORDS.get(sql.slice(start, end).toLowerCase());
 
     return [keyword ?? Token.Other, end];
   }

@@ -42,6 +42,14 @@ describe("countSqliteStatements", () => {
     ).toBe(1);
   });
 
+  it.each(["constructor", "toString", "__proto__", "hasOwnProperty"])(
+    "reads %s as a plain identifier, not an Object.prototype member",
+    (name) => {
+      expect(countSqliteStatements(`select 1 as ${name};`)).toBe(1);
+      expect(countSqliteStatements(`select ${name} from t; select 2`)).toBe(2);
+    },
+  );
+
   it("does not treat a column named trigger or end as a trigger", () => {
     expect(countSqliteStatements('select "trigger"; select end from t')).toBe(
       2,
