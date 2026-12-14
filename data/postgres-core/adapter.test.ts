@@ -391,6 +391,64 @@ describe("postgres-core/adapter", () => {
     });
   });
 
+  describe("update", () => {
+    it("stores multi-line text with its line breaks exactly", async () => {
+      // PRS-1239: the cell editor submits line breaks as stored (LF, CRLF
+      // and a lone CR); Postgres must store them byte for byte, in text and
+      // varchar columns.
+      const multiLine =
+        "\nline one\r\nline two\nline three\rline four\r\n日本 ✓\r";
+      const [introspectionError, introspection] = await adapter.introspect({});
+
+      expect(introspectionError).toBeNull();
+
+      const table = introspection?.schemas.public?.tables?.posts;
+
+      if (!table) {
+        throw new Error("Expected public.posts table in introspection");
+      }
+
+      const inserted = await pglite.query<{ id: number }>(
+        `insert into "public"."posts" ("title") values ('capybara') returning "id"`,
+      );
+      const id = inserted.rows[0]!.id;
+
+      try {
+        const [error] = await adapter.update(
+          {
+            changes: { content: multiLine, title: multiLine },
+            row: { id },
+            table,
+          },
+          {},
+        );
+
+        expect(error).toBeNull();
+
+        const stored = await pglite.query<{
+          content: string;
+          content_bytes: number;
+          title: string;
+          title_bytes: number;
+        }>(
+          `select "content", octet_length("content") as "content_bytes", "title", octet_length("title") as "title_bytes" from "public"."posts" where "id" = $1`,
+          [id],
+        );
+
+        expect(stored.rows[0]).toEqual({
+          content: multiLine,
+          content_bytes: Buffer.byteLength(multiLine, "utf8"),
+          title: multiLine,
+          title_bytes: Buffer.byteLength(multiLine, "utf8"),
+        });
+      } finally {
+        await pglite.query(`delete from "public"."posts" where "id" = $1`, [
+          id,
+        ]);
+      }
+    });
+  });
+
   describe("updateMany", () => {
     it("updates multiple rows through the transactional executor path", async () => {
       const [introspectionError, introspection] = await adapter.introspect({});

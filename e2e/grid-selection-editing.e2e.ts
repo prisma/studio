@@ -34,7 +34,7 @@ const cell = (row: number, column: string): Locator =>
   );
 const tick = (row: number): Locator => cell(row, "__ps_select");
 const editorInput = (): Locator =>
-  page.locator('[data-studio-cell-editor="true"] input');
+  page.locator('[data-studio-cell-editor="true"] :is(input, textarea)');
 const editorInputHasFocus = () =>
   editorInput().evaluate((element) => element === document.activeElement);
 const stagedCellCount = () => page.locator("td.ps-staged-cell").count();

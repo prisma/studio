@@ -22,6 +22,7 @@ async function flushMicrotasks() {
 afterEach(() => {
   document.body.innerHTML = "";
   delete document.body.dataset.studioSuppressCellOpenUntil;
+  vi.restoreAllMocks();
 });
 
 describe("PopoverCell", () => {
@@ -286,7 +287,14 @@ describe("PopoverCell", () => {
     return {
       input,
       openChanges,
-      pressKey(key: string, modifiers: { shiftKey?: boolean } = {}) {
+      pressKey(
+        key: string,
+        modifiers: {
+          isComposing?: boolean;
+          keyCode?: number;
+          shiftKey?: boolean;
+        } = {},
+      ) {
         let defaultPrevented = false;
 
         act(() => {
@@ -303,9 +311,116 @@ describe("PopoverCell", () => {
 
         return defaultPrevented;
       },
+      /** Fires an input method's composition or key-up event. */
+      fire(type: "compositionend" | "compositionstart" | "keyup") {
+        act(() => {
+          input.dispatchEvent(
+            type === "keyup"
+              ? new KeyboardEvent("keyup", { bubbles: true, key: "Enter" })
+              : new CompositionEvent(type, { bubbles: true }),
+          );
+        });
+      },
       unmount: () => act(() => root.unmount()),
     };
   }
+
+  it("ignores Enter, Escape and Tab while an input method is composing", async () => {
+    // PRS-1239: the Enter that confirms a Japanese or Chinese composition
+    // must not save the half-typed text, and Escape that abandons the
+    // composition must not cancel the edit.
+    const onNavigate = vi.fn();
+    const onSave = vi.fn(() => true);
+    const editor = await renderKeyboardEditor({ onNavigate, onSave });
+
+    // `isComposing` alone, with each key's ordinary key code, so this test
+    // fails if the `isComposing` check is dropped; the keyCode 229 check has
+    // its own test below. The browser's own handling of Enter (confirming
+    // the composition) must not be prevented.
+    expect(editor.pressKey("Enter", { isComposing: true, keyCode: 13 })).toBe(
+      false,
+    );
+    editor.pressKey("Escape", { isComposing: true, keyCode: 27 });
+    editor.pressKey("Tab", { isComposing: true, keyCode: 9 });
+
+    expect(onSave).not.toHaveBeenCalled();
+    expect(onNavigate).not.toHaveBeenCalled();
+    expect(editor.openChanges).toEqual([]);
+    expect(document.activeElement).toBe(editor.input);
+    editor.unmount();
+  });
+
+  it("ignores the keyCode 229 Enter Safari sends just after a composition ends", async () => {
+    // Safari ends the composition first, then sends the Enter that confirmed
+    // it with keyCode 229 and isComposing false.
+    vi.spyOn(navigator, "vendor", "get").mockReturnValue(
+      "Apple Computer, Inc.",
+    );
+    const onSave = vi.fn(() => true);
+    const editor = await renderKeyboardEditor({ onSave });
+
+    editor.fire("compositionstart");
+    editor.fire("compositionend");
+    expect(editor.pressKey("Enter", { keyCode: 229 })).toBe(false);
+    editor.fire("keyup");
+    expect(onSave).not.toHaveBeenCalled();
+
+    // The next Enter saves as usual, even with keyCode 229.
+    expect(editor.pressKey("Enter", { keyCode: 229 })).toBe(true);
+    expect(onSave).toHaveBeenCalledTimes(1);
+    editor.unmount();
+  });
+
+  it("ignores a keyCode 229 Enter while a composition is active", async () => {
+    const onSave = vi.fn(() => true);
+    const editor = await renderKeyboardEditor({ onSave });
+
+    editor.fire("compositionstart");
+    expect(editor.pressKey("Enter", { keyCode: 229 })).toBe(false);
+    expect(onSave).not.toHaveBeenCalled();
+    editor.unmount();
+  });
+
+  it("saves on a keyCode 229 Enter right after a composition ends outside Safari", async () => {
+    // An Android keyboard ends the composition of the word being typed,
+    // then sends Enter, which some report with keyCode 229.
+    vi.spyOn(navigator, "vendor", "get").mockReturnValue("Google Inc.");
+    const onSave = vi.fn(() => true);
+    const editor = await renderKeyboardEditor({ onSave });
+
+    editor.fire("compositionstart");
+    editor.fire("compositionend");
+    expect(editor.pressKey("Enter", { keyCode: 229 })).toBe(true);
+    expect(onSave).toHaveBeenCalledTimes(1);
+    editor.unmount();
+  });
+
+  it("in Safari, treats only the one key after a composition as its confirmation", async () => {
+    // A composition can also end with a click on a candidate, with no key.
+    vi.spyOn(navigator, "vendor", "get").mockReturnValue(
+      "Apple Computer, Inc.",
+    );
+    const onSave = vi.fn(() => true);
+    const editor = await renderKeyboardEditor({ onSave });
+
+    editor.fire("compositionstart");
+    editor.fire("compositionend");
+    expect(editor.pressKey("a", { keyCode: 229 })).toBe(false);
+    expect(editor.pressKey("Enter", { keyCode: 229 })).toBe(true);
+    expect(onSave).toHaveBeenCalledTimes(1);
+    editor.unmount();
+  });
+
+  it("saves on an Enter with keyCode 229 outside a composition", async () => {
+    // Some Android soft keyboards (Gboard among them) report keyCode 229
+    // for ordinary keys. Without a composition, that Enter must save.
+    const onSave = vi.fn(() => true);
+    const editor = await renderKeyboardEditor({ onSave });
+
+    expect(editor.pressKey("Enter", { keyCode: 229 })).toBe(true);
+    expect(onSave).toHaveBeenCalledTimes(1);
+    editor.unmount();
+  });
 
   it("keeps the editor open when the save is rejected", async () => {
     const editor = await renderKeyboardEditor({ onSave: () => "block" });

@@ -345,8 +345,17 @@ export function usePopoverActions(actions: {
     context?.setOpen(false);
   }, [context, onCancel]);
 
+  const isComposingKeyEvent = useComposingKeyCheck();
+
   const handleKeyDown = useCallback(
     (event: KeyboardEvent | ReactKeyboardEvent<HTMLElement>) => {
+      // While an input method (e.g. Japanese or Chinese input) is composing,
+      // Enter confirms the composition and Escape abandons it; neither may
+      // save or cancel the edit.
+      if (isComposingKeyEvent(event)) {
+        return;
+      }
+
       if (moveFocusAmongEditorActions(event)) {
         return;
       }
@@ -427,10 +436,68 @@ export function usePopoverActions(actions: {
 
       onNavigate(direction);
     },
-    [handleCancel, handleSave, onNavigate],
+    [handleCancel, handleSave, isComposingKeyEvent, onNavigate],
   );
 
   return { handleCancel, handleKeyDown, handleSave };
+}
+
+/**
+ * Returns a check for whether a key belongs to the input method rather than
+ * the editor. A key does while `isComposing` is set. A key reported with
+ * keyCode 229 does only while a composition is active, or, in Apple's WebKit
+ * (Safari and every iOS browser), when it is the first key after one ended:
+ * Safari ends the composition first, then sends the Enter that confirmed it
+ * with keyCode 229 and `isComposing` false. Otherwise keyCode 229 is an
+ * ordinary key: some Android soft keyboards report it for every key, Enter
+ * included, right after the word being typed ends its composition, and that
+ * Enter must still save.
+ */
+function useComposingKeyCheck() {
+  // "ended": a composition just ended and no key has been checked since.
+  const compositionRef = useRef<"composing" | "ended" | "none">("none");
+
+  useEffect(() => {
+    const handleStart = () => {
+      compositionRef.current = "composing";
+    };
+    const handleEnd = () => {
+      compositionRef.current = "ended";
+    };
+
+    document.addEventListener("compositionstart", handleStart, true);
+    document.addEventListener("compositionend", handleEnd, true);
+
+    return () => {
+      document.removeEventListener("compositionstart", handleStart, true);
+      document.removeEventListener("compositionend", handleEnd, true);
+    };
+  }, []);
+
+  return useCallback(
+    (event: KeyboardEvent | ReactKeyboardEvent<HTMLElement>): boolean => {
+      const nativeEvent = "nativeEvent" in event ? event.nativeEvent : event;
+      const composition = compositionRef.current;
+
+      if (composition === "ended") {
+        compositionRef.current = "none";
+      }
+
+      if (nativeEvent.isComposing) {
+        return true;
+      }
+
+      if (nativeEvent.keyCode !== 229) {
+        return false;
+      }
+
+      return (
+        composition === "composing" ||
+        (composition === "ended" && navigator.vendor.startsWith("Apple"))
+      );
+    },
+    [],
+  );
 }
 
 /**

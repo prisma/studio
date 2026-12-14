@@ -995,6 +995,48 @@ describe("sqlite-core/adapter", () => {
         database.exec('DELETE FROM "animals" WHERE "id" = 201');
       }
     });
+
+    it("stores multi-line text with its line breaks exactly", async () => {
+      // PRS-1239: the cell editor submits line breaks as stored (LF, CRLF
+      // and a lone CR); SQLite must store them byte for byte.
+      const multiLine =
+        "\nline one\r\nline two\nline three\rline four\r\n日本 ✓\r";
+
+      database.exec('DELETE FROM "animals" WHERE "id" = 202');
+      database.exec(
+        `INSERT INTO "animals" ("id", "name") VALUES (202, 'capybara')`,
+      );
+
+      const [introspectionError, introspection] = await adapter.introspect({});
+
+      expect(introspectionError).toBeNull();
+
+      const table = introspection?.schemas.main?.tables?.animals;
+
+      if (!table) {
+        throw new Error("Expected main.animals table in introspection");
+      }
+
+      try {
+        const [error] = await adapter.update(
+          { changes: { name: multiLine }, row: { id: 202 }, table },
+          {},
+        );
+
+        expect(error).toBeNull();
+
+        const stored = database
+          .prepare(
+            'SELECT "name", length(CAST("name" AS BLOB)) AS "bytes" FROM "animals" WHERE "id" = 202',
+          )
+          .get() as { bytes: number; name: string };
+
+        expect(stored.name).toBe(multiLine);
+        expect(stored.bytes).toBe(Buffer.byteLength(multiLine, "utf8"));
+      } finally {
+        database.exec('DELETE FROM "animals" WHERE "id" = 202');
+      }
+    });
   });
 
   describe("updateMany", () => {
