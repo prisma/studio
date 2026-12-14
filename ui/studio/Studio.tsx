@@ -226,7 +226,8 @@ function StudioContent() {
       : undefined) ?? BasicView;
   const hasNoAllowedView = allowedViews !== undefined && viewParam == null;
   const isNonDatabaseView = viewParam === "stream" || viewParam === "temporal";
-  const hasSidebarIntrospectionNotice = showNavigation && canView("table");
+  const hasSidebarIntrospectionNotice =
+    showNavigation && isNavigationOpen && canView("table");
   const shouldShowStartupIntrospectionRecovery =
     !hasNoAllowedView &&
     hasDatabase &&
