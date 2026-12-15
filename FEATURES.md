@@ -476,6 +476,7 @@ Pinning and drag reordering now animate the affected header and visible cells wi
 
 Wherever Studio displays a column's datatype (table header cells, the filter column picker, and the schema visualizer), native PostgreSQL catalog names are shown as their common SQL aliases: `int8` appears as `bigint`, `int4` as `integer`, `int2` as `smallint`, `float8` as `double precision`, `float4` as `real`, `bool` as `boolean`, and `bpchar` as `char`, with array types keeping their `[]` suffix (`int8[]` shows as `bigint[]`).
 Short catalog names already in common use (such as `timestamptz` and `varchar`) stay as-is, and user-defined types and other dialects are untouched.
+Header cells show native types in lowercase, but user-defined types such as enums keep the casing they were created with, so a Prisma `enum OrderStatus` reads as `OrderStatus` in the header, as it does in the schema visualizer.
 The mapping is display-only, so filtering, editing, and SQL generation keep using the real catalog names.
 
 ## SQLite Declared Column Types

@@ -132,12 +132,17 @@ function ColumnNameAndType(props: {
             </span>
             {/* `flex-1` (flex-basis 0) gives the type only the width the
                 column name leaves over, so a long type truncates first and
-                never takes width from the name. */}
+                never takes width from the name. Native types are shown in
+                lowercase; user-defined types (PostgreSQL enums such as
+                Prisma's "OrderStatus") keep the casing they were named with. */}
             {showType ? (
               <span
                 ref={labelRef}
                 data-column-type-label=""
-                className="min-w-0 flex-1 truncate lowercase text-muted-foreground"
+                className={cn(
+                  "min-w-0 flex-1 truncate text-muted-foreground",
+                  datatype.isNative && "lowercase",
+                )}
               >
                 {description.label}
               </span>
