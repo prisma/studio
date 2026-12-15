@@ -95,6 +95,58 @@ export function moveFocusedCell(args: {
   }
 }
 
+/**
+ * The cell Tab (or Shift+Tab, when `backwards`) moves the focused cell to,
+ * like a spreadsheet: one column right (left), wrapping to the first (last)
+ * column of the next (previous) row. Null past the very last cell or before
+ * the very first one, so the browser can move keyboard focus out of the grid.
+ */
+export function tabFocusedCell(args: {
+  backwards: boolean;
+  columnIds: string[];
+  focusedCell: GridFocusedCell | null;
+  rowCount: number;
+}): GridFocusedCell | null {
+  const { backwards, columnIds, rowCount } = args;
+  const clampedCell = clampFocusedCell(args);
+
+  if (!clampedCell) {
+    return null;
+  }
+
+  const lastColumnIndex = columnIds.length - 1;
+  const columnIndex = columnIds.indexOf(clampedCell.columnId);
+  const nextColumnIndex = columnIndex + (backwards ? -1 : 1);
+
+  if (nextColumnIndex >= 0 && nextColumnIndex <= lastColumnIndex) {
+    return { ...clampedCell, columnId: columnIds[nextColumnIndex]! };
+  }
+
+  const nextRowIndex = clampedCell.rowIndex + (backwards ? -1 : 1);
+
+  if (nextRowIndex < 0 || nextRowIndex >= rowCount) {
+    return null;
+  }
+
+  return {
+    columnId: columnIds[backwards ? lastColumnIndex : 0]!,
+    rowIndex: nextRowIndex,
+  };
+}
+
+const GRID_SCROLL_CONTAINER_SELECTOR = '[data-grid-scroll-container="true"]';
+
+/**
+ * Whether `target` is a grid's scroll area itself, which is where keyboard
+ * focus sits while the user moves between cells. A control inside the grid,
+ * such as a column header button, does not count.
+ */
+export function isGridScrollContainer(target: EventTarget | null): boolean {
+  return (
+    target instanceof Element && target.matches(GRID_SCROLL_CONTAINER_SELECTOR)
+  );
+}
+
 export function getFocusedCellScrollLeft(args: {
   columnIds: string[];
   columnWidths: number[];

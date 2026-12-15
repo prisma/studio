@@ -617,6 +617,11 @@ When a cell is staged from page 2+ and the active row-search term has not change
 The same staged-edit actions also appear in `Cmd/Ctrl+K`, so you can save or discard without leaving the keyboard and without learning a second set of labels.
 Insert-row drafts use that same staged editing model, so new rows and existing rows share one save/discard workflow instead of separate persistence behavior, and the focused cell stays on the same screen position when sorting, filtering, or paging swaps in new visible rows.
 
+## Tab Moves Between Cells
+
+`Tab` and `Shift+Tab` move the focused cell one column right or left, like Excel or Google Sheets, so you can walk along a row from the keyboard without opening an editor. At the end of a row they wrap to the next (or previous) row, the cell they land on scrolls into view, and they never start an edit or change data.
+Tab is only taken while the grid itself has keyboard focus and nothing is selected: in the search box, filters, dialogs, column headers and toolbar, or with rows ticked or cells selected, it moves focus as usual, so the toolbar's selection actions stay reachable. `Tab` past the very last cell, or `Shift+Tab` before the very first, moves focus out of the grid; Studio keeps your place, so coming back carries on from the same cell.
+
 ## Relation-Aware Navigation
 
 Foreign-key cells expose direct navigation actions that open the referenced table with a generated equality filter.

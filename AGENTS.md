@@ -28,6 +28,9 @@ These instructions apply to the `@prisma/studio-core` package.
 - Seed data lives in `demo/ppg-dev/seed-database.ts` (`seedDatabase`). Add/adjust seed data when needed to reproduce scenarios.
 - To render Studio under `React.StrictMode` (as a Next.js dev host does), open the demo with `?strict=1`, for example `http://localhost:4310/?strict=1#view=sql`. Without it, the demo renders without StrictMode. `<html data-studio-demo-strict-mode>` shows which mode is active.
 - The main demo is Postgres-only. For SQLite-only behaviour, run `pnpm demo:sqlite` (default port 4330, `STUDIO_DEMO_PORT` to change it): Studio with the SQLite adapter over an in-memory `bun:sqlite` database seeded from `demo/sqlite-dev/seed.sql`, or an existing file via `STUDIO_SQLITE_DEMO_DB`. It builds assets once at startup, so restart it after changes. E2E tests that need it start their own copy (see `e2e/sqlite-declared-types.e2e.ts`) or use `STUDIO_SQLITE_E2E_URL`.
+- The demo sometimes fails to start while seeding (`bind message supplies N parameters, but prepared statement "" requires 0`, PRS-1566), more often when several demos start at once, as in a full `pnpm test:e2e`. A file whose demo failed ran none of its tests: rerun it on its own, or start a demo yourself and point the test at it with `STUDIO_E2E_URL`.
+- E2E gotchas in the table view: on a fresh page the top-left cell already has focus, and clicking a focused cell opens its editor (focus the grid instead). Wide tables such as `all_data_types` only render the columns near the screen, so don't read the column order from the rendered headers there.
+- `ui/studio/views/table/ActiveTableView.filtering.test.tsx` is excluded from `pnpm test` and CI, and 14 of its tests already fail on `main`. When you run it, compare the names of the failing tests with `main`, not just the count.
 
 ## Important Guardrails
 

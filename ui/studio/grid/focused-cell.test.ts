@@ -6,7 +6,9 @@ import {
   getFocusedCellScrollLeft,
   getInitialFocusedCell,
   isFocusedCellInView,
+  isGridScrollContainer,
   moveFocusedCell,
+  tabFocusedCell,
 } from "./focused-cell";
 
 describe("focused-cell helpers", () => {
@@ -85,6 +87,68 @@ describe("focused-cell helpers", () => {
     ).toEqual({
       columnId: "created_at",
       rowIndex: 1,
+    });
+  });
+
+  describe("tabFocusedCell", () => {
+    const columnIds = ["id", "email", "created_at"];
+    const tab = (columnId: string, rowIndex: number, backwards = false) =>
+      tabFocusedCell({
+        backwards,
+        columnIds,
+        focusedCell: { columnId, rowIndex },
+        rowCount: 3,
+      });
+
+    it("moves one column right, or left when going backwards", () => {
+      expect(tab("id", 1)).toEqual({ columnId: "email", rowIndex: 1 });
+      expect(tab("email", 1, true)).toEqual({ columnId: "id", rowIndex: 1 });
+    });
+
+    it("wraps from the last column to the first column of the next row", () => {
+      expect(tab("created_at", 1)).toEqual({ columnId: "id", rowIndex: 2 });
+    });
+
+    it("wraps from the first column to the last column of the previous row", () => {
+      expect(tab("id", 1, true)).toEqual({
+        columnId: "created_at",
+        rowIndex: 0,
+      });
+    });
+
+    it("returns null past the very last and before the very first cell, so the browser moves focus on", () => {
+      expect(tab("created_at", 2)).toBeNull();
+      expect(tab("id", 0, true)).toBeNull();
+    });
+
+    it("returns null when the grid has no cells", () => {
+      expect(
+        tabFocusedCell({
+          backwards: false,
+          columnIds: [],
+          focusedCell: null,
+          rowCount: 3,
+        }),
+      ).toBeNull();
+      expect(
+        tabFocusedCell({
+          backwards: false,
+          columnIds,
+          focusedCell: null,
+          rowCount: 0,
+        }),
+      ).toBeNull();
+    });
+
+    it("starts from the clamped cell when the focused cell is stale", () => {
+      expect(
+        tabFocusedCell({
+          backwards: false,
+          columnIds,
+          focusedCell: { columnId: "dropped_column", rowIndex: 9 },
+          rowCount: 3,
+        }),
+      ).toEqual({ columnId: "email", rowIndex: 2 });
     });
   });
 
@@ -256,5 +320,25 @@ describe("isFocusedCellInView", () => {
     renderRow({ nameBox: { x: 120, y: 100 } });
 
     expect(isFocusedCellInView({ columnId: "name", rowIndex: 7 })).toBe(false);
+  });
+});
+
+describe("isGridScrollContainer", () => {
+  afterEach(() => {
+    document.body.innerHTML = "";
+  });
+
+  it("counts only the grid's scroll area itself, not a control inside it", () => {
+    const grid = document.createElement("div");
+    grid.dataset.gridScrollContainer = "true";
+    const headerButton = document.createElement("button");
+    grid.appendChild(headerButton);
+    const input = document.createElement("input");
+    document.body.append(grid, input);
+
+    expect(isGridScrollContainer(grid)).toBe(true);
+    expect(isGridScrollContainer(headerButton)).toBe(false);
+    expect(isGridScrollContainer(input)).toBe(false);
+    expect(isGridScrollContainer(null)).toBe(false);
   });
 });

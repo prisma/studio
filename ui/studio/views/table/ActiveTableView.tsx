@@ -88,8 +88,10 @@ import {
   focusedCellsAreEqual,
   type GridFocusedCell,
   isFocusedCellInView,
+  isGridScrollContainer,
   isKeyboardFocusInGrid,
   moveFocusedCell,
+  tabFocusedCell,
 } from "../../grid/focused-cell";
 import { getSelectionExportColumnIds } from "../../grid/selection-export";
 import {
@@ -1276,6 +1278,50 @@ export function ActiveTableView(_props: ViewProps) {
         return;
       }
 
+      // Like a spreadsheet, Tab and Shift+Tab move the focused cell right and
+      // left, wrapping between rows. Only while the grid itself has keyboard
+      // focus: anywhere else, Tab keeps moving focus as the browser does.
+      // While rows or cells are selected, Tab also keeps moving focus, so the
+      // toolbar's selection actions stay reachable with the selection intact.
+      // Tab past the very last cell (Shift+Tab before the very first) leaves
+      // the grid, so it never traps the keyboard.
+      if (event.key === "Tab") {
+        if (
+          !isGridScrollContainer(event.target) ||
+          gridSelectionState.mode !== "none" ||
+          Object.values(rowSelectionState).some(Boolean)
+        ) {
+          return;
+        }
+
+        const nextFocusedCell = tabFocusedCell({
+          backwards: event.shiftKey,
+          columnIds: focusedColumnIds,
+          focusedCell: resolvedFocusedCell,
+          rowCount: editorRows.length,
+        });
+
+        if (!nextFocusedCell) {
+          return;
+        }
+
+        event.preventDefault();
+
+        const now = Date.now();
+
+        if (
+          event.repeat &&
+          now - lastFocusedCellNavigationAtRef.current <
+            FOCUSED_CELL_REPEAT_DELAY_MS
+        ) {
+          return;
+        }
+
+        lastFocusedCellNavigationAtRef.current = now;
+        handleFocusedCellChange(nextFocusedCell);
+        return;
+      }
+
       if (event.key === "Enter" || event.key === "F2") {
         event.preventDefault();
         openFocusedCellEditor(resolvedFocusedCell);
@@ -1390,6 +1436,7 @@ export function ActiveTableView(_props: ViewProps) {
     handleFocusedCellChange,
     openFocusedCellEditor,
     resolvedFocusedCell,
+    rowSelectionState,
     setGridSelectionState,
     setRowSelectionState,
     stagedRows.length,
