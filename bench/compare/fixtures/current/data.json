@@ -1,0 +1,90 @@
+{
+  "schemaVersion": 1,
+  "suite": "data",
+  "target": {
+    "kind": "local",
+    "label": "PostgreSQL service container"
+  },
+  "studio": {
+    "version": "0.38.0",
+    "commit": "2222222bbbbbbb"
+  },
+  "environment": {
+    "os": "Linux 6.11",
+    "cpuModel": "AMD EPYC 7763 64-Core Processor",
+    "cpuCount": 4,
+    "memoryMb": 16000,
+    "node": "24.13.0",
+    "postgres": "17.7",
+    "ci": true,
+    "runner": "github_actions"
+  },
+  "datasets": [
+    {
+      "name": "example",
+      "rows": 100000
+    }
+  ],
+  "startedAt": "2026-12-15T11:00:00.000Z",
+  "config": {
+    "warmupRuns": 2,
+    "measuredRuns": 5
+  },
+  "metrics": [
+    {
+      "id": "data.page.first",
+      "scenario": "First page, 25 rows",
+      "unit": "ms",
+      "kind": "timing",
+      "samples": [112.0, 112.9, 113.4, 112.5, 115.0],
+      "median": 112.9,
+      "p95": 115.0,
+      "min": 112.0,
+      "max": 115.0
+    },
+    {
+      "id": "data.page.deep",
+      "scenario": "Page 2,000, 25 rows",
+      "unit": "ms",
+      "kind": "timing",
+      "samples": [46.8, 47.1, 48.3, 47.0, 50.2],
+      "median": 47.1,
+      "p95": 50.2,
+      "min": 46.8,
+      "max": 50.2
+    },
+    {
+      "id": "data.sidebar.introspect",
+      "scenario": "Introspection",
+      "unit": "ms",
+      "kind": "timing",
+      "samples": [1.2, 1.4, 1.4, 1.5, 1.9],
+      "median": 1.4,
+      "p95": 1.9,
+      "min": 1.2,
+      "max": 1.9
+    },
+    {
+      "id": "data.page.first.rows",
+      "scenario": "First page, 25 rows",
+      "unit": "count",
+      "kind": "deterministic",
+      "samples": [25, 25, 25, 25, 25],
+      "median": 25,
+      "p95": 25,
+      "min": 25,
+      "max": 25
+    },
+    {
+      "id": "data.page.first.bytes",
+      "scenario": "First page, 25 rows",
+      "unit": "bytes",
+      "kind": "deterministic",
+      "samples": [18234, 18234, 18234, 18234, 18234],
+      "median": 18234,
+      "p95": 18234,
+      "min": 18234,
+      "max": 18234
+    }
+  ]
+}

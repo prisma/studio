@@ -28,3 +28,6 @@ compute.config.json
 
 # Benchmark results files (Architecture/benchmark.md); never committed
 bench-results/
+
+# Benchmark comparison written by the bench workflow and `pnpm bench:compare`
+bench-comparison/

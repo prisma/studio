@@ -157,6 +157,7 @@
     "bench:install": "pnpm --dir bench install --frozen-lockfile",
     "bench:ui": "pnpm bench:install && bun bench/ui/run.ts",
     "build": "NODE_OPTIONS=--max-old-space-size=8192 tsup && node scripts/build-schema-app.mjs",
+    "bench:compare": "node bench/compare/cli.ts",
     "build:deploy": "rm -rf deploy && bun demo/ppg-dev/build-compute.ts deploy",
     "check:exports": "node scripts/release/check-exports.mjs",
     "changeset": "changeset",

@@ -19,6 +19,8 @@ files.
 | `bench/core` | Results format, statistics, environment capture, secret redaction, the database guard, the embedded PostgreSQL server, the summary printer and the results writer. Shared by every suite. |
 | `bench/datasets` | Generates and seeds the datasets (see Query benchmark). |
 | `bench/data` | The query benchmark: scenarios, measuring, EXPLAIN and the `pnpm bench:data` runner. |
+| `bench/compare` | `pnpm bench:compare`: compares a results file with a baseline (see CI reporting job). |
+| `bench/baselines` | The committed CI baseline, one file per suite (see Updating the baseline). |
 | `bench/package.json` | A private package for the heavy dependencies (see below). Never published. |
 | `bench/targets` | Where Studio runs during a browser benchmark: the target interface and the local production-build target (see Benchmark targets). |
 | `bench/ui` | The browser benchmark, `pnpm bench:ui`: the in-page probe, the scenarios, the UI budgets and the runner (see Browser benchmark). |
@@ -678,3 +680,42 @@ main metric has the 1 s budget.
   starts the target, even when it runs only `bundle`.
 - **One browser.** The benchmark measures Chromium on the machine it runs
   on, with no CPU or network throttling.
+
+## CI reporting job
+
+`.github/workflows/bench.yml` runs the data benchmark on every pull request and every push to `main`, against a real PostgreSQL 17 service container on a fixed `ubuntu-24.04` runner. It compares the results with the committed baseline (`pnpm bench:compare`), writes the comparison to the job summary and uploads the JSON results as an artifact.
+
+The job only reports. A flagged regression never fails it, so it never blocks a pull request. It goes red only when the benchmark or the comparison can't run, or when a results file contains the database password (then nothing is uploaded).
+
+It runs on `pull_request`, never `pull_request_target`, with `permissions: contents: read` and no secrets, so a fork PR runs it with the same read-only token. It reports in the job summary rather than a PR comment for the same reason: a comment needs a write token.
+
+### Reading the summary
+
+- The first line counts flagged metrics. **Possible regressions** are what to look at.
+- The table under each suite lists only the flagged metrics: baseline median, current median, the change, and the current p95. The full list is under "All metrics".
+- A **timing** (`kind: "timing"`) is flagged when its median moves by more than 20 % of the baseline median **and** by more than 5 ms. The floor stops sub-millisecond numbers from flapping: 0.4 ms to 4 ms is not flagged.
+- A **deterministic** metric (`kind: "deterministic"`: rows, bytes, query counts) is flagged on any change, in either direction.
+- Every metric is lower-is-better: up is a regression, down an improvement.
+- Warnings above the table say when the comparison is weaker than usual: the runner's CPU differs from the baseline's, the dataset or PostgreSQL version differs, or there is no baseline yet.
+- `pnpm bench:compare` also runs locally (`--baseline bench/baselines --current bench-results`). Against the CI baseline only its deterministic metrics mean anything: local timings come from different hardware, and the summary says so.
+
+When a timing is flagged, re-run the job once: shared runners vary. If it stays flagged, or a deterministic metric changed, find the cause before merging.
+
+### Updating the baseline
+
+The baseline is one file per suite in `bench/baselines/<suite>.json`, committed to the repository. It always comes from a run of this workflow on GitHub Actions, never from a laptop: `bench:compare` refuses a baseline whose `environment.ci` is `false`. Take it from a run on `main`. The first baseline came from the pull request that added the workflow, because `main` couldn't run it yet.
+
+Update it in its own pull request when a change on `main` moved a metric on purpose (a performance fix), when a scenario is added, renamed or removed, or when the runner image or PostgreSQL image changes:
+
+```bash
+gh run list --workflow bench.yml --branch main --event push --status success --limit 1
+gh run download <run-id> --dir "$(mktemp -d)"
+```
+
+Copy `bench-comparison/baseline-candidate/<suite>.json` from the downloaded artifact into `bench/baselines/`. A candidate is the run's results file without `samples` and `details` (EXPLAIN text), so the committed file stays small. That makes it a slim summary rather than a full results file: `bench:compare` reads only the fields both have (the envelope, and each metric's id, scenario, unit, kind, median, p95 and error). Say in the PR which run and commit it came from.
+
+Why a committed file and not the latest `main` artifact: a committed baseline changes only in a reviewed pull request, so a regression that lands on `main` never becomes the new reference on its own. It needs no `actions: read` permission or API call, works the same for fork PRs, and doesn't expire with artifact retention (90 days). The cost is a manual update after an intended change.
+
+### Proposed tolerances for a failing gate
+
+To be filled in from at least 3 CI runs.

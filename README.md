@@ -707,6 +707,11 @@ A new push to a PR cancels that PR's older run. The workflow needs no secrets an
 only reads the repository. The browser e2e suite (`pnpm test:e2e`) does not run in
 CI yet; run it locally for browser behaviour changes.
 
+`.github/workflows/bench.yml` runs the benchmark on the same triggers and compares
+it with the baseline in `bench/baselines/`. Its `bench (report only)` check writes
+the comparison to the job summary and never fails on a regression; see
+[Architecture/benchmark.md](Architecture/benchmark.md).
+
 ## Compute Preview Deploys
 
 `module.ts` declares the `studio` Composer app. Its one `demo` service

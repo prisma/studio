@@ -56,6 +56,7 @@ These instructions apply to the `@prisma/studio-core` package.
 - `pnpm build`
 - `pnpm check:exports`
 - `pnpm bench:ui` for the browser benchmark: it builds Studio for production and measures it in headless Chromium against a throwaway PostgreSQL server (or the disposable database in `STUDIO_BENCH_DATABASE_URL`). `pnpm bench:ui --scale 0.01 --only <scenario>` gives a quick check. It is not part of `pnpm test`, but once Chromium is installed `pnpm test` runs the probe's checks in `bench/ui/*.chromium.test.ts` (with timing margins wide enough for a busy machine), and `STUDIO_INCLUDE_HEAVY_LOCAL_TESTS=1` adds `bench/ui/run.postgres.test.ts`, which runs every scenario once at scale 0.01; see `Architecture/benchmark.md`.
+- `pnpm bench:compare --baseline bench/baselines --current bench-results` compares benchmark results with the CI baseline. The `bench` workflow runs it on every PR and only reports; read its job summary when you change a hot path (see `Architecture/benchmark.md`).
 
 ## Architecture discipline
 

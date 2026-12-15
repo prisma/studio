@@ -1,0 +1,129 @@
+// The parts of a results file (format v1) that the comparison reads, and a
+// parser that rejects files it can't compare with a message naming the field.
+
+export type MetricUnit = "ms" | "bytes" | "count";
+export type MetricKind = "timing" | "deterministic";
+
+export interface Metric {
+  id: string;
+  scenario: string;
+  unit: MetricUnit;
+  kind: MetricKind;
+  median: number;
+  p95: number;
+  /** Set when the scenario failed; its numbers then mean nothing. */
+  error?: string;
+}
+
+export interface Dataset {
+  name: string;
+  rows?: number;
+  scale?: number;
+}
+
+export interface ResultsFile {
+  schemaVersion: 1;
+  suite: string;
+  target: { kind: string; label: string };
+  studio: { version: string; commit: string };
+  environment: {
+    cpuModel: string;
+    cpuCount: number;
+    postgres?: string;
+    ci: boolean;
+    runner?: string;
+  };
+  datasets: Dataset[];
+  startedAt: string;
+  config: { warmupRuns: number; measuredRuns: number };
+  metrics: Metric[];
+}
+
+const UNITS: readonly string[] = ["ms", "bytes", "count"];
+const KINDS: readonly string[] = ["timing", "deterministic"];
+
+export function parseResultsFile(value: unknown, source: string): ResultsFile {
+  const fail = (path: string, expected: string): never => {
+    throw new Error(`${source}: ${path} must be ${expected}`);
+  };
+  const object = (v: unknown, path: string): Record<string, unknown> =>
+    typeof v === "object" && v !== null && !Array.isArray(v)
+      ? (v as Record<string, unknown>)
+      : fail(path, "an object");
+  const string = (v: unknown, path: string): string =>
+    typeof v === "string" && v.length > 0 ? v : fail(path, "a string");
+  const number = (v: unknown, path: string): number =>
+    typeof v === "number" && Number.isFinite(v) ? v : fail(path, "a number");
+
+  const optionalString = (v: unknown, path: string) =>
+    v === undefined ? undefined : string(v, path);
+  const optionalNumber = (v: unknown, path: string) =>
+    v === undefined ? undefined : number(v, path);
+
+  const root = object(value, "file");
+  if (root.schemaVersion !== 1) fail("schemaVersion", "1");
+  const target = object(root.target, "target");
+  const studio = object(root.studio, "studio");
+  const environment = object(root.environment, "environment");
+  const config = object(root.config, "config");
+  if (typeof environment.ci !== "boolean") fail("environment.ci", "a boolean");
+  if (!Array.isArray(root.metrics)) fail("metrics", "an array");
+  if (!Array.isArray(root.datasets)) fail("datasets", "an array");
+
+  const seen = new Set<string>();
+  const metrics = (root.metrics as unknown[]).map((raw, index) => {
+    const path = `metrics[${index}]`;
+    const metric = object(raw, path);
+    const id = string(metric.id, `${path}.id`);
+    if (seen.has(id)) fail(`${path}.id`, `unique (duplicate "${id}")`);
+    seen.add(id);
+    const unit = string(metric.unit, `${path}.unit`);
+    if (!UNITS.includes(unit)) fail(`${path}.unit`, UNITS.join(" | "));
+    const kind = string(metric.kind, `${path}.kind`);
+    if (!KINDS.includes(kind)) fail(`${path}.kind`, KINDS.join(" | "));
+    return {
+      id,
+      scenario: string(metric.scenario, `${path}.scenario`),
+      unit: unit as MetricUnit,
+      kind: kind as MetricKind,
+      median: number(metric.median, `${path}.median`),
+      p95: number(metric.p95, `${path}.p95`),
+      error: optionalString(metric.error, `${path}.error`),
+    };
+  });
+
+  return {
+    schemaVersion: 1,
+    suite: string(root.suite, "suite"),
+    target: {
+      kind: string(target.kind, "target.kind"),
+      label: string(target.label, "target.label"),
+    },
+    studio: {
+      version: string(studio.version, "studio.version"),
+      commit: string(studio.commit, "studio.commit"),
+    },
+    environment: {
+      cpuModel: string(environment.cpuModel, "environment.cpuModel"),
+      cpuCount: number(environment.cpuCount, "environment.cpuCount"),
+      postgres: optionalString(environment.postgres, "environment.postgres"),
+      ci: environment.ci as boolean,
+      runner: optionalString(environment.runner, "environment.runner"),
+    },
+    datasets: (root.datasets as unknown[]).map((raw, index) => {
+      const path = `datasets[${index}]`;
+      const dataset = object(raw, path);
+      return {
+        name: string(dataset.name, `${path}.name`),
+        rows: optionalNumber(dataset.rows, `${path}.rows`),
+        scale: optionalNumber(dataset.scale, `${path}.scale`),
+      };
+    }),
+    startedAt: string(root.startedAt, "startedAt"),
+    config: {
+      warmupRuns: number(config.warmupRuns, "config.warmupRuns"),
+      measuredRuns: number(config.measuredRuns, "config.measuredRuns"),
+    },
+    metrics,
+  };
+}
