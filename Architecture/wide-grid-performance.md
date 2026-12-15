@@ -53,10 +53,15 @@ Expected impact: lower baseline render cost.
 
 ### 5) Add explicit performance budgets and CI checks
 
-- Add automated browser performance scenario on `all_data_types`:
-  - page 1 -> page 2 -> page 1
-  - capture max long task and total long task time
-- Fail CI when budget regresses beyond threshold.
+- `pnpm bench:ui` (see `Architecture/benchmark.md`) runs browser scenarios on a production build of Studio against real PostgreSQL:
+  - `ui.page.next.r25` and `ui.page.next.r500`: page 1 -> page 2 -> page 1 on the 71-column `wide_71` table, at 25 and 500 rows per page.
+  - Row clicks and arrow-key moves at 25, 100 and 500 rows per page, and 20 horizontal and vertical scroll steps at 500 rows per page.
+  - Each scenario records `max-long-task` (the longest main-thread task) and `tbt` (total blocking time: the sum of each task's time over 50 ms).
+- UI budget:
+  - The median `max-long-task` of every scenario stays under 50 ms (the acceptance criterion below).
+  - Row-click, arrow-key and scroll-step latency (input to next paint) stays under 100 ms at p95.
+  - A metric over budget is flagged in the summary and in the results file (`details.budget`). The run does not fail on a budget.
+- Failing CI when a budget regresses is not in place yet.
 
 Expected impact: prevents future regressions.
 

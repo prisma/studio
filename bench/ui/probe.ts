@@ -1,0 +1,438 @@
+/**
+ * Measurement probe for one page.
+ *
+ * In the page (installed before any Studio code runs):
+ * - long tasks from the Long Tasks API (tasks over 50 ms on the main thread);
+ * - input-to-next-paint latency for every pointer click, key press and wheel
+ *   step: from the input event's timestamp to the first task after the next
+ *   frame (requestAnimationFrame, then a MessageChannel message). This is the
+ *   span Interaction to Next Paint measures, without its 16 ms reporting
+ *   floor and 8 ms rounding;
+ * - the frame in which selected elements first appear.
+ *
+ * Over the Chrome DevTools Protocol:
+ * - main-thread busy time (`Performance.getMetrics` TaskDuration and parts);
+ * - bytes and number of data requests (fetch/XHR) and of other resources.
+ */
+import type { CDPSession, Page } from "playwright";
+
+import { blockingTimeMs } from "./stats";
+
+export interface ProbeSelectors {
+  firstRow: string;
+  schemaNode: string;
+  sidebarTable: string;
+}
+
+export type MarkName = keyof ProbeSelectors;
+
+export interface Interaction {
+  type: "click" | "key" | "wheel";
+  /** Page time of the input event (pointerdown for a click). */
+  start: number;
+  /** Input timestamp to the first task after the next frame, in ms. */
+  latencyMs: number;
+}
+
+export interface WindowResult {
+  /** Wall time from `begin()` (or navigation start) to `end()`, in ms. */
+  durationMs: number;
+  longTasksMs: number[];
+  maxLongTaskMs: number;
+  totalBlockingTimeMs: number;
+  /** Main-thread busy time (all tasks), in ms. */
+  mainThreadMs: number;
+  scriptMs: number;
+  layoutMs: number;
+  styleMs: number;
+  interactions: Interaction[];
+  dataRequests: number;
+  dataBytes: number;
+  otherBytes: number;
+  domNodes: number;
+  /** Page time (ms since navigation start) each mark was first painted. */
+  marks: Partial<Record<MarkName, number>>;
+  /** Page time `begin()` was called (0 for a navigation window). */
+  startedAt: number;
+}
+
+interface CdpMetrics {
+  LayoutDuration: number;
+  RecalcStyleDuration: number;
+  ScriptDuration: number;
+  TaskDuration: number;
+}
+
+interface InPageState {
+  interactions: Interaction[];
+  longTasks: Array<{ duration: number; startTime: number }>;
+  marks: Partial<Record<MarkName, number>>;
+}
+
+declare global {
+  interface Window {
+    __studioBench?: {
+      reset(): number;
+      read(): InPageState;
+      waitForQuiet(quietFrames: number, timeoutMs: number): Promise<boolean>;
+      waitForSelector(selector: string, timeoutMs: number): Promise<number>;
+      waitForTextChange(
+        selector: string,
+        previous: string,
+        timeoutMs: number,
+      ): Promise<number>;
+    };
+  }
+}
+
+/**
+ * Runs in the page before any other script. Kept self-contained: Playwright
+ * serialises it with `Function.prototype.toString`.
+ */
+function installInPageProbe(selectors: ProbeSelectors): void {
+  const state: InPageState = { interactions: [], longTasks: [], marks: {} };
+
+  const afterNextPaint = (callback: () => void) => {
+    requestAnimationFrame(() => {
+      const channel = new MessageChannel();
+      channel.port1.onmessage = () => callback();
+      channel.port2.postMessage(undefined);
+    });
+  };
+
+  try {
+    new PerformanceObserver((list) => {
+      for (const entry of list.getEntries()) {
+        state.longTasks.push({
+          duration: entry.duration,
+          startTime: entry.startTime,
+        });
+      }
+    }).observe({ buffered: true, type: "longtask" });
+  } catch {
+    // Long Tasks API unavailable: the runner reports it as missing data.
+  }
+
+  let pointerStart: number | null = null;
+
+  const record = (type: Interaction["type"], start: number) => {
+    afterNextPaint(() => {
+      state.interactions.push({
+        latencyMs: performance.now() - start,
+        start,
+        type,
+      });
+    });
+  };
+
+  window.addEventListener(
+    "pointerdown",
+    (event) => {
+      pointerStart = event.timeStamp;
+    },
+    { capture: true },
+  );
+  window.addEventListener(
+    "click",
+    (event) => {
+      record("click", pointerStart ?? event.timeStamp);
+      pointerStart = null;
+    },
+    { capture: true },
+  );
+  window.addEventListener(
+    "keydown",
+    (event) => record("key", event.timeStamp),
+    { capture: true },
+  );
+  // A wheel step counts from the wheel event to the paint after the scroll
+  // event it causes, because Studio re-renders the grid on scroll.
+  let wheelStart: number | null = null;
+  window.addEventListener(
+    "wheel",
+    (event) => {
+      wheelStart ??= event.timeStamp;
+    },
+    { capture: true, passive: true },
+  );
+  window.addEventListener(
+    "scroll",
+    () => {
+      if (wheelStart !== null) {
+        record("wheel", wheelStart);
+        wheelStart = null;
+      }
+    },
+    { capture: true, passive: true },
+  );
+
+  const pending = new Set(Object.keys(selectors) as MarkName[]);
+  const watchMarks = () => {
+    for (const name of pending) {
+      if (document.querySelector(selectors[name])) {
+        pending.delete(name);
+        afterNextPaint(() => {
+          state.marks[name] ??= performance.now();
+        });
+      }
+    }
+
+    if (pending.size > 0) {
+      requestAnimationFrame(watchMarks);
+    }
+  };
+  requestAnimationFrame(watchMarks);
+
+  window.__studioBench = {
+    read: () => state,
+    reset() {
+      state.interactions = [];
+      state.longTasks = [];
+      state.marks = {};
+      for (const name of Object.keys(selectors) as MarkName[]) {
+        pending.add(name);
+      }
+      requestAnimationFrame(watchMarks);
+      return performance.now();
+    },
+    waitForQuiet(quietFrames, timeoutMs) {
+      return new Promise((resolve) => {
+        const deadline = performance.now() + timeoutMs;
+        let last = performance.now();
+        let quiet = 0;
+        const tick = (now: number) => {
+          quiet = now - last < 50 ? quiet + 1 : 0;
+          last = now;
+
+          if (quiet >= quietFrames) {
+            resolve(true);
+          } else if (now > deadline) {
+            resolve(false);
+          } else {
+            requestAnimationFrame(tick);
+          }
+        };
+        requestAnimationFrame(tick);
+      });
+    },
+    waitForSelector(selector, timeoutMs) {
+      return new Promise((resolve, reject) => {
+        const deadline = performance.now() + timeoutMs;
+        const tick = () => {
+          if (document.querySelector(selector)) {
+            afterNextPaint(() => resolve(performance.now()));
+          } else if (performance.now() > deadline) {
+            reject(new Error(`"${selector}" did not appear in time`));
+          } else {
+            requestAnimationFrame(tick);
+          }
+        };
+        tick();
+      });
+    },
+    waitForTextChange(selector, previous, timeoutMs) {
+      return new Promise((resolve, reject) => {
+        const deadline = performance.now() + timeoutMs;
+        const tick = () => {
+          const text = document.querySelector(selector)?.textContent ?? null;
+
+          if (text !== null && text !== previous) {
+            afterNextPaint(() => resolve(performance.now()));
+          } else if (performance.now() > deadline) {
+            reject(new Error(`"${selector}" did not change in time`));
+          } else {
+            requestAnimationFrame(tick);
+          }
+        };
+        requestAnimationFrame(tick);
+      });
+    },
+  };
+}
+
+export class Probe {
+  readonly page: Page;
+  private readonly cdp: CDPSession;
+  private baseline: CdpMetrics = emptyMetrics();
+  private startedAt = 0;
+  private inFlight = new Map<string, boolean>();
+  private dataRequests = 0;
+  private dataBytes = 0;
+  private otherBytes = 0;
+
+  private constructor(page: Page, cdp: CDPSession) {
+    this.page = page;
+    this.cdp = cdp;
+  }
+
+  /** Attach before the first navigation, so the in-page part runs first. */
+  static async attach(page: Page, selectors: ProbeSelectors): Promise<Probe> {
+    await page.addInitScript(installInPageProbe, selectors);
+    const cdp = await page.context().newCDPSession(page);
+    const probe = new Probe(page, cdp);
+
+    await cdp.send("Performance.enable");
+    await cdp.send("Network.enable");
+    cdp.on("Network.requestWillBeSent", (event) => {
+      probe.inFlight.set(
+        event.requestId,
+        event.type === "Fetch" || event.type === "XHR",
+      );
+    });
+    cdp.on("Network.loadingFinished", (event) => {
+      const isData = probe.inFlight.get(event.requestId);
+
+      if (isData === undefined) {
+        return;
+      }
+
+      probe.inFlight.delete(event.requestId);
+
+      if (isData) {
+        probe.dataRequests += 1;
+        probe.dataBytes += event.encodedDataLength;
+      } else {
+        probe.otherBytes += event.encodedDataLength;
+      }
+    });
+    cdp.on("Network.loadingFailed", (event) => {
+      probe.inFlight.delete(event.requestId);
+    });
+
+    return probe;
+  }
+
+  /** Starts a window for a navigation: everything since navigation start. */
+  async beginNavigation(): Promise<void> {
+    this.baseline = await this.readCdpMetrics();
+    this.startedAt = 0;
+    this.resetNetwork();
+  }
+
+  /** Starts a window now, on an already loaded page. */
+  async begin(): Promise<void> {
+    this.startedAt = await this.page.evaluate(() =>
+      window.__studioBench!.reset(),
+    );
+    this.baseline = await this.readCdpMetrics();
+    this.resetNetwork();
+  }
+
+  /**
+   * Waits until the page has painted `quietFrames` frames in a row without a
+   * gap of 50 ms or more, and no data request is in flight.
+   */
+  async settle(options: { quietFrames?: number; timeoutMs?: number } = {}) {
+    const { quietFrames = 10, timeoutMs = 30_000 } = options;
+    const deadline = Date.now() + timeoutMs;
+
+    while (Date.now() < deadline) {
+      const quiet = await this.page.evaluate(
+        ([frames, timeout]) =>
+          window.__studioBench!.waitForQuiet(frames, timeout),
+        [quietFrames, Math.max(0, deadline - Date.now())] as const,
+      );
+
+      if (!quiet) {
+        break;
+      }
+
+      if (![...this.inFlight.values()].some(Boolean)) {
+        return;
+      }
+
+      await this.page.waitForTimeout(25);
+    }
+
+    throw new Error(`Page did not settle within ${timeoutMs} ms`);
+  }
+
+  /** Page time at which `selector` first matched, after that frame painted. */
+  async waitForSelector(selector: string, timeoutMs = 60_000): Promise<number> {
+    return await this.page.evaluate(
+      ([target, timeout]) =>
+        window.__studioBench!.waitForSelector(target, timeout),
+      [selector, timeoutMs] as const,
+    );
+  }
+
+  /** Page time at which `selector`'s text changed and the change was painted. */
+  async waitForTextChange(
+    selector: string,
+    previous: string,
+    timeoutMs = 30_000,
+  ) {
+    return await this.page.evaluate(
+      ([target, before, timeout]) =>
+        window.__studioBench!.waitForTextChange(target, before, timeout),
+      [selector, previous, timeoutMs] as const,
+    );
+  }
+
+  async end(): Promise<WindowResult> {
+    const [state, now, domNodes] = await this.page.evaluate(
+      () =>
+        [
+          window.__studioBench!.read(),
+          performance.now(),
+          document.getElementsByTagName("*").length,
+        ] as const,
+    );
+    const metrics = await this.readCdpMetrics();
+    const delta = (key: keyof CdpMetrics) =>
+      Math.max(0, (metrics[key] - this.baseline[key]) * 1000);
+    const longTasksMs = state.longTasks
+      .filter((task) => task.startTime >= this.startedAt)
+      .map((task) => task.duration);
+
+    return {
+      dataBytes: this.dataBytes,
+      dataRequests: this.dataRequests,
+      domNodes,
+      durationMs: now - this.startedAt,
+      interactions: state.interactions,
+      layoutMs: delta("LayoutDuration"),
+      longTasksMs,
+      mainThreadMs: delta("TaskDuration"),
+      marks: state.marks,
+      maxLongTaskMs: longTasksMs.length > 0 ? Math.max(...longTasksMs) : 0,
+      otherBytes: this.otherBytes,
+      scriptMs: delta("ScriptDuration"),
+      startedAt: this.startedAt,
+      styleMs: delta("RecalcStyleDuration"),
+      totalBlockingTimeMs: blockingTimeMs(longTasksMs),
+    };
+  }
+
+  async detach(): Promise<void> {
+    await this.cdp.detach().catch(() => undefined);
+  }
+
+  private resetNetwork(): void {
+    this.dataRequests = 0;
+    this.dataBytes = 0;
+    this.otherBytes = 0;
+  }
+
+  private async readCdpMetrics(): Promise<CdpMetrics> {
+    const { metrics } = await this.cdp.send("Performance.getMetrics");
+    const result = emptyMetrics();
+
+    for (const metric of metrics) {
+      if (metric.name in result) {
+        result[metric.name as keyof CdpMetrics] = metric.value;
+      }
+    }
+
+    return result;
+  }
+}
+
+function emptyMetrics(): CdpMetrics {
+  return {
+    LayoutDuration: 0,
+    RecalcStyleDuration: 0,
+    ScriptDuration: 0,
+    TaskDuration: 0,
+  };
+}

@@ -1,0 +1,82 @@
+import { describe, expect, it } from "vitest";
+
+import type { BenchMetric } from "../core/format";
+import { summarizeSamples } from "../core/stats";
+import { applyBudgets, findBudget, getBudgetResult } from "./budgets";
+
+const metric = (id: string, samples: number[]): BenchMetric => ({
+  id,
+  kind: "timing",
+  samples,
+  scenario: id.split(".").slice(1, -1).join("."),
+  unit: "ms",
+  ...summarizeSamples(samples),
+});
+
+describe("UI budgets", () => {
+  it("flags a 120 ms task in the grid, and not a 30 ms one", () => {
+    const [slow, fast] = applyBudgets([
+      metric("ui.grid.row-click.r500.max-long-task", [118, 121, 124]),
+      metric("ui.grid.row-click.r25.max-long-task", [28, 30, 31]),
+    ]);
+
+    expect(getBudgetResult(slow!)).toMatchObject({
+      max: 50,
+      over: true,
+      statistic: "median",
+    });
+    expect(getBudgetResult(fast!)).toMatchObject({ max: 50, over: false });
+  });
+
+  it("holds input latency to 100 ms at p95, so one slow click in five is flagged", () => {
+    const [result] = applyBudgets([
+      metric("ui.grid.arrow-keys.r500", [20, 22, 25, 30, 140]),
+    ]);
+
+    expect(getBudgetResult(result!)).toMatchObject({
+      max: 100,
+      over: true,
+      statistic: "p95",
+    });
+  });
+
+  it("has a budget for every main timing metric and every max-long-task", () => {
+    const ids = [
+      "ui.open.cold",
+      "ui.page.next.r25",
+      "ui.page.next.r500.back",
+      "ui.grid.arrow-keys.r25",
+      "ui.grid.row-click.r500",
+      "ui.grid.scroll-x.r500.step-latency",
+      "ui.grid.scroll-y.r500.step-latency",
+      "ui.open.large-values",
+      "ui.sidebar.many-tables",
+      "ui.schema.many-tables",
+      "ui.schema.many-tables.max-long-task",
+    ];
+
+    expect(ids.filter((id) => !findBudget(id))).toEqual([]);
+  });
+
+  it("leaves metrics without a budget, and failed metrics, unchanged", () => {
+    const unbudgeted = metric("ui.grid.scroll-x.r500", [9000]);
+    const failed = {
+      ...metric("ui.open.cold", [0]),
+      error: "timed out",
+    };
+
+    expect(applyBudgets([unbudgeted, failed])).toEqual([unbudgeted, failed]);
+  });
+
+  it("keeps the metric's other details", () => {
+    const [result] = applyBudgets([
+      {
+        ...metric("ui.open.cold", [400]),
+        details: { note: "kept" },
+      },
+    ]);
+
+    expect(result!.details).toMatchObject({ note: "kept" });
+    expect(getBudgetResult(result!)?.over).toBe(false);
+  });
+});

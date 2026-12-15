@@ -1,0 +1,118 @@
+import { describe, expect, it } from "vitest";
+
+import { createSampleResults } from "../core/sample-results";
+import { validateResults } from "../core/validate";
+import { applyBudgets } from "./budgets";
+import { failedMetric, formatUiSummary, metricId, toMetrics } from "./report";
+import type { Scenario } from "./scenario";
+
+const scenario: Scenario = {
+  dataset: () => "rows5m",
+  id: "grid.row-click.r500",
+  metrics: [
+    { kind: "timing", name: "", unit: "ms" },
+    { kind: "timing", name: "max-long-task", unit: "ms" },
+    { kind: "deterministic", name: "dom-nodes", unit: "count" },
+  ],
+  run: () => Promise.resolve({}),
+  title: "Click a row at 500 rows per page",
+};
+
+const asUiResults = (metrics: ReturnType<typeof toMetrics>) =>
+  createSampleResults({ metrics, suite: "ui" });
+
+describe("toMetrics", () => {
+  it("makes one metric per spec, flattening the samples of every run", () => {
+    const metrics = toMetrics(
+      scenario,
+      [
+        { "": [30.04, 31.06], "dom-nodes": 4200.4, "max-long-task": 120 },
+        { "": [29.96], "dom-nodes": 4200, "max-long-task": 40 },
+      ],
+      "rows5m",
+    );
+
+    expect(metrics.map((metric) => metric.id)).toEqual([
+      "ui.grid.row-click.r500",
+      "ui.grid.row-click.r500.max-long-task",
+      "ui.grid.row-click.r500.dom-nodes",
+    ]);
+    expect(metrics[0]).toMatchObject({
+      dataset: "rows5m",
+      kind: "timing",
+      median: 30,
+      samples: [30, 31.1, 30],
+      scenario: "grid.row-click.r500",
+      unit: "ms",
+    });
+    expect(metrics[2]!.samples).toEqual([4200, 4200]);
+    expect(validateResults(asUiResults(metrics)).valid).toBe(true);
+  });
+
+  it("marks a metric no run produced as failed, keeping the file valid", () => {
+    const metrics = toMetrics(scenario, [{ "": 30 }], undefined);
+
+    expect(metrics[1]).toMatchObject({
+      error: "The scenario produced no samples for this metric",
+      samples: [0],
+    });
+    expect(metrics[1]).not.toHaveProperty("dataset");
+    expect(validateResults(asUiResults(metrics)).valid).toBe(true);
+  });
+});
+
+describe("failedMetric", () => {
+  it("records the error on the scenario's main metric in a valid file", () => {
+    const metric = failedMetric(scenario, "rows5m", "Timeout 30000ms exceeded");
+
+    expect(metric).toMatchObject({
+      error: "Timeout 30000ms exceeded",
+      id: "ui.grid.row-click.r500",
+      samples: [0],
+    });
+    expect(validateResults(asUiResults([metric]))).toMatchObject({
+      valid: true,
+    });
+  });
+});
+
+describe("formatUiSummary", () => {
+  it("shows the budget, flags metrics over it, and lists failures", () => {
+    const metrics = applyBudgets([
+      ...toMetrics(
+        scenario,
+        [{ "": 30, "dom-nodes": 4200, "max-long-task": 130 }],
+        "rows5m",
+      ),
+      failedMetric(
+        { ...scenario, id: "grid.row-click.r25" },
+        "rows5m",
+        "Timeout",
+      ),
+    ]);
+    const summary = formatUiSummary(
+      [scenario, { ...scenario, id: "grid.row-click.r25" }],
+      metrics,
+    );
+
+    expect(summary).toContain("grid.row-click.r500: Click a row");
+    expect(summary).toMatch(
+      /ui\.grid\.row-click\.r500\.max-long-task +130 ms .*median <= 50\.0 ms +OVER BUDGET$/m,
+    );
+    expect(summary).toMatch(
+      /ui\.grid\.row-click\.r500 +30\.0 ms .*p95 <= 100 ms$/m,
+    );
+    expect(summary).toContain("ui.grid.row-click.r25  error: Timeout");
+    expect(summary).toContain(
+      "1 metric(s) over budget: ui.grid.row-click.r500.max-long-task",
+    );
+    expect(summary).toContain("1 metric(s) failed: ui.grid.row-click.r25");
+  });
+});
+
+describe("metricId", () => {
+  it("uses the scenario id for the main metric and appends other names", () => {
+    expect(metricId(scenario, "")).toBe("ui.grid.row-click.r500");
+    expect(metricId(scenario, "tbt")).toBe("ui.grid.row-click.r500.tbt");
+  });
+});
