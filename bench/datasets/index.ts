@@ -51,6 +51,14 @@ export async function seedDatasets(
     await assertDisposableDatabase(main);
     const mainName = await getDatabaseName(main);
     const manyTablesName = `${mainName}_many_tables`;
+    const manyTablesUrl = connectionStringForDatabase(
+      database.connectionString,
+      manyTablesName,
+    );
+
+    // Check the second database before writing anything, so a refusal
+    // leaves both databases as they were.
+    await assertDisposableIfPresent(main, manyTablesUrl, manyTablesName);
 
     await main.unsafe("drop schema if exists tpch cascade");
     await main.unsafe(
@@ -69,11 +77,7 @@ export async function seedDatasets(
       main.unsafe("vacuum (analyze)").then(() => undefined),
     );
 
-    const manyTablesUrl = await recreateSiblingDatabase(
-      main,
-      database.connectionString,
-      manyTablesName,
-    );
+    await recreateSiblingDatabase(main, manyTablesUrl, manyTablesName);
     const manyTables = createBenchSqlClient(manyTablesUrl, { max: 1 });
 
     try {
@@ -121,30 +125,43 @@ export function toDatasetInfo(
  */
 async function recreateSiblingDatabase(
   main: Sql,
-  mainConnectionString: string,
+  url: string,
   name: string,
-): Promise<string> {
-  const url = connectionStringForDatabase(mainConnectionString, name);
-  const [existing] = await main<{ datname: string }[]>`
-    select datname from pg_database where datname = ${name}
-  `;
-
-  if (existing) {
-    const sibling = createBenchSqlClient(url, { max: 1 });
-
-    try {
-      await assertDisposableDatabase(sibling);
-    } finally {
-      await sibling.end({ timeout: 5 });
-    }
-
+): Promise<void> {
+  if (await assertDisposableIfPresent(main, url, name)) {
     await main.unsafe(`drop database ${quoteIdentifier(name)} with (force)`);
   }
 
   await main.unsafe(`create database ${quoteIdentifier(name)}`);
   await markDatabaseDisposable(main, name);
+}
 
-  return url;
+/**
+ * Returns whether database `name` exists on the server, after checking that
+ * it carries the disposable mark if it does.
+ */
+async function assertDisposableIfPresent(
+  main: Sql,
+  url: string,
+  name: string,
+): Promise<boolean> {
+  const [existing] = await main<{ datname: string }[]>`
+    select datname from pg_database where datname = ${name}
+  `;
+
+  if (!existing) {
+    return false;
+  }
+
+  const sibling = createBenchSqlClient(url, { max: 1 });
+
+  try {
+    await assertDisposableDatabase(sibling);
+  } finally {
+    await sibling.end({ timeout: 5 });
+  }
+
+  return true;
 }
 
 async function getDatabaseName(sql: Sql): Promise<string> {

@@ -221,7 +221,8 @@ The 1,500 tables live in their own database, `<main database>_many_tables`,
 so they never slow the other scenarios (Studio introspects the whole
 database). The harness creates and marks it on every run. If it already
 exists from an earlier run, it is dropped and created again, but only when
-it carries the disposable mark.
+it carries the disposable mark. That check runs before anything is written,
+so a refusal leaves both databases as they were.
 
 **Why TPC-H.** The standard set needs to be recognised, large, generated
 deterministically at any size and free to redistribute as a generator.
