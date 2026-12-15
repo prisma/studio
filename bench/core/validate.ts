@@ -1,6 +1,6 @@
-import Ajv2020 from "ajv/dist/2020";
+import Ajv2020, { type ErrorObject } from "ajv/dist/2020";
 
-import type { BenchResults } from "./format";
+import type { BenchMetric, BenchResults } from "./format";
 import resultsSchema from "./results.schema.json";
 
 const ajv = new Ajv2020({ allErrors: true, strict: true });
@@ -12,20 +12,30 @@ export type ValidationResult =
 
 /**
  * Checks a parsed results file against `results.schema.json`, then checks the
- * rules JSON Schema cannot express: metric ids are unique and start with the
- * suite, and every metric's `dataset` is listed in `datasets`.
+ * rules JSON Schema cannot express: `startedAt` is a real time, metric ids
+ * are unique and start with the suite, every metric's `dataset` is listed in
+ * `datasets`, timing metrics are in ms, and `min`, `max`, `median` and `p95`
+ * agree with the samples.
  */
 export function validateResults(value: unknown): ValidationResult {
   if (!validateSchema(value)) {
     return {
       valid: false,
-      errors: (validateSchema.errors ?? []).map(
-        (error) => `${error.instancePath || "/"} ${error.message ?? "invalid"}`,
-      ),
+      errors: (validateSchema.errors ?? []).map(formatSchemaError),
     };
   }
 
   const errors: string[] = [];
+  const startedAt = Date.parse(value.startedAt);
+
+  if (
+    Number.isNaN(startedAt) ||
+    new Date(startedAt).toISOString().slice(0, 19) !==
+      value.startedAt.slice(0, 19)
+  ) {
+    errors.push(`startedAt ${value.startedAt} is not a real UTC time`);
+  }
+
   const datasetNames = new Set(value.datasets.map((dataset) => dataset.name));
   const seenIds = new Set<string>();
 
@@ -47,9 +57,53 @@ export function validateResults(value: unknown): ValidationResult {
         `metric ${metric.id} refers to dataset "${metric.dataset}", which is not listed in datasets`,
       );
     }
+
+    errors.push(...checkMetricValues(metric));
   }
 
   return errors.length > 0
     ? { valid: false, errors }
     : { valid: true, results: value };
+}
+
+function checkMetricValues(metric: BenchMetric): string[] {
+  const errors: string[] = [];
+  const smallest = Math.min(...metric.samples);
+  const largest = Math.max(...metric.samples);
+  const prefix = `metric ${metric.id}:`;
+
+  if (metric.kind === "timing" && metric.unit !== "ms") {
+    errors.push(`${prefix} a timing metric must be in ms, not ${metric.unit}`);
+  }
+
+  if (metric.min !== smallest) {
+    errors.push(
+      `${prefix} min ${metric.min} is not the smallest sample (${smallest})`,
+    );
+  }
+
+  if (metric.max !== largest) {
+    errors.push(
+      `${prefix} max ${metric.max} is not the largest sample (${largest})`,
+    );
+  }
+
+  for (const name of ["median", "p95"] as const) {
+    if (metric[name] < smallest || metric[name] > largest) {
+      errors.push(
+        `${prefix} ${name} ${metric[name]} is outside the samples (${smallest} to ${largest})`,
+      );
+    }
+  }
+
+  return errors;
+}
+
+function formatSchemaError(error: ErrorObject): string {
+  const property =
+    typeof error.params.additionalProperty === "string"
+      ? `: ${error.params.additionalProperty}`
+      : "";
+
+  return `${error.instancePath || "/"} ${error.message ?? "invalid"}${property}`;
 }

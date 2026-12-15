@@ -68,7 +68,9 @@ describe("assertDisposableDatabase", () => {
       assertDisposableDatabase(
         createFakeSql(new Error("permission denied for table pg_database")),
       ),
-    ).rejects.toThrow(/could not read its comment/);
+    ).rejects.toThrow(
+      "Refusing to use this database: could not read its comment to check that it is disposable (permission denied for table pg_database).",
+    );
     await expect(assertDisposableDatabase(createFakeSql([]))).rejects.toThrow(
       /could not find it in pg_database/,
     );
@@ -90,6 +92,20 @@ describe("assertUsableConnectionString", () => {
     ["postgres://user:pw@127.0.0.1:5432", /must name a database/],
     ["postgres://user:pw@127.0.0.1:5432/", /must name a database/],
     ["postgres://user:pw@127.0.0.1:5432/template1", /system database/],
+    ["postgres:/user:pw@127.0.0.1/studio_bench", /must name a host/],
+    ["postgres:user:pw@127.0.0.1/studio_bench", /must name a host/],
+    [
+      "postgres://user:pw@127.0.0.1/studio_bench?database=postgres",
+      /database in the URL path/,
+    ],
+    [
+      "postgres://user:pw@127.0.0.1/studio_bench?DBNAME=app",
+      /database in the URL path/,
+    ],
+    [
+      "postgres://user:pw@127.0.0.1/%E0%A4%A",
+      /database name in STUDIO_BENCH_DATABASE_URL is not valid percent-encoding/,
+    ],
   ])("refuses %s without repeating it", (connectionString, message) => {
     let error: unknown;
 

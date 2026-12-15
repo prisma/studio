@@ -7,7 +7,10 @@ import path from "node:path";
 import postgres, { type Sql } from "postgres";
 
 import { createPostgresJSConnectionConfig } from "../../data/postgresjs";
-import { loadEmbeddedPostgres } from "./bench-dependencies";
+import {
+  type EmbeddedPostgresServer,
+  loadEmbeddedPostgres,
+} from "./bench-dependencies";
 import {
   assertDisposableDatabase,
   assertUsableConnectionString,
@@ -20,6 +23,14 @@ export const BENCH_DATABASE_NAME = "studio_bench";
 
 /** Environment variable for a disposable server the harness did not start. */
 export const DATABASE_URL_ENV = "STUDIO_BENCH_DATABASE_URL";
+
+/**
+ * Shortest password accepted for a database the harness did not start. The
+ * password is removed from every log line and results file wherever it
+ * appears, so a short one (such as `postgres`) would also match ordinary
+ * text and corrupt the results.
+ */
+export const MIN_PASSWORD_LENGTH = 12;
 
 export interface BenchDatabase {
   /** Includes credentials: pass it to clients, never print it. */
@@ -36,20 +47,27 @@ export interface BenchDatabase {
 }
 
 /**
- * Opens the database the benchmark runs on. With `connectionString` (from
- * `STUDIO_BENCH_DATABASE_URL`) it uses that server, but only if the database
- * is marked disposable. Without it, it starts a throwaway PostgreSQL server
- * from the `embedded-postgres` binaries (installed by `pnpm bench:install`)
- * in a new temporary folder, creates and marks `studio_bench`, and deletes
- * everything on `close()`.
+ * Opens the database the benchmark runs on. When `STUDIO_BENCH_DATABASE_URL`
+ * is set it uses that server, but only if the database is marked
+ * disposable. The URL is only ever read from the environment, never from the
+ * command line, so it stays out of shell history and process lists. Without
+ * it, it starts a throwaway PostgreSQL server from the `embedded-postgres`
+ * binaries (installed by `pnpm bench:install`) in a new temporary folder,
+ * creates and marks `studio_bench`, and deletes everything on `close()`.
  */
 export async function openBenchDatabase(
-  options: { connectionString?: string; log?: (line: string) => void } = {},
+  options: {
+    /** Defaults to `process.env`. */
+    env?: Record<string, string | undefined>;
+    log?: (line: string) => void;
+  } = {},
 ): Promise<BenchDatabase> {
+  const env = options.env ?? process.env;
   const log = options.log ?? (() => {});
+  const connectionString = env[DATABASE_URL_ENV];
 
-  if (options.connectionString) {
-    return await openExternalDatabase(options.connectionString);
+  if (connectionString) {
+    return await openExternalDatabase(connectionString, env);
   }
 
   return await startEmbeddedDatabase(log);
@@ -71,32 +89,52 @@ export function createBenchSqlClient(
 
 async function openExternalDatabase(
   connectionString: string,
+  env: Record<string, string | undefined>,
 ): Promise<BenchDatabase> {
   assertUsableConnectionString(connectionString);
 
   const secrets = getConnectionSecrets(connectionString);
+
+  // postgres.js falls back to PGPASSWORD when the URL has no password.
+  if (secrets.length === 0 && env.PGPASSWORD) {
+    secrets.push(env.PGPASSWORD);
+  }
+
+  if (secrets.some((secret) => secret.length < MIN_PASSWORD_LENGTH)) {
+    throw new NotDisposableDatabaseError(
+      `Refusing to connect: the database password is shorter than ${MIN_PASSWORD_LENGTH} characters. The harness removes the password from every log line and results file, and a short password also matches ordinary text in them. Give the benchmark's database user a password of at least ${MIN_PASSWORD_LENGTH} characters.`,
+    );
+  }
+
   const sql = createBenchSqlClient(connectionString, { max: 1 });
 
   try {
-    await assertDisposableDatabase(sql);
-    const postgresVersion = await getServerVersion(sql);
+    try {
+      await sql`select 1`;
+    } catch (error) {
+      throw new Error(
+        `Could not connect to the database in ${DATABASE_URL_ENV}: ${redactSecrets(getMessage(error), secrets)}`,
+      );
+    }
+
+    try {
+      await assertDisposableDatabase(sql);
+    } catch (error) {
+      throw new NotDisposableDatabaseError(
+        redactSecrets(getMessage(error), secrets),
+      );
+    }
+
+    const server = await getServerInfo(sql);
 
     return {
       connectionString,
       secrets,
-      label: `PostgreSQL ${postgresVersion} (from ${DATABASE_URL_ENV})`,
-      postgresVersion,
+      label: `PostgreSQL ${server.version} (database "${server.database}" from ${DATABASE_URL_ENV})`,
+      postgresVersion: server.version,
       createdByHarness: false,
       close: async () => {},
     };
-  } catch (error) {
-    if (error instanceof NotDisposableDatabaseError) {
-      throw error;
-    }
-
-    throw new Error(
-      `Could not open the database from ${DATABASE_URL_ENV}: ${redactSecrets(getMessage(error), secrets)}`,
-    );
   } finally {
     await sql.end({ timeout: 5 });
   }
@@ -108,31 +146,32 @@ async function startEmbeddedDatabase(
   const EmbeddedPostgres = await loadEmbeddedPostgres();
   const dataRoot = await mkdtemp(path.join(os.tmpdir(), "studio-bench-pg-"));
   const password = randomBytes(24).toString("base64url");
-  const port = await getFreePort();
   const user = "postgres";
   const serverLog: string[] = [];
-  const server = new EmbeddedPostgres({
-    authMethod: "scram-sha-256",
-    databaseDir: path.join(dataRoot, "data"),
-    onError: (message) => serverLog.push(String(message)),
-    onLog: (message) => serverLog.push(message),
-    password,
-    persistent: false,
-    port,
-    postgresFlags: [
-      "-c",
-      "listen_addresses=127.0.0.1",
-      "-c",
-      "unix_socket_directories=",
-    ],
-    user,
-  });
+  let server: EmbeddedPostgresServer | undefined;
   const close = async () => {
-    await server.stop().catch(() => {});
+    await server?.stop().catch(() => {});
     await rm(dataRoot, { force: true, recursive: true });
   };
 
   try {
+    const port = await getFreePort();
+    server = new EmbeddedPostgres({
+      authMethod: "scram-sha-256",
+      databaseDir: path.join(dataRoot, "data"),
+      onError: (message) => serverLog.push(String(message)),
+      onLog: (message) => serverLog.push(message),
+      password,
+      persistent: false,
+      port,
+      postgresFlags: [
+        "-c",
+        "listen_addresses=127.0.0.1",
+        "-c",
+        "unix_socket_directories=",
+      ],
+      user,
+    });
     log(`Starting a throwaway PostgreSQL server in ${dataRoot}`);
     await server.initialise();
     await server.start();
@@ -153,7 +192,7 @@ async function startEmbeddedDatabase(
 
     try {
       await assertDisposableDatabase(sql);
-      postgresVersion = await getServerVersion(sql);
+      postgresVersion = (await getServerInfo(sql)).version;
     } finally {
       await sql.end({ timeout: 5 });
     }
@@ -179,9 +218,17 @@ async function startEmbeddedDatabase(
   }
 }
 
-async function getServerVersion(sql: Sql): Promise<string> {
-  const [row] = await sql<{ server_version: string }[]>`show server_version`;
-  return row?.server_version.split(" ")[0] ?? "unknown";
+async function getServerInfo(
+  sql: Sql,
+): Promise<{ database: string; version: string }> {
+  const [row] = await sql<{ database: string; version: string }[]>`
+    select current_database() as database, current_setting('server_version') as version
+  `;
+
+  return {
+    database: row?.database ?? "unknown",
+    version: row?.version.split(" ")[0] ?? "unknown",
+  };
 }
 
 async function getFreePort(): Promise<number> {

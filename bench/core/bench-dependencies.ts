@@ -3,10 +3,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 /**
- * `embedded-postgres` (≈310 MB on macOS) and DuckDB (≈70–100 MB) are only
- * needed to run the benchmark, so they live in `bench/package.json` with
- * their own lockfile instead of the root package. `pnpm bench:install`
- * installs them into `bench/node_modules`; the bench scripts run it first.
+ * Dependencies only the benchmark needs, such as `embedded-postgres` (about
+ * 310 MB of PostgreSQL binaries on an arm64 Mac). They live in
+ * `bench/package.json` with their own lockfile instead of the root package,
+ * so a plain `pnpm install` never downloads them. `pnpm bench:install`
+ * installs them into `bench/node_modules`.
  *
  * They are loaded here with a non-literal specifier so that type checking,
  * linting and the default test run work without them. The interfaces below
@@ -15,10 +16,7 @@ import { fileURLToPath } from "node:url";
 
 const BENCH_PACKAGE_DIRECTORY = fileURLToPath(new URL("../", import.meta.url));
 
-export const BENCH_DEPENDENCIES = [
-  "embedded-postgres",
-  "@duckdb/node-api",
-] as const;
+export const BENCH_DEPENDENCIES = ["embedded-postgres"] as const;
 
 export type BenchDependency = (typeof BENCH_DEPENDENCIES)[number];
 
@@ -74,29 +72,7 @@ export async function loadEmbeddedPostgres(): Promise<EmbeddedPostgresConstructo
   return module.default;
 }
 
-export interface DuckDBConnection {
-  run(sql: string): Promise<unknown>;
-  closeSync(): void;
-}
-
-export interface DuckDBInstance {
-  connect(): Promise<DuckDBConnection>;
-  closeSync(): void;
-}
-
-export interface DuckDBModule {
-  DuckDBInstance: {
-    create(
-      path: string,
-      options?: Record<string, string>,
-    ): Promise<DuckDBInstance>;
-  };
-}
-
-export async function loadDuckDB(): Promise<DuckDBModule> {
-  return await importBenchDependency<DuckDBModule>("@duckdb/node-api");
-}
-
+/** Imports a benchmark dependency, or says how to install it. */
 async function importBenchDependency<T>(
   dependency: BenchDependency,
 ): Promise<T> {

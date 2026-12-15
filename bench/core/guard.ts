@@ -24,7 +24,9 @@ export class NotDisposableDatabaseError extends Error {
 /**
  * Checks a connection string supplied from outside the harness before any
  * connection is made. Only `postgres://` and `postgresql://` URLs that name a
- * database are accepted. The error message never repeats the URL.
+ * host and a database are accepted, and the database must be in the path:
+ * postgres.js would let `?database=` or `?dbname=` override it. The error
+ * message never repeats the URL.
  */
 export function assertUsableConnectionString(connectionString: string): void {
   let url: URL;
@@ -43,7 +45,29 @@ export function assertUsableConnectionString(connectionString: string): void {
     );
   }
 
-  const databaseName = decodeURIComponent(url.pathname.replace(/^\//, ""));
+  if (url.hostname.length === 0) {
+    throw new NotDisposableDatabaseError(
+      "Refusing to connect: STUDIO_BENCH_DATABASE_URL must name a host, for example postgres://user:password@localhost:5432/studio_bench.",
+    );
+  }
+
+  for (const key of url.searchParams.keys()) {
+    if (["database", "dbname"].includes(key.toLowerCase())) {
+      throw new NotDisposableDatabaseError(
+        `Refusing to connect: STUDIO_BENCH_DATABASE_URL must set the database in the URL path, not with ?${key}=.`,
+      );
+    }
+  }
+
+  let databaseName: string;
+
+  try {
+    databaseName = decodeURIComponent(url.pathname.replace(/^\//, ""));
+  } catch {
+    throw new NotDisposableDatabaseError(
+      "Refusing to connect: the database name in STUDIO_BENCH_DATABASE_URL is not valid percent-encoding.",
+    );
+  }
 
   if (databaseName.length === 0) {
     throw new NotDisposableDatabaseError(
@@ -57,7 +81,8 @@ export function assertUsableConnectionString(connectionString: string): void {
 /**
  * Refuses to go on unless the database `sql` is connected to carries the
  * disposable comment. Run it before seeding and before benchmarking. Any
- * failure to read the comment counts as "not disposable".
+ * failure to read the comment counts as "not disposable"; the message gives
+ * the server's reason. Database errors never contain the password.
  */
 export async function assertDisposableDatabase(sql: Sql): Promise<void> {
   let row: { comment: string | null; name: string } | undefined;
@@ -70,9 +95,9 @@ export async function assertDisposableDatabase(sql: Sql): Promise<void> {
       from pg_database d
       where d.datname = current_database()
     `;
-  } catch {
+  } catch (error) {
     throw new NotDisposableDatabaseError(
-      "Refusing to use this database: could not read its comment to check that it is disposable.",
+      `Refusing to use this database: could not read its comment to check that it is disposable (${error instanceof Error ? error.message : String(error)}).`,
     );
   }
 

@@ -1,13 +1,25 @@
 export const REDACTED = "[redacted]";
 
-const URL_USERINFO = /\b([a-z][a-z0-9+.-]*:\/\/)[^\s/@'"`]+@/gi;
-const SECRET_ASSIGNMENT =
-  /\b(password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|sslpassword)(\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s&;,'"]+)/gi;
-const JSON_SECRET_FIELD =
-  /("(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|sslpassword)"\s*:\s*)"(?:[^"\\]|\\.)*"/gi;
+/** Words that, at the end of a name, mark its value as a secret. */
+const SECRET_WORD =
+  "(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key)";
+
+/** Everything between `scheme://` and the last `@` before the host. */
+const URL_USERINFO = /\b([a-z][a-z0-9+.-]*:\/\/)[^\s/?#]*@/gi;
+/** `password=...`, `PGPASSWORD=...`, `GITHUB_TOKEN: ...` */
+const SECRET_ASSIGNMENT = new RegExp(
+  `\\b(\\w*${SECRET_WORD})(\\s*[=:]\\s*)("[^"]*"|'[^']*'|[^\\s&;,'"]+)`,
+  "gi",
+);
+/** `"password": "..."`, `"dbPassword": "..."` */
+const JSON_SECRET_FIELD = new RegExp(
+  `("\\w*${SECRET_WORD}"\\s*:\\s*)"(?:[^"\\\\]|\\\\.)*"`,
+  "gi",
+);
 const BEARER = /\b(bearer)\s+[a-z0-9._~+/-]+=*/gi;
+/** Object keys, lowercased without `_` and `-`, whose values are replaced. */
 const SECRET_KEY_NAME =
-  /^(password|passwd|pwd|secret|token|apikey|api_key|api-key|accesskey|access_key|access-key|sslpassword|authorization|connectionstring|connection_string|databaseurl|database_url)$/i;
+  /(password|passwd|pwd|secret|token|apikey|accesskey|privatekey|rolekey|authorization|connectionstring|databaseurl)$/;
 
 /**
  * Removes credentials from text before it reaches a log, a results file or a
@@ -59,7 +71,7 @@ function redactValue(value: unknown, knownSecrets: readonly string[]): unknown {
     return Object.fromEntries(
       Object.entries(value).map(([key, item]) => [
         key,
-        SECRET_KEY_NAME.test(key) && item != null
+        isSecretKey(key) && item != null
           ? REDACTED
           : redactValue(item, knownSecrets),
       ]),
@@ -67,6 +79,10 @@ function redactValue(value: unknown, knownSecrets: readonly string[]): unknown {
   }
 
   return value;
+}
+
+function isSecretKey(key: string): boolean {
+  return SECRET_KEY_NAME.test(key.toLowerCase().replace(/[_-]/g, ""));
 }
 
 /**

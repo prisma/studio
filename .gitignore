@@ -26,5 +26,5 @@ compute.config.json
 .alchemy/
 .prisma/local.json
 
-# Benchmark results (`pnpm bench`); never committed
+# Benchmark results files (Architecture/benchmark.md); never committed
 bench-results/

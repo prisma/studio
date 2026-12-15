@@ -28,8 +28,8 @@ imports `bench/`.
 
 ## Heavy dependencies
 
-`embedded-postgres` (PostgreSQL server binaries) and DuckDB (TPC-H data
-generation) take about 364 MB on an arm64 Mac. They live in the private package
+Dependencies only the benchmark needs, such as `embedded-postgres` (PostgreSQL
+server binaries, about 310 MB on an arm64 Mac), live in the private package
 `bench/package.json` with its own lockfile, not in the root `package.json`,
 so a plain `pnpm install` gets none of them.
 
@@ -40,7 +40,8 @@ so a plain `pnpm install` gets none of them.
   `pnpm bench:install`.
 - Tests that need a real server (`*.postgres.test.ts` under `bench/`) are
   skipped when the dependencies are missing, so `pnpm test` works without
-  them.
+  them. CI does not install them, so those tests only run where someone ran
+  `pnpm bench:install`.
 
 ## Results format v1
 
@@ -64,19 +65,23 @@ targets read them): renaming one is a breaking change and bumps
 `schemaVersion`.
 
 - `kind: "timing"` metrics vary from run to run. They carry every measured
-  `sample` plus `median`, `p95`, `min` and `max`, in `ms`.
+  `sample` plus `median`, `p95`, `min` and `max`, always in `ms`.
 - `kind: "deterministic"` metrics (rows, bytes, query counts, buffers) should
   be the same on every run of the same code and data, so any change is a real
   change. One that belongs to a timing metric uses its id plus one segment,
   for example `data.page.first.rows5m.bytes`.
-- Every metric is lower-is-better.
+- A lower timing is better. A deterministic metric has no better direction:
+  any change in it is worth a look.
 - `error` marks a scenario that failed (for example a search that hit its
   timeout). Its samples are the time until it failed.
 - `details` holds context that is not compared, such as EXPLAIN output.
 
-`validateResults()` checks the schema plus three rules the schema cannot
-express: ids are unique, ids start with the file's suite, and a metric's
-`dataset` names a listed dataset.
+`validateResults()` checks the schema plus the rules the schema cannot
+express: `startedAt` is a real time, ids are unique and start with the
+file's suite, a metric's `dataset` names a listed dataset, timing metrics are
+in ms, `min` and `max` are the smallest and largest sample, and `median` and
+`p95` lie between them. Errors name the field, for example
+`/environment must NOT have additional properties: hostname`.
 
 ## Statistics
 
@@ -101,24 +106,46 @@ COMMENT ON DATABASE studio_bench IS 'prisma-studio-bench: disposable';
   `scram-sha-256`. It creates `studio_bench`, marks it and deletes everything
   on `close()`.
 - With `STUDIO_BENCH_DATABASE_URL`, that database is used only if it carries
-  the comment above. The URL is read only from the environment, never from
-  the command line, so it stays out of shell history and process lists.
+  the comment above. `openBenchDatabase()` reads the URL only from the
+  environment, never from the command line, so it stays out of shell
+  history and process lists. Before connecting it refuses a URL that is not
+  `postgres://` or `postgresql://`, names no host or no database, sets the
+  database with `?database=` or `?dbname=`, or has a password (or
+  `PGPASSWORD`) shorter than 12 characters (see Secrets). A failed
+  connection says why, for example `password authentication failed`,
+  without the password.
 - `postgres`, `template0` and `template1` are refused even when marked.
 - The guard checks the database the connection actually reached
   (`current_database()`), not the name in the URL.
 
 ## Secrets
 
-Results files, logs and printed errors never contain credentials.
-`redactSecrets()` removes the known password of the database in use, URL
-credentials, `password=`-style assignments, secret JSON fields and bearer
-tokens. `writeResults()` redacts the whole results object, validates it, and
-refuses to write if a known secret is still present. It never overwrites a
-file: each run writes `bench-results/<suite>-<UTC timestamp>.json`, and
-`bench-results/` is ignored by git.
+The harness keeps the database password out of results files, logs and
+printed errors:
+
+- `redactSecrets()` removes the known password of the database in use
+  wherever it appears, plus these shapes of other credentials: the user and
+  password in URLs, assignments whose name ends in a secret word
+  (`password=`, `PGPASSWORD=`, `GITHUB_TOKEN:`, `"dbPassword": "..."`) and
+  bearer tokens. `redactDeep()` also replaces the values of keys such as
+  `password`, `accessToken` or `serviceRoleKey`.
+- Because the known password is matched anywhere, a database the harness did
+  not start needs a password of at least 12 characters. A short one, such
+  as `postgres`, would also match ordinary text such as field names, and
+  corrupt the results.
+- `writeResults()` redacts the whole results object, validates it, and
+  refuses to write if the known password is still present anywhere, keys
+  included.
+- Other credentials are only caught in the shapes above. Don't put them in
+  labels or details.
+
+Each run writes `bench-results/<suite>-<UTC timestamp>.json`, adding `-2`,
+`-3` and so on when a run of the same second already wrote that name, so
+no file is ever overwritten. `bench-results/` is ignored by git.
 
 ## Summary
 
 `formatSummary()` prints one row per timing metric with its median, p95, min
 and max, and the medians of its deterministic metrics as extra columns. Units
-are metric: ms, B/kB/MB/GB (powers of 1,000) and counts.
+are metric: ms, B/kB/MB/GB (powers of 1,000) and counts. It does not redact:
+print the summary through `redactSecrets()`.

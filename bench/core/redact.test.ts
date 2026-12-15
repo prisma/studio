@@ -38,6 +38,34 @@ describe("redactSecrets", () => {
     );
   });
 
+  it("removes passwords that contain @ or quotes from connection URLs", () => {
+    expect(redactSecrets("postgres://u:p@ss@host/db")).toBe(
+      `postgres://${REDACTED}@host/db`,
+    );
+    expect(redactSecrets("postgres://u:p'ss@host/db")).toBe(
+      `postgres://${REDACTED}@host/db`,
+    );
+  });
+
+  it("removes assignments whose name ends in a secret word", () => {
+    expect(
+      redactSecrets(
+        "PGPASSWORD=a1 DB_PASSWORD=b2 POSTGRES_PASSWORD=c3 GITHUB_TOKEN=d4 OPENAI_API_KEY=e5",
+      ),
+    ).toBe(
+      `PGPASSWORD=${REDACTED} DB_PASSWORD=${REDACTED} POSTGRES_PASSWORD=${REDACTED} GITHUB_TOKEN=${REDACTED} OPENAI_API_KEY=${REDACTED}`,
+    );
+    expect(redactSecrets('{"dbPassword":"a1","accessToken":"b2"}')).toBe(
+      `{"dbPassword":"${REDACTED}","accessToken":"${REDACTED}"}`,
+    );
+  });
+
+  it("leaves words that only start with a secret word alone", () => {
+    const text = "tokens: 5, secretary: Ann, passwords_checked=3";
+
+    expect(redactSecrets(text)).toBe(text);
+  });
+
   it("removes known secrets wherever they appear", () => {
     expect(redactSecrets("error near Xy7_secret in log", ["Xy7_secret"])).toBe(
       `error near ${REDACTED} in log`,
@@ -66,6 +94,32 @@ describe("redactDeep", () => {
       nested: [{ password: REDACTED, note: "ok" }],
       connectionString: REDACTED,
       count: 3,
+    });
+  });
+});
+
+describe("redactDeep with secret-named keys", () => {
+  it("replaces keys whose name ends in a secret word, in any case style", () => {
+    expect(
+      redactDeep({
+        dbPassword: "a",
+        db_password: "b",
+        accessToken: "c",
+        serviceRoleKey: "d",
+        "api-key": "e",
+        sharedBlocks: 7,
+        planNodeTypes: ["Limit"],
+        tokens: 2,
+      }),
+    ).toEqual({
+      dbPassword: REDACTED,
+      db_password: REDACTED,
+      accessToken: REDACTED,
+      serviceRoleKey: REDACTED,
+      "api-key": REDACTED,
+      sharedBlocks: 7,
+      planNodeTypes: ["Limit"],
+      tokens: 2,
     });
   });
 });

@@ -74,13 +74,39 @@ describe("writeResults", () => {
     expect(await readdir(directory)).toEqual([]);
   });
 
-  it("never overwrites an earlier results file", async () => {
+  it("never overwrites an earlier results file from the same second", async () => {
     const results = createSampleResults();
-    await writeResults(results, { directory, secrets: [] });
+    const first = await writeResults(results, { directory, secrets: [] });
+    const second = await writeResults(
+      { ...results, startedAt: "2026-12-15T21:30:14.990Z" },
+      { directory, secrets: [] },
+    );
+    const third = await writeResults(results, { directory, secrets: [] });
+
+    expect([first, second, third].map((file) => path.basename(file))).toEqual([
+      "data-20261215T213014Z.json",
+      "data-20261215T213014Z-2.json",
+      "data-20261215T213014Z-3.json",
+    ]);
+    expect(
+      JSON.parse(await readFile(first, "utf8")) as { startedAt: string },
+    ).toMatchObject({ startedAt: "2026-12-15T21:30:14.530Z" });
+  });
+
+  it("refuses to write when a known secret survives redaction, for example as a key", async () => {
+    const secret = "Xq9-long-enough-secret";
+    const sample = createSampleResults();
 
     await expect(
-      writeResults(results, { directory, secrets: [] }),
-    ).rejects.toThrow(/EEXIST/);
+      writeResults(
+        {
+          ...sample,
+          metrics: [{ ...sample.metrics[0]!, details: { [secret]: 1 } }],
+        },
+        { directory, secrets: [secret] },
+      ),
+    ).rejects.toThrow(/still contains a credential/);
+    expect(await readdir(directory)).toEqual([]);
   });
 });
 

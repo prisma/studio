@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+
 import type { Sql } from "postgres";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -9,6 +11,7 @@ import {
 import {
   type BenchDatabase,
   createBenchSqlClient,
+  DATABASE_URL_ENV,
   openBenchDatabase,
 } from "./postgres";
 
@@ -30,9 +33,11 @@ describe.skipIf(!isBenchDependencyInstalled("embedded-postgres"))(
       if (password !== undefined) url.password = password;
       return url.toString();
     };
+    const openFromEnv = (url: string) =>
+      openBenchDatabase({ env: { [DATABASE_URL_ENV]: url } });
 
     beforeAll(async () => {
-      harnessDatabase = await openBenchDatabase();
+      harnessDatabase = await openBenchDatabase({ env: {} });
       admin = createBenchSqlClient(urlFor("postgres"), { max: 1 });
 
       await admin.unsafe("create database unmarked");
@@ -62,19 +67,54 @@ describe.skipIf(!isBenchDependencyInstalled("embedded-postgres"))(
       expect(row?.comment).toBe(DISPOSABLE_DATABASE_COMMENT);
     });
 
-    it("accepts a database someone marked disposable by hand", async () => {
-      const database = await openBenchDatabase({
-        connectionString: urlFor("marked_by_hand"),
+    it("starts the server on 127.0.0.1 only, with no unix socket and scram-sha-256", async () => {
+      const [settings] = await admin<
+        {
+          listen: string;
+          sockets: string;
+          encryption: string;
+          methods: string[];
+        }[]
+      >`
+        select
+          current_setting('listen_addresses') as listen,
+          current_setting('unix_socket_directories') as sockets,
+          current_setting('password_encryption') as encryption,
+          array(select distinct auth_method from pg_hba_file_rules) as methods
+      `;
+
+      expect(settings).toEqual({
+        listen: "127.0.0.1",
+        sockets: "",
+        encryption: "scram-sha-256",
+        methods: ["scram-sha-256"],
       });
+    });
+
+    it("deletes its temporary folder on close", async () => {
+      const lines: string[] = [];
+      const database = await openBenchDatabase({
+        env: {},
+        log: (line) => lines.push(line),
+      });
+      const folder = /in (\S+)$/.exec(lines[0] ?? "")?.[1] ?? "";
+
+      expect(existsSync(folder)).toBe(true);
+      await database.close();
+      expect(existsSync(folder)).toBe(false);
+    }, 120_000);
+
+    it("accepts a database someone marked disposable by hand and names it in the label", async () => {
+      const database = await openFromEnv(urlFor("marked_by_hand"));
 
       expect(database.createdByHarness).toBe(false);
-      expect(database.label).not.toContain(harnessDatabase.secrets[0]);
+      expect(database.label).toBe(
+        `PostgreSQL ${harnessDatabase.postgresVersion} (database "marked_by_hand" from ${DATABASE_URL_ENV})`,
+      );
     });
 
     it("refuses a database without the disposable comment", async () => {
-      await expect(
-        openBenchDatabase({ connectionString: urlFor("unmarked") }),
-      ).rejects.toThrow(
+      await expect(openFromEnv(urlFor("unmarked"))).rejects.toThrow(
         new NotDisposableDatabaseError(
           `Refusing to use database "unmarked": it is not marked disposable. The benchmark drops and creates tables, so it only runs on a database it created or one marked with: COMMENT ON DATABASE "unmarked" IS '${DISPOSABLE_DATABASE_COMMENT}';`,
         ),
@@ -82,9 +122,9 @@ describe.skipIf(!isBenchDependencyInstalled("embedded-postgres"))(
     });
 
     it("refuses a database with a different comment", async () => {
-      await expect(
-        openBenchDatabase({ connectionString: urlFor("wrong_comment") }),
-      ).rejects.toThrow(/"wrong_comment": it is not marked disposable/);
+      await expect(openFromEnv(urlFor("wrong_comment"))).rejects.toThrow(
+        /"wrong_comment": it is not marked disposable/,
+      );
     });
 
     it("refuses the system databases even when they are marked", async () => {
@@ -93,22 +133,24 @@ describe.skipIf(!isBenchDependencyInstalled("embedded-postgres"))(
       );
 
       try {
-        await expect(
-          openBenchDatabase({ connectionString: urlFor("postgres") }),
-        ).rejects.toThrow(/"postgres": it is a system database/);
+        await expect(openFromEnv(urlFor("postgres"))).rejects.toThrow(
+          /"postgres": it is a system database/,
+        );
       } finally {
         await admin.unsafe("comment on database postgres is null");
       }
     });
 
-    it("refuses when it cannot read the comment, without echoing the password", async () => {
+    it("says the password was wrong, without echoing it", async () => {
       const wrongPassword = "wrong-Pa55word";
-      const error = await openBenchDatabase({
-        connectionString: urlFor("marked_by_hand", wrongPassword),
-      }).catch((caught: unknown) => caught);
+      const error = await openFromEnv(
+        urlFor("marked_by_hand", wrongPassword),
+      ).catch((caught: unknown) => caught);
 
-      expect(error).toBeInstanceOf(NotDisposableDatabaseError);
-      expect(String(error)).toMatch(/could not read its comment/);
+      expect(error).not.toBeInstanceOf(NotDisposableDatabaseError);
+      expect(String(error)).toMatch(
+        /^Error: Could not connect to the database in STUDIO_BENCH_DATABASE_URL: password authentication failed/,
+      );
       expect(String(error)).not.toContain(wrongPassword);
     });
   },
