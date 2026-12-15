@@ -93,6 +93,7 @@ async function resetTable() {
 
 async function openTable() {
   context = await browser.newContext({
+    permissions: ["clipboard-read", "clipboard-write"],
     viewport: { height: 900, width: 1440 },
   });
   page = await context.newPage();
@@ -261,4 +262,44 @@ describe("NaN and infinite values", () => {
       "NULL",
     ]);
   });
+
+  it.each([
+    { label: "Infinity", sourceRow: 1 },
+    { label: "-Infinity", sourceRow: 2 },
+  ])(
+    "copying $label and pasting it keeps $label stored",
+    async ({ label, sourceRow }) => {
+      await openTable();
+
+      // Pasting a cell's own value back changes nothing.
+      await cell(sourceRow, "v").click();
+      await page.keyboard.press("ControlOrMeta+c");
+      await expect
+        .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+        .toBe(label);
+      await page.keyboard.press("ControlOrMeta+v");
+      await page.waitForTimeout(300);
+      expect(await stagedCellCount()).toBe(0);
+
+      // Pasting it over the finite value in row 4 saves the special value.
+      await cell(3, "v").click();
+      await page.keyboard.press("ControlOrMeta+v");
+      await cell(3, "v").and(page.locator(".ps-staged-cell")).waitFor();
+      expect(await stagedCellCount()).toBe(1);
+      await saveStagedRows("Save 1 row");
+
+      await expect
+        .poll(
+          () =>
+            runSql(
+              `select id, v::text as v from public.${TABLE} where id in (${sourceRow + 1}, 4) order by id`,
+            ),
+          { timeout: 10_000 },
+        )
+        .toEqual([
+          { id: sourceRow + 1, v: label },
+          { id: 4, v: label },
+        ]);
+    },
+  );
 });

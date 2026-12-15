@@ -62,7 +62,11 @@ export function coerceToValue(
     // kept as-is (never NaN) so e.g. date strings in SQLite NUMERIC-affinity
     // columns survive, matching SQLite's own affinity semantics where
     // non-numeric text is stored as TEXT.
-    if (Number.isNaN(parsed)) {
+    // Text that reads as Infinity or -Infinity ("Infinity", "1e999") stays
+    // text too: a request body is JSON, which carries a non-finite number as
+    // `null`, so pasting a cell's own "Infinity" back wrote NULL (PRS-1220).
+    // The database reads the text with its own rules.
+    if (!Number.isFinite(parsed)) {
       return value;
     }
 

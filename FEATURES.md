@@ -447,7 +447,7 @@ Values outside the JavaScript `Date` range, such as `infinity`, `-infinity` and 
 ## NaN and Infinity Shown as Stored
 
 PostgreSQL `real` and `double precision` columns can hold `NaN`, `Infinity` and `-Infinity`. Studio shows them as exactly that text in the table view and the SQL view, never as NULL, so a special value can't be mistaken for missing data.
-Query results travel to the browser as JSON, which has no NaN or Infinity, so the `postgres.js` executor keeps these values as their Postgres text, the same way `numeric` values already arrive. Finite values are unchanged. Editing another column of such a row writes only that column, so the special value stays stored.
+Query results travel to the browser as JSON, which has no NaN or Infinity, so the `postgres.js` executor keeps these values as their Postgres text, the same way `numeric` values already arrive. Finite values are unchanged. Editing another column of such a row writes only that column, so the special value stays stored, and copying such a cell and pasting it elsewhere saves the same value.
 
 ## Binary Values Shown as Hex
 

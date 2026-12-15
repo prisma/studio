@@ -144,6 +144,16 @@ describe("postgresjs NaN and infinite floating-point values (ppg-dev)", () => {
     ]);
   });
 
+  it("returns them as text to other queries on the same client", async () => {
+    // The executor changes the parsers of the client it is given, so a host
+    // that shares the client sees the same text.
+    const rows = await postgresClient<
+      { inf: unknown; nan: unknown; finite: unknown }[]
+    >`select 'NaN'::float8 as nan, '-Infinity'::float4 as inf, 2.5::float8 as finite`;
+
+    expect([...rows]).toEqual([{ finite: 2.5, inf: "-Infinity", nan: "NaN" }]);
+  });
+
   it("saving another column of the row leaves the special values in place", async () => {
     const rows = await readMetrics();
 

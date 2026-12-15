@@ -43,6 +43,19 @@ describe("coerceToValue", () => {
     expect(coerceToValue(column, "=", "")).toBeNull();
   });
 
+  // `Number` reads these as Infinity / -Infinity, which a JSON request body
+  // carries as `null`: pasting a cell's own "Infinity" back, or filtering by
+  // it, wrote or matched NULL (PRS-1220). They stay text, as "NaN" does, and
+  // the database reads the text with its own rules.
+  it.each(["Infinity", "-Infinity", "+Infinity", "1e999", "-1e999"])(
+    "keeps %s as text instead of a non-finite number",
+    (value) => {
+      const column = createColumn({ affinity: "NUMERIC" });
+
+      expect(coerceToValue(column, "=", value)).toBe(value);
+    },
+  );
+
   it("keeps non-numeric text as-is instead of producing NaN", () => {
     // SQLite `datetime` columns get NUMERIC affinity, but their values are
     // date strings. Coercion must never produce NaN; non-numeric text stays
