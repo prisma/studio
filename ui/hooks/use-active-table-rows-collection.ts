@@ -248,7 +248,7 @@ export function useActiveTableRowsCollection(
   );
 
   const collection = useMemo<RowCollection | null>(() => {
-    if (!activeTable || !queryScopeKey) {
+    if (!activeTable || !queryScopeKey || !queryKey) {
       return null;
     }
 
@@ -504,6 +504,7 @@ export function useActiveTableRowsCollection(
           }),
         );
       },
+      queryKey,
     );
   }, [
     activeTable,
@@ -515,6 +516,7 @@ export function useActiveTableRowsCollection(
     pageIndex,
     pageSize,
     queryClient,
+    queryKey,
     filteredRowCountKey,
     getOrCreateTableQueryExecutionState,
     queryScopeKey,

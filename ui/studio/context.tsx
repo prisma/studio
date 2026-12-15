@@ -5,7 +5,12 @@ import {
   localStorageCollectionOptions,
   useLiveQuery,
 } from "@tanstack/react-db";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  hashKey,
+  QueryClient,
+  QueryClientProvider,
+  type QueryKey,
+} from "@tanstack/react-query";
 // import { ReactQueryDevtools } from "@tanstack/react-query-devtools";
 import {
   createContext,
@@ -299,6 +304,52 @@ function hasCleanup(value: unknown): value is SupportsCleanup {
   return typeof value === "object" && value !== null && "cleanup" in value;
 }
 
+function cleanupRowsCollection(collection: unknown): void {
+  if (hasCleanup(collection) && typeof collection.cleanup === "function") {
+    void collection.cleanup().catch((error) => {
+      console.error("Failed to cleanup cached rows collection", error);
+    });
+  }
+}
+
+/**
+ * Creates Studio's QueryClient and drops a cached rows collection once
+ * TanStack Query garbage-collects its query (`gcTime` after the view that
+ * used it unmounted). At that point `@tanstack/query-db-collection` deletes
+ * the collection's rows and forgets the query, so reusing the collection
+ * would show an empty table that never refetches. Dropping it makes the next
+ * visit build a fresh collection that fetches again.
+ *
+ * The listener is added before any collection exists, so it runs before the
+ * collection's own `removed` handler, and `cleanup()` unsubscribes that
+ * handler before it runs.
+ */
+function createStudioQueryClient(
+  rowsCollectionCache: Map<string, unknown>,
+  rowsCollectionKeyByQueryHash: Map<string, string>,
+): QueryClient {
+  const queryClient = new QueryClient();
+
+  queryClient.getQueryCache().subscribe((event) => {
+    if (event.type !== "removed") {
+      return;
+    }
+
+    const key = rowsCollectionKeyByQueryHash.get(event.query.queryHash);
+
+    if (key === undefined) {
+      return;
+    }
+
+    rowsCollectionKeyByQueryHash.delete(event.query.queryHash);
+    const collection = rowsCollectionCache.get(key);
+    rowsCollectionCache.delete(key);
+    cleanupRowsCollection(collection);
+  });
+
+  return queryClient;
+}
+
 function getDefaultStudioUiState(): StudioUiState {
   return {
     id: STUDIO_UI_STATE_ID,
@@ -403,7 +454,16 @@ interface StudioContextValue {
     NavigationTableNameState,
     string | number
   >;
-  getOrCreateRowsCollection<T>(key: string, factory: () => T): T;
+  /**
+   * Returns the cached rows collection for `key`, creating it on first use.
+   * Pass the collection's query key so the cached collection is dropped once
+   * TanStack Query garbage-collects that query.
+   */
+  getOrCreateRowsCollection<T>(
+    key: string,
+    factory: () => T,
+    queryKey?: QueryKey,
+  ): T;
   getOrCreateTableQueryExecutionState: (
     key: string,
   ) => TableQueryExecutionState;
@@ -507,10 +567,15 @@ export function StudioContextProvider(props: StudioContextProviderProps) {
     [rawDatabaseLabel],
   );
 
-  const queryClientRef = useRef(new QueryClient());
   const previousDatabaseConfigRef = useRef({ adapter, hasDatabase });
   const signatureRef = useRef(shortUUID.generate());
   const rowsCollectionCacheRef = useRef(new Map<string, unknown>());
+  const rowsCollectionKeyByQueryHashRef = useRef(new Map<string, string>());
+  const queryClientRef = useRef<QueryClient | null>(null);
+  queryClientRef.current ??= createStudioQueryClient(
+    rowsCollectionCacheRef.current,
+    rowsCollectionKeyByQueryHashRef.current,
+  );
   const tableQueryExecutionStateCacheRef = useRef(
     new Map<string, TableQueryExecutionState>(),
   );
@@ -690,7 +755,7 @@ export function StudioContextProvider(props: StudioContextProviderProps) {
   );
 
   const getOrCreateRowsCollection = useCallback(
-    <T,>(key: string, factory: () => T): T => {
+    <T,>(key: string, factory: () => T, queryKey?: QueryKey): T => {
       const existingCollection = rowsCollectionCacheRef.current.get(key) as
         | T
         | undefined;
@@ -704,18 +769,20 @@ export function StudioContextProvider(props: StudioContextProviderProps) {
       });
       rowsCollectionCacheRef.current.set(key, newCollection);
 
+      if (queryKey !== undefined) {
+        rowsCollectionKeyByQueryHashRef.current.set(hashKey(queryKey), key);
+      }
+
       return newCollection;
     },
     [],
   );
 
   const clearRowsCollections = useCallback(() => {
+    rowsCollectionKeyByQueryHashRef.current.clear();
+
     for (const collection of rowsCollectionCacheRef.current.values()) {
-      if (hasCleanup(collection) && typeof collection.cleanup === "function") {
-        void collection.cleanup().catch((error) => {
-          console.error("Failed to cleanup cached rows collection", error);
-        });
-      }
+      cleanupRowsCollection(collection);
     }
 
     rowsCollectionCacheRef.current.clear();

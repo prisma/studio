@@ -55,7 +55,7 @@ Rows are cached as TanStack DB query collections:
 
 - collection id: `rows:${queryScopeKey}`
 - created via `queryCollectionOptions(...)`
-- reused via `getOrCreateRowsCollection(queryScopeKey, factory)` from Studio context
+- reused via `getOrCreateRowsCollection(queryScopeKey, factory, queryKey)` from Studio context
 
 Do not create unmanaged per-render collections. All row collections MUST be created through Studio context cache.
 Rows collections MUST be instrumented with TanStack DB mutation guardrails (see [`Architecture/tanstack-db-performance.md`](tanstack-db-performance.md)).
@@ -85,9 +85,10 @@ On failure:
 Consumers MUST read rows directly from the rows collection via live query:
 
 ```ts
-const { data: rows = [] } = useLiveQuery(() => collection ?? undefined, [
-  collection,
-]);
+const { data: rows = [] } = useLiveQuery(
+  () => collection ?? undefined,
+  [collection],
+);
 ```
 
 Do not mirror these rows into parallel local state.
@@ -216,6 +217,7 @@ Studio context owns collection lifecycle:
 
 - rows collections are cached in `rowsCollectionCacheRef`
 - adapter changes MUST clear cached row collections and reset query client state
+- when TanStack Query garbage-collects a row query (its default 5-minute `gcTime` after the view unmounts), Studio context MUST drop the cached collection for that query key. `@tanstack/query-db-collection` deletes the collection's rows at that point and never refetches them, so reusing it would show an empty table. Callers pass the collection's query key to `getOrCreateRowsCollection` so the context can match the `removed` event to the cached collection. The context subscribes to the query cache when it creates the QueryClient, before any collection, so its listener runs before the collection's own `removed` handler.
 
 Feature code must not add ad-hoc cleanup logic that bypasses Studio context.
 
