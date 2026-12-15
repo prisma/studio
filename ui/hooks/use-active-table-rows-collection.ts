@@ -248,7 +248,7 @@ export function useActiveTableRowsCollection(
   );
 
   const collection = useMemo<RowCollection | null>(() => {
-    if (!activeTable || !queryScopeKey) {
+    if (!activeTable || !queryScopeKey || !queryKey) {
       return null;
     }
 
@@ -484,41 +484,27 @@ export function useActiveTableRowsCollection(
                 }
               }
             },
-            queryKey: () => [
-              "schema",
-              activeTable.schema,
-              "table",
-              activeTable.name,
-              "query",
-              "sortOrder",
-              sortKey || "natural",
-              "pageIndex",
-              pageIndex,
-              "pageSize",
-              pageSize,
-              "filter",
-              filterKey,
-            ],
+            queryKey: () => queryKey,
             retry: false,
             staleTime: Infinity,
           }),
         );
       },
+      queryKey,
     );
   }, [
     activeTable,
     adapter,
     filter,
-    filterKey,
     fullTableSearchTerm,
     onEvent,
     pageIndex,
     pageSize,
     queryClient,
+    queryKey,
     filteredRowCountKey,
     getOrCreateTableQueryExecutionState,
     queryScopeKey,
-    sortKey,
     sortOrder,
     studio,
     tableQueryExecutionStateKey,
