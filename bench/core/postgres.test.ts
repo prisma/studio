@@ -58,6 +58,17 @@ describe("openBenchDatabase with STUDIO_BENCH_DATABASE_URL", () => {
     );
     expect(String(error)).not.toContain(password);
   });
+
+  it("gives the cause when every address of the host refuses, as localhost can", async () => {
+    const error = await openBenchDatabase({
+      env: {
+        [DATABASE_URL_ENV]:
+          "postgres://bench:a-Long-enough-pa55word@localhost:1/studio_bench",
+      },
+    }).catch((caught: unknown) => caught);
+
+    expect(String(error)).toMatch(/: .*ECONNREFUSED/);
+  });
 });
 
 describe("withTemporaryDirectory", () => {

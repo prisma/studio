@@ -223,6 +223,16 @@ describe("validateResults", () => {
       "metric data.page.first.rows5m: p95 4000 is outside the samples (2990.1 to 3010.4)",
     ],
     [
+      "a p95 below the median",
+      withMetric({ p95: 2990.1 }),
+      "metric data.page.first.rows5m: p95 2990.1 is below the median 3002.7",
+    ],
+    [
+      "a dataset listed twice",
+      (r) => ({ ...r, datasets: [r.datasets[0], r.datasets[0]] }),
+      'dataset "rows5m" is listed more than once',
+    ],
+    [
       "a timing metric in bytes",
       withMetric({ unit: "bytes" }),
       "metric data.page.first.rows5m: a timing metric must be in ms, not bytes",

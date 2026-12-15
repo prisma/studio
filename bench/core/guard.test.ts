@@ -103,6 +103,14 @@ describe("assertUsableConnectionString", () => {
       /database in the URL path/,
     ],
     [
+      "postgres://user:pw@no-such-host.invalid,127.0.0.1:5432/studio_bench",
+      /must name one host/,
+    ],
+    [
+      "postgres://user:pw%zz@127.0.0.1/studio_bench",
+      /password in STUDIO_BENCH_DATABASE_URL is not valid percent-encoding/,
+    ],
+    [
       "postgres://user:pw@127.0.0.1/%E0%A4%A",
       /database name in STUDIO_BENCH_DATABASE_URL is not valid percent-encoding/,
     ],

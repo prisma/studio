@@ -60,6 +60,27 @@ describe("redactSecrets", () => {
     );
   });
 
+  it("stops a URL's user info at a double quote, so the rest of a JSON string stays", () => {
+    const json =
+      '{"url":"postgres://localhost:5432","owner":"ann@example.com"}';
+
+    expect(redactSecrets(json)).toBe(json);
+  });
+
+  it("removes JSON fields whose name has a dash before the secret word", () => {
+    expect(redactSecrets('{"db-password":"x1","api-token": "y2"}')).toBe(
+      '{"db-password":"[redacted]","api-token": "[redacted]"}',
+    );
+  });
+
+  it("takes linear time on long runs of characters a URL scheme may contain", () => {
+    const text = "a.".repeat(200_000);
+    const started = performance.now();
+
+    expect(redactSecrets(text)).toBe(text);
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
+
   it("leaves words that only start with a secret word alone", () => {
     const text = "tokens: 5, secretary: Ann, passwords_checked=3";
 

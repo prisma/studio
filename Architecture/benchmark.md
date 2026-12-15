@@ -77,10 +77,12 @@ targets read them): renaming one is a breaking change and bumps
 - `details` holds context that is not compared, such as EXPLAIN output.
 
 `validateResults()` checks the schema plus the rules the schema cannot
-express: `startedAt` is a real time, ids are unique and start with the
-file's suite, a metric's `dataset` names a listed dataset, timing metrics are
-in ms, `min` and `max` are the smallest and largest sample, and `median` and
-`p95` lie between them. Errors name the field, for example
+express: `startedAt` is a real time, dataset names and metric ids are unique,
+ids start with the file's suite, a metric's `dataset` names a listed dataset,
+timing metrics are in ms, `min` and `max` are the smallest and largest sample,
+`median` and `p95` lie between them, and `p95` is not below the median. The
+number of samples is not checked against `measuredRuns`: a suite may record
+fewer, for example when a run fails. Errors name the field, for example
 `/environment must NOT have additional properties: hostname`.
 
 ## Statistics
@@ -109,8 +111,9 @@ COMMENT ON DATABASE studio_bench IS 'prisma-studio-bench: disposable';
   the comment above. `openBenchDatabase()` reads the URL only from the
   environment, never from the command line, so it stays out of shell
   history and process lists. Before connecting it refuses a URL that is not
-  `postgres://` or `postgresql://`, names no host or no database, sets the
-  database with `?database=` or `?dbname=`, or has a password (or
+  `postgres://` or `postgresql://`, names no host, several hosts or no
+  database, sets the database with `?database=` or `?dbname=`, has a user
+  name or password that is not valid percent-encoding, or has a password (or
   `PGPASSWORD`) shorter than 12 characters (see Secrets). A failed
   connection says why, for example `password authentication failed`,
   without the password.
@@ -127,7 +130,8 @@ printed errors:
   wherever it appears, plus these shapes of other credentials: the user and
   password in URLs, assignments whose name ends in a secret word
   (`password=`, `PGPASSWORD=`, `GITHUB_TOKEN:`, `"dbPassword": "..."`) and
-  bearer tokens. `redactDeep()` also replaces the values of keys such as
+  bearer tokens. An unquoted assignment value ends at the next space, `&`,
+  `;`, `,` or quote. `redactDeep()` also replaces the values of keys such as
   `password`, `accessToken` or `serviceRoleKey`.
 - Because the known password is matched anywhere, a database the harness did
   not start needs a password of at least 12 characters. A short one, such
@@ -135,7 +139,7 @@ printed errors:
   corrupt the results.
 - `writeResults()` redacts the whole results object, validates it, and
   refuses to write if the known password is still present anywhere, keys
-  included.
+  included, as written or as JSON escapes it.
 - Other credentials are only caught in the shapes above. Don't put them in
   labels or details.
 

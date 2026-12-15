@@ -12,10 +12,12 @@ export type ValidationResult =
 
 /**
  * Checks a parsed results file against `results.schema.json`, then checks the
- * rules JSON Schema cannot express: `startedAt` is a real time, metric ids
- * are unique and start with the suite, every metric's `dataset` is listed in
- * `datasets`, timing metrics are in ms, and `min`, `max`, `median` and `p95`
- * agree with the samples.
+ * rules JSON Schema cannot express: `startedAt` is a real time, dataset names
+ * and metric ids are unique, ids start with the suite, every metric's
+ * `dataset` is listed in `datasets`, timing metrics are in ms, `min`, `max`,
+ * `median` and `p95` agree with the samples, and `p95` is not below the
+ * median. The number of samples is not checked against `config.measuredRuns`:
+ * a suite may record fewer, for example when a run fails.
  */
 export function validateResults(value: unknown): ValidationResult {
   if (!validateSchema(value)) {
@@ -36,7 +38,15 @@ export function validateResults(value: unknown): ValidationResult {
     errors.push(`startedAt ${value.startedAt} is not a real UTC time`);
   }
 
-  const datasetNames = new Set(value.datasets.map((dataset) => dataset.name));
+  const datasetNames = new Set<string>();
+
+  for (const dataset of value.datasets) {
+    if (datasetNames.has(dataset.name)) {
+      errors.push(`dataset "${dataset.name}" is listed more than once`);
+    }
+
+    datasetNames.add(dataset.name);
+  }
   const seenIds = new Set<string>();
 
   for (const metric of value.metrics) {
@@ -85,6 +95,12 @@ function checkMetricValues(metric: BenchMetric): string[] {
   if (metric.max !== largest) {
     errors.push(
       `${prefix} max ${metric.max} is not the largest sample (${largest})`,
+    );
+  }
+
+  if (metric.p95 < metric.median) {
+    errors.push(
+      `${prefix} p95 ${metric.p95} is below the median ${metric.median}`,
     );
   }
 

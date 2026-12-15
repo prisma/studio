@@ -4,16 +4,21 @@ export const REDACTED = "[redacted]";
 const SECRET_WORD =
   "(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key)";
 
-/** Everything between `scheme://` and the last `@` before the host. */
-const URL_USERINFO = /\b([a-z][a-z0-9+.-]*:\/\/)[^\s/?#]*@/gi;
+/**
+ * Everything between `scheme://` and the last `@` before the host, stopping at
+ * a double quote so a URL inside JSON text never swallows the next field. The
+ * lookbehind, rather than `\b`, keeps it linear on long runs of scheme
+ * characters such as `a.a.a.`.
+ */
+const URL_USERINFO = /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/)[^\s/?#"`]*@/gi;
 /** `password=...`, `PGPASSWORD=...`, `GITHUB_TOKEN: ...` */
 const SECRET_ASSIGNMENT = new RegExp(
   `\\b(\\w*${SECRET_WORD})(\\s*[=:]\\s*)("[^"]*"|'[^']*'|[^\\s&;,'"]+)`,
   "gi",
 );
-/** `"password": "..."`, `"dbPassword": "..."` */
+/** `"password": "..."`, `"dbPassword": "..."`, `"db-password": "..."` */
 const JSON_SECRET_FIELD = new RegExp(
-  `("\\w*${SECRET_WORD}"\\s*:\\s*)"(?:[^"\\\\]|\\\\.)*"`,
+  `("[\\w-]*${SECRET_WORD}"\\s*:\\s*)"(?:[^"\\\\]|\\\\.)*"`,
   "gi",
 );
 const BEARER = /\b(bearer)\s+[a-z0-9._~+/-]+=*/gi;
@@ -86,15 +91,21 @@ function isSecretKey(key: string): boolean {
 }
 
 /**
- * Throws when any known secret still appears in `text`. Run on serialized
- * output as a last check, after redaction.
+ * Throws when any known secret still appears in `text`, as written or as JSON
+ * escapes it (a `"` becomes `\"`). Run on serialized output as a last check,
+ * after redaction.
  */
 export function assertNoKnownSecrets(
   text: string,
   knownSecrets: readonly string[],
 ): void {
   for (const secret of knownSecrets) {
-    if (secret.length > 0 && text.includes(secret)) {
+    const escaped = JSON.stringify(secret).slice(1, -1);
+
+    if (
+      secret.length > 0 &&
+      (text.includes(secret) || text.includes(escaped))
+    ) {
       throw new Error(
         "Refusing to write output that still contains a credential",
       );
@@ -103,8 +114,10 @@ export function assertNoKnownSecrets(
 }
 
 /**
- * The password of a connection URL, decoded and as written, for
- * `knownSecrets`. Returns an empty list for a value that is not a URL.
+ * The password of a connection URL, decoded and percent-encoded the way the
+ * URL parser writes it, for `knownSecrets`. Returns an empty list for a value
+ * that is not a URL or whose password is not valid percent-encoding (the
+ * guard refuses those).
  */
 export function getConnectionSecrets(connectionString: string): string[] {
   try {

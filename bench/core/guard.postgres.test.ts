@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, type FSWatcher, watch } from "node:fs";
 
 import type { Sql } from "postgres";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -97,11 +97,34 @@ describe.skipIf(!isBenchDependencyInstalled("embedded-postgres"))(
         env: {},
         log: (line) => lines.push(line),
       });
-      const folder = /in (\S+)$/.exec(lines[0] ?? "")?.[1] ?? "";
+      const folder = /server in (.+)$/.exec(lines[0] ?? "")?.[1] ?? "";
 
       expect(existsSync(folder)).toBe(true);
       await database.close();
       expect(existsSync(folder)).toBe(false);
+    }, 120_000);
+
+    it("writes initdb's password file inside its own folder", async () => {
+      const passwordFiles: string[] = [];
+      let watcher: FSWatcher | undefined;
+      const database = await openBenchDatabase({
+        env: {},
+        log: (line) => {
+          const folder = /server in (.+)$/.exec(line)?.[1];
+
+          if (folder) {
+            watcher = watch(folder, (_event, name) => {
+              if (String(name).startsWith("pg-password-")) {
+                passwordFiles.push(String(name));
+              }
+            });
+          }
+        },
+      });
+
+      watcher?.close();
+      await database.close();
+      expect(passwordFiles).not.toEqual([]);
     }, 120_000);
 
     it("accepts a database someone marked disposable by hand and names it in the label", async () => {

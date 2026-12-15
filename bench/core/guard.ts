@@ -51,6 +51,21 @@ export function assertUsableConnectionString(connectionString: string): void {
     );
   }
 
+  if (url.hostname.includes(",")) {
+    throw new NotDisposableDatabaseError(
+      "Refusing to connect: STUDIO_BENCH_DATABASE_URL must name one host. With several, postgres.js moves on to the next host when a connection fails, so later connections could reach a database the guard never checked.",
+    );
+  }
+
+  try {
+    decodeURIComponent(url.username);
+    decodeURIComponent(url.password);
+  } catch {
+    throw new NotDisposableDatabaseError(
+      "Refusing to connect: the user name or password in STUDIO_BENCH_DATABASE_URL is not valid percent-encoding.",
+    );
+  }
+
   for (const key of url.searchParams.keys()) {
     if (["database", "dbname"].includes(key.toLowerCase())) {
       throw new NotDisposableDatabaseError(

@@ -102,21 +102,13 @@ async function openExternalDatabase(
 
   if (secrets.some((secret) => secret.length < MIN_PASSWORD_LENGTH)) {
     throw new NotDisposableDatabaseError(
-      `Refusing to connect: the database password is shorter than ${MIN_PASSWORD_LENGTH} characters. The harness removes the password from every log line and results file, and a short password also matches ordinary text in them. Give the benchmark's database user a password of at least ${MIN_PASSWORD_LENGTH} characters.`,
+      `Refusing to connect: the database password is shorter than ${MIN_PASSWORD_LENGTH} characters. The harness removes the password from every log line and results file, and a short password also matches ordinary text in them. Give the benchmark's database user a longer one, for example with ALTER ROLE <user> PASSWORD '<at least ${MIN_PASSWORD_LENGTH} characters>', and put it in ${DATABASE_URL_ENV}.`,
     );
   }
 
-  const sql = createBenchSqlClient(connectionString, { max: 1 });
+  const sql = await connectExternalDatabase(connectionString, secrets);
 
   try {
-    try {
-      await sql`select 1`;
-    } catch (error) {
-      throw new Error(
-        `Could not connect to the database in ${DATABASE_URL_ENV}: ${redactSecrets(getMessage(error), secrets)}`,
-      );
-    }
-
     try {
       await assertDisposableDatabase(sql);
     } catch (error) {
@@ -252,7 +244,34 @@ async function getFreePort(): Promise<number> {
   });
 }
 
+async function connectExternalDatabase(
+  connectionString: string,
+  secrets: readonly string[],
+): Promise<Sql> {
+  let sql: Sql | undefined;
+
+  try {
+    sql = createBenchSqlClient(connectionString, { max: 1 });
+    await sql`select 1`;
+    return sql;
+  } catch (error) {
+    await sql?.end({ timeout: 5 });
+    throw new Error(
+      `Could not connect to the database in ${DATABASE_URL_ENV}: ${redactSecrets(getMessage(error), secrets)}`,
+    );
+  }
+}
+
+/**
+ * The message of an error. Node reports a host whose every address failed
+ * (such as `localhost` on both ::1 and 127.0.0.1) as an `AggregateError`
+ * with an empty message, so that one gives the messages it holds.
+ */
 function getMessage(error: unknown): string {
+  if (error instanceof AggregateError && error.message === "") {
+    return error.errors.map(getMessage).join("; ");
+  }
+
   return error instanceof Error ? error.message : String(error);
 }
 

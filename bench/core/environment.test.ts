@@ -12,7 +12,12 @@ describe("captureStudioInfo", () => {
   const git = (...args: string[]) =>
     execFileSync(
       "git",
-      ["-c", "user.name=Bench", "-c", "user.email=bench@example.com", ...args],
+      [
+        // Independent of the machine's git config: no signing, no hooks.
+        ...["-c", "user.name=Bench", "-c", "user.email=bench@example.com"],
+        ...["-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"],
+        ...args,
+      ],
       { cwd: repo, stdio: "ignore" },
     );
 

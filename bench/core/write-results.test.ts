@@ -108,6 +108,22 @@ describe("writeResults", () => {
     ).rejects.toThrow(/still contains a credential/);
     expect(await readdir(directory)).toEqual([]);
   });
+
+  it("also finds a known secret that JSON escapes, such as one with a quote", async () => {
+    const secret = 'Long-pa"ssword-123';
+    const sample = createSampleResults();
+
+    await expect(
+      writeResults(
+        {
+          ...sample,
+          metrics: [{ ...sample.metrics[0]!, details: { [secret]: 1 } }],
+        },
+        { directory, secrets: [secret] },
+      ),
+    ).rejects.toThrow(/still contains a credential/);
+    expect(await readdir(directory)).toEqual([]);
+  });
 });
 
 describe("toFileTimestamp", () => {
