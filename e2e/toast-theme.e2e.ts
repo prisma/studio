@@ -228,6 +228,82 @@ function contrast(a: Rgb, b: Rgb): number {
   return (light! + 0.05) / (dark! + 0.05);
 }
 
+/**
+ * Moves keyboard focus into the toasts the way a person would (Sonner's Alt+T
+ * hotkey, then Tab) until the toast's action button has focus.
+ */
+async function tabToActionButton(page: Page, toast: Locator) {
+  const button = toast.locator("[data-button]");
+  await page.keyboard.press("Alt+KeyT");
+
+  for (let presses = 0; presses < 5; presses += 1) {
+    if (
+      await button.evaluate((element) => element === document.activeElement)
+    ) {
+      // Sonner fades the focus ring in; measure it once it has settled.
+      await button.evaluate((element) =>
+        Promise.all(
+          element
+            .getAnimations()
+            .map((animation) => animation.finished.catch(() => undefined)),
+        ),
+      );
+      return button;
+    }
+
+    await page.keyboard.press("Tab");
+  }
+
+  throw new Error("Tab never reached the toast's action button");
+}
+
+/**
+ * Contrast between the toast card and the focus ring around `element`: the
+ * ring is the zero-offset box-shadow with a spread, painted over the card.
+ */
+async function focusRingContrast(element: Locator, toast: Locator) {
+  const [ring, card] = await Promise.all([
+    element.evaluate((node) => {
+      const shadows = getComputedStyle(node).boxShadow;
+      const pattern =
+        /((?:rgba?|oklch|oklab|lab|color)\([^)]*\)|#[0-9a-f]+)\s+(-?[\d.]+)px\s+(-?[\d.]+)px\s+(-?[\d.]+)px\s+(-?[\d.]+)px/gi;
+      const rings = [...shadows.matchAll(pattern)].filter(
+        ([, , x, y, blur, spread]) =>
+          Number(x) === 0 &&
+          Number(y) === 0 &&
+          Number(blur) === 0 &&
+          Number(spread) > 0,
+      );
+      return rings.at(-1)?.[1] ?? null;
+    }),
+    toast.evaluate((node) => getComputedStyle(node).backgroundColor),
+  ]);
+
+  expect(ring).not.toBeNull();
+
+  const [painted, background] = await toast.evaluate(
+    (_node, [ringColour, cardColour]) => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 1;
+      canvas.height = 1;
+      const paint = canvas.getContext("2d", { willReadFrequently: true })!;
+      const read = (): [number, number, number] => {
+        const [r, g, b] = paint.getImageData(0, 0, 1, 1).data;
+        return [r!, g!, b!];
+      };
+      paint.fillStyle = cardColour!;
+      paint.fillRect(0, 0, 1, 1);
+      const cardRgb = read();
+      paint.fillStyle = ringColour!;
+      paint.fillRect(0, 0, 1, 1);
+      return [read(), cardRgb];
+    },
+    [ring, card],
+  );
+
+  return contrast(painted, background);
+}
+
 async function screenshot(page: Page, name: string) {
   if (!SCREENSHOT_DIR) {
     return;
@@ -290,6 +366,54 @@ describe.each<Scheme>(["dark", "light"])("toasts in %s mode", (scheme) => {
     expect(colours.background).toEqual(tokens.popover);
     expect(colours.text).toEqual(tokens.popoverForeground);
     expect(colours.border).toEqual(tokens.border);
+  });
+
+  it("shows visible focus rings on the toast and its action button", async () => {
+    const page = await openSqlView(scheme);
+    const toast = await showErrorToast(page);
+    await toast.hover();
+    const button = await tabToActionButton(page, toast);
+    await screenshot(page, `error-toast-focus-${scheme}`);
+
+    // WCAG 2.2 asks for 3:1 between a focus indicator and what is next to it.
+    expect(await focusRingContrast(button, toast)).toBeGreaterThanOrEqual(3);
+
+    // Shift+Tab goes back to the toast itself, which has its own ring.
+    await page.keyboard.press("Shift+Tab");
+    await expect
+      .poll(() =>
+        toast.evaluate((element) => element === document.activeElement),
+      )
+      .toBe(true);
+    await toast.evaluate((element) =>
+      Promise.all(
+        element
+          .getAnimations()
+          .map((animation) => animation.finished.catch(() => undefined)),
+      ),
+    );
+    expect(await focusRingContrast(toast, toast)).toBeGreaterThanOrEqual(3);
+  });
+});
+
+describe("the toaster's Studio wrapper", () => {
+  it("comes after Studio's own root and takes no space in the page", async () => {
+    const page = await openSqlView("dark");
+    const toast = await showErrorToast(page);
+    const wrapper = await toast.evaluate((element) => {
+      const ps = element.closest(".ps")!;
+      const roots = [...document.querySelectorAll(".ps")];
+      return {
+        display: getComputedStyle(ps).display,
+        firstRootTestId: roots[0]?.getAttribute("data-testid") ?? null,
+        isDark: ps.classList.contains("dark"),
+      };
+    });
+
+    // Theme syncing reads the document background from the first `.ps` root.
+    expect(wrapper.firstRootTestId).toBe("studio-root");
+    expect(wrapper.display).toBe("contents");
+    expect(wrapper.isDark).toBe(true);
   });
 });
 

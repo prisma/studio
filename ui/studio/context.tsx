@@ -1038,7 +1038,6 @@ export function StudioContextProvider(props: StudioContextProviderProps) {
 
   return (
     <QueryClientProvider client={queryClient}>
-      <Toaster theme={isDarkMode ? "dark" : "light"} />
       <StudioContext.Provider
         value={{
           adapter,
@@ -1088,6 +1087,8 @@ export function StudioContextProvider(props: StudioContextProviderProps) {
           <NavigationContextProvider>{children}</NavigationContextProvider>
         </NuqsHashAdapter>
       </StudioContext.Provider>
+      {/* After the content, so Studio's own root stays the first `.ps` element. */}
+      <Toaster theme={isDarkMode ? "dark" : "light"} />
     </QueryClientProvider>
   );
 }
