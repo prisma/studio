@@ -101,9 +101,13 @@ Each cached row MUST include `__ps_rowid`.
 - table id (`schema.table`)
 - PK-derived filter from `inferFilterObject(row, table.columns)`
 
-Current limitation:
+Tables and views without a PK have no such filter, and two of their rows can hold the same values. For the rows of a query result, `addRowIdToResult` derives their ids from:
 
-- tables without a PK are not fully supported by this id strategy.
+- table id (`schema.table`)
+- a hash of the row's column values
+- an occurrence count: how many earlier rows of the same result share that hash
+
+Every row of a result gets a distinct id, so the rows collection never merges two rows. As long as a row's values don't change, its id follows it when the rows are sorted or refetched, so a row selection stays on the row it was made on. Identical rows are interchangeable. Once a value changes, the row gets a new id and a selection made on it no longer matches any row. Insert results go through the same path. A single row passed on its own (update write-back) still gets the PK-derived id. Rows of tables without a PK are read-only in the grid, so that path never runs for them today.
 
 Any row-mutation API that depends on row identity MUST use `__ps_rowid`.
 
