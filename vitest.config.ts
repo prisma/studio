@@ -88,6 +88,21 @@ export default defineConfig({
         },
       },
       {
+        // Unit tests for the benchmark harness. Timed benchmark runs are not
+        // tests: they only run through `pnpm bench`.
+        resolve: resolveAlias,
+        test: {
+          env: {
+            TZ: "UTC",
+          },
+          environment: "node",
+          exclude: [...configDefaults.exclude, ...localTestExcludes],
+          hookTimeout: 120_000,
+          include: ["bench/**/*.test.ts"],
+          name: "bench",
+        },
+      },
+      {
         resolve: resolveAlias,
         test: {
           env: {
