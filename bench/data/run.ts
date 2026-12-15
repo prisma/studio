@@ -5,7 +5,11 @@ import { parseArgs } from "node:util";
 import type { Table } from "../../data/adapter";
 import { captureEnvironment, captureStudioInfo } from "../core/environment";
 import type { BenchMetric, BenchResults } from "../core/format";
-import { DATABASE_URL_ENV, openBenchDatabase } from "../core/postgres";
+import {
+  DATABASE_URL_ENV,
+  MIN_PASSWORD_LENGTH,
+  openBenchDatabase,
+} from "../core/postgres";
 import { redactSecrets } from "../core/redact";
 import { formatSummary } from "../core/summary";
 import { RESULTS_DIRECTORY, writeResults } from "../core/write-results";
@@ -39,6 +43,7 @@ Options:
 Without ${DATABASE_URL_ENV}, a throwaway PostgreSQL server is started and
 deleted afterwards. With it, that database is used, but only if it is marked:
   COMMENT ON DATABASE <name> IS 'prisma-studio-bench: disposable';
+and its password is at least ${MIN_PASSWORD_LENGTH} characters long.
 `;
 
 interface RunOptions {
@@ -105,10 +110,7 @@ async function main(): Promise<void> {
 
   const log = (line: string) => console.log(redactSecrets(line, secrets));
   const startedAt = new Date().toISOString();
-  const database = await openBenchDatabase({
-    connectionString: process.env[DATABASE_URL_ENV] || undefined,
-    log,
-  });
+  const database = await openBenchDatabase({ log });
   secrets.push(...database.secrets);
   const closeOnSignal = () => {
     void database.close().finally(() => process.exit(130));
