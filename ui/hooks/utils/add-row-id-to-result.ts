@@ -14,8 +14,19 @@ function hasPrimaryKey(table: Table) {
 function hashRowValues(row: Record<string, unknown>, table: Table) {
   const text = JSON.stringify(
     Object.keys(table.columns).map((columnName) => row[columnName] ?? null),
-    (_key, value: unknown) =>
-      typeof value === "bigint" ? value.toString() : value,
+    // JSON writes NaN and ±Infinity as null, and has no bigint. Tag them so
+    // they hash apart from NULL and from text that reads the same.
+    (_key, value: unknown) => {
+      if (typeof value === "bigint") {
+        return { $bigint: value.toString() };
+      }
+
+      if (typeof value === "number" && !Number.isFinite(value)) {
+        return { $number: String(value) };
+      }
+
+      return value;
+    },
   );
   let h1 = 0xdeadbeef;
   let h2 = 0x41c6ce57;
