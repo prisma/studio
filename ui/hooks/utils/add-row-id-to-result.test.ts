@@ -41,4 +41,31 @@ describe("addRowIdToResult for a table without a primary key", () => {
       );
     },
   );
+
+  it.each([
+    [
+      "Infinity next to an object shaped like a number",
+      { n: Infinity },
+      { n: { $number: "Infinity" } },
+    ],
+    ["a bigint next to an object shaped like one", 12n, { $bigint: "12" }],
+    ["a number next to the same digits as text", 12, "12"],
+    ["true next to the text true", true, "true"],
+  ])("keeps %s apart when their order changes", (_label, first, second) => {
+    const a = { label: "a", v: first };
+    const b = { label: "b", v: second };
+
+    expect(keysByLabel([a, b])).toEqual(keysByLabel([b, a]));
+  });
+
+  it("gives identical rows distinct keys", () => {
+    const keys = Object.values(
+      keysByLabel([
+        { label: "a", v: { n: 1 } },
+        { label: "b", v: { n: 1 } },
+      ]),
+    );
+
+    expect(new Set(keys).size).toBe(2);
+  });
 });

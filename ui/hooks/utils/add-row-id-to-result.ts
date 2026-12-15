@@ -8,26 +8,89 @@ function hasPrimaryKey(table: Table) {
 }
 
 /**
+ * Writes a value as text in which every value starts with a letter for its
+ * type, so values of different types never read the same. JSON can't do
+ * this: it writes NaN and ±Infinity as null, has no bigint, and any tag put
+ * into it could also be the content of a JSON column.
+ */
+function encodeValue(value: unknown, parents: Set<object>): string {
+  if (value == null) {
+    return "n";
+  }
+
+  switch (typeof value) {
+    case "string":
+      return "s" + JSON.stringify(value);
+    case "number":
+      return "d" + String(value);
+    case "bigint":
+      return "b" + value.toString();
+    case "boolean":
+      return value ? "t" : "f";
+    case "object":
+      break;
+    default:
+      return "u" + typeof value;
+  }
+
+  if (parents.has(value)) {
+    return "c";
+  }
+
+  if (value instanceof Date) {
+    return (
+      "D" + (Number.isNaN(value.getTime()) ? "invalid" : value.toISOString())
+    );
+  }
+
+  if (ArrayBuffer.isView(value)) {
+    const bytes = new Uint8Array(
+      value.buffer,
+      value.byteOffset,
+      value.byteLength,
+    );
+    return "x[" + bytes.join(",") + "]";
+  }
+
+  parents.add(value);
+  let text: string;
+
+  if (Array.isArray(value)) {
+    text = "[";
+    for (const item of value) {
+      text += encodeValue(item, parents) + ",";
+    }
+    text += "]";
+  } else {
+    text = "{";
+    for (const key in value) {
+      if (Object.hasOwn(value, key)) {
+        text +=
+          JSON.stringify(key) +
+          ":" +
+          encodeValue((value as Record<string, unknown>)[key], parents) +
+          ",";
+      }
+    }
+    text += "}";
+  }
+
+  parents.delete(value);
+
+  return text;
+}
+
+/**
  * A 53-bit hash of a row's values (cyrb53), so a key stays short however
  * large the row is.
  */
 function hashRowValues(row: Record<string, unknown>, table: Table) {
-  const text = JSON.stringify(
-    Object.keys(table.columns).map((columnName) => row[columnName] ?? null),
-    // JSON writes NaN and ±Infinity as null, and has no bigint. Tag them so
-    // they hash apart from NULL and from text that reads the same.
-    (_key, value: unknown) => {
-      if (typeof value === "bigint") {
-        return { $bigint: value.toString() };
-      }
+  const parents = new Set<object>();
+  let text = "";
 
-      if (typeof value === "number" && !Number.isFinite(value)) {
-        return { $number: String(value) };
-      }
-
-      return value;
-    },
-  );
+  for (const columnName of Object.keys(table.columns)) {
+    text += encodeValue(row[columnName], parents) + ",";
+  }
   let h1 = 0xdeadbeef;
   let h2 = 0x41c6ce57;
 
