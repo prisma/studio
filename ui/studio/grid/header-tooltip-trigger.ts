@@ -24,10 +24,7 @@ const escapesClosingHeaderTooltips = new WeakSet<Event>();
  */
 export function watchHeaderTooltipEscapes(): () => void {
   const listener = (event: KeyboardEvent) => {
-    if (
-      event.key === "Escape" &&
-      document.querySelector(OPEN_HEADER_TOOLTIP_TRIGGER) != null
-    ) {
+    if (event.key === "Escape" && isHeaderTooltipOpen()) {
       escapesClosingHeaderTooltips.add(event);
     }
   };
@@ -37,6 +34,14 @@ export function watchHeaderTooltipEscapes(): () => void {
   return () => {
     window.removeEventListener("keydown", listener, true);
   };
+}
+
+/**
+ * Whether a header tooltip is open right now. Read it from a capture listener
+ * on the window to see a tooltip that the same Escape press is about to close.
+ */
+export function isHeaderTooltipOpen(): boolean {
+  return document.querySelector(OPEN_HEADER_TOOLTIP_TRIGGER) != null;
 }
 
 /** Whether this Escape press closed an open header tooltip. */

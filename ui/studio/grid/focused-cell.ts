@@ -1,3 +1,5 @@
+import { isHeaderTooltipOpen } from "./header-tooltip-trigger";
+
 export interface GridFocusedCell {
   columnId: string;
   rowIndex: number;
@@ -153,35 +155,43 @@ export function isGridScrollContainer(target: EventTarget | null): boolean {
  * grid is never a keyboard trap: Escape on the grid lets the next Tab or
  * Shift+Tab go to the browser, which moves focus on as usual. Any other key,
  * or a pointer press, cancels it.
+ *
+ * `observe` must see every keydown, from a capture listener on the window
+ * that stays registered: the grid's own key handler is re-registered when an
+ * Escape clears a selection, and a listener removed during an event never
+ * sees it.
  */
 export function createGridTabExit() {
   let isArmed = false;
+  const tabsLetThrough = new WeakSet<KeyboardEvent>();
 
   return {
     cancel() {
       isArmed = false;
     },
-    /**
-     * Call on every keydown. True when this key is a Tab that must go to the
-     * browser instead of moving the focused cell.
-     */
+    /** Whether this Tab keydown must go to the browser. */
     letsTabThrough(event: KeyboardEvent): boolean {
+      return tabsLetThrough.has(event);
+    },
+    observe(event: KeyboardEvent) {
       if (event.key === "Escape") {
         // Escape that closes a cell editor or a menu is aimed at that, not
-        // at the grid, so it does not open the way out.
-        isArmed = isGridScrollContainer(event.target);
-        return false;
+        // at the grid, and one that closes a hovered header tooltip only
+        // closes the tooltip, so neither opens the way out.
+        isArmed = isGridScrollContainer(event.target) && !isHeaderTooltipOpen();
+        return;
       }
 
       // Holding Shift for Shift+Tab sends its own keydown first.
       if (MODIFIER_KEYS.has(event.key)) {
-        return false;
+        return;
       }
 
-      const letsThrough = event.key === "Tab" && isArmed;
-      isArmed = false;
+      if (event.key === "Tab" && isArmed) {
+        tabsLetThrough.add(event);
+      }
 
-      return letsThrough;
+      isArmed = false;
     },
   };
 }

@@ -302,7 +302,7 @@ describe("Tab and Shift+Tab with no cell editor open", () => {
     expect(await focusedCell()).toBe("2:regions");
   });
 
-  it("only the first Escape after closing an editor opens the way out", async () => {
+  it("Escape that closes an editor does not open the way out; the next Escape does", async () => {
     await newPage();
     await openAndFocus("organizations", 2, "name");
 
@@ -318,6 +318,97 @@ describe("Tab and Shift+Tab with no cell editor open", () => {
     await press("Tab");
     expect(await focusedCell()).toBe("2:regions");
     expect(await activeElement()).toBe("grid");
+
+    await press("Escape");
+    await press("Tab");
+    expect(await activeElement()).toBe("header:id:th");
+    expect(await focusedCell()).toBe("2:regions");
+  });
+
+  it("let the keyboard leave after Escape clears a cell range, with one Escape", async () => {
+    await newPage();
+    await openAndFocus("organizations", 2, "name");
+    await cell(3, "regions").click({ modifiers: ["Shift"] });
+    await page.waitForTimeout(250);
+    expect(await page.locator('td[data-selected="true"]').count()).toBe(4);
+
+    await press("Escape");
+    expect(await page.locator('td[data-selected="true"]').count()).toBe(0);
+    await press("Tab");
+    expect(await activeElement()).toBe("header:id:th");
+  });
+
+  it("are left to the browser while rows are ticked, so the selection actions stay reachable", async () => {
+    await newPage();
+    await openAndFocus("organizations", 2, "name");
+    await cell(2, "__ps_select").click();
+    await cell(3, "__ps_select").click({ modifiers: ["ControlOrMeta"] });
+    await page.waitForTimeout(250);
+    const tickedRows = () =>
+      page
+        .locator(
+          'td[data-grid-column-id="__ps_select"] button[role="checkbox"][data-state="checked"]',
+        )
+        .count();
+    expect(await tickedRows()).toBe(2);
+    expect(await activeElement()).toBe("grid");
+    const before = await focusedCell();
+
+    await press("Shift+Tab");
+    expect(await activeElement()).not.toBe("grid");
+    expect(await focusedCell()).toBe(before);
+    expect(await tickedRows()).toBe(2);
+
+    // Shift+Tab on through the toolbar reaches the delete action, which
+    // still names both rows.
+    let reachedDelete = false;
+
+    for (let presses = 0; presses < 8 && !reachedDelete; presses += 1) {
+      reachedDelete = /^button:Delete 2 rows/.test(await activeElement());
+
+      if (!reachedDelete) {
+        await press("Shift+Tab");
+      }
+    }
+
+    expect(reachedDelete).toBe(true);
+    expect(await tickedRows()).toBe(2);
+  });
+
+  it("are left to the browser while a cell range is selected, keeping the range", async () => {
+    await newPage();
+    await openAndFocus("organizations", 2, "name");
+    await cell(3, "regions").click({ modifiers: ["Shift"] });
+    await page.waitForTimeout(250);
+    const before = await focusedCell();
+
+    await press("Tab");
+    expect(await activeElement()).not.toBe("grid");
+    expect(await focusedCell()).toBe(before);
+    expect(await page.locator('td[data-selected="true"]').count()).toBe(4);
+  });
+
+  it("Escape that closes a hovered header tooltip does not open the way out", async () => {
+    await newPage();
+    await openAndFocus("organizations", 2, "name");
+
+    const keyIcon = page.locator(
+      'th[data-grid-header-column-id="id"] [role="img"][aria-label="Primary key"]',
+    );
+    const box = (await keyIcon.boundingBox())!;
+    // Come in from the grid below, the way a real pointer would.
+    await page.mouse.move(box.x + box.width / 2, box.y + 200);
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, {
+      steps: 8,
+    });
+    await page.getByRole("tooltip").waitFor();
+    expect(await activeElement()).toBe("grid");
+
+    await press("Escape");
+    await page.getByRole("tooltip").waitFor({ state: "detached" });
+    await press("Tab");
+    expect(await activeElement()).toBe("grid");
+    expect(await focusedCell()).toBe("2:regions");
   });
 
   it("are left to the browser in the toolbar, the column headers and the search box", async () => {
@@ -414,5 +505,15 @@ describe("Tab and Shift+Tab with no cell editor open", () => {
     await press("ArrowUp");
     expect(await focusedCell()).toBe("5:id");
     expect((await focusedCellVisibility()).fullyVisible).toBe(true);
+
+    // Typing starts an edit on it, which a cell hidden under the header
+    // ignores. Escape cancels the edit, so nothing is staged.
+    await page.keyboard.type("4");
+    const editor = page.locator('[data-studio-cell-editor="true"]');
+    await editor.waitFor({ timeout: 3000 });
+    expect(await editor.locator("input, textarea").first().inputValue()).toBe(
+      "4",
+    );
+    await press("Escape");
   });
 });

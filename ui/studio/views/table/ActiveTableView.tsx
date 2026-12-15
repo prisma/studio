@@ -1179,11 +1179,14 @@ export function ActiveTableView(_props: ViewProps) {
   const [gridTabExit] = useState(createGridTabExit);
 
   useEffect(() => {
+    const observeKey = (event: KeyboardEvent) => gridTabExit.observe(event);
     const cancelGridTabExit = () => gridTabExit.cancel();
 
+    window.addEventListener("keydown", observeKey, true);
     document.addEventListener("pointerdown", cancelGridTabExit, true);
 
     return () => {
+      window.removeEventListener("keydown", observeKey, true);
       document.removeEventListener("pointerdown", cancelGridTabExit, true);
     };
   }, [gridTabExit]);
@@ -1264,10 +1267,6 @@ export function ActiveTableView(_props: ViewProps) {
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      // Sees every key, so Escape can open the keyboard way out of the grid
-      // even when another handler (such as clearing a selection) took it.
-      const letsTabThrough = gridTabExit.letsTabThrough(event);
-
       // A key another control already handled (e.g. Enter confirming a dialog
       // that has closed by now) must not also act on the grid.
       if (event.defaultPrevented || activeEditorCellKey) {
@@ -1297,10 +1296,17 @@ export function ActiveTableView(_props: ViewProps) {
       // Like a spreadsheet, Tab and Shift+Tab move the focused cell right and
       // left, wrapping between rows. Only while the grid itself has keyboard
       // focus: anywhere else, Tab keeps moving focus as the browser does.
+      // While rows or cells are selected, Tab also keeps moving focus, so the
+      // toolbar's selection actions stay reachable with the selection intact.
       // Escape first, or Tab past the very last cell (Shift+Tab before the
       // very first), leaves the grid, so it never traps the keyboard.
       if (event.key === "Tab") {
-        if (letsTabThrough || !isGridScrollContainer(event.target)) {
+        if (
+          gridTabExit.letsTabThrough(event) ||
+          !isGridScrollContainer(event.target) ||
+          gridSelectionState.mode !== "none" ||
+          Object.values(rowSelectionState).some(Boolean)
+        ) {
           return;
         }
 
@@ -1328,12 +1334,6 @@ export function ActiveTableView(_props: ViewProps) {
         }
 
         lastFocusedCellNavigationAtRef.current = now;
-        setRowSelectionState({});
-        setGridSelectionState((previous) =>
-          transitionGridSelectionMachine(previous, {
-            type: "reset",
-          }),
-        );
         handleFocusedCellChange(nextFocusedCell);
         return;
       }
@@ -1453,6 +1453,7 @@ export function ActiveTableView(_props: ViewProps) {
     handleFocusedCellChange,
     openFocusedCellEditor,
     resolvedFocusedCell,
+    rowSelectionState,
     setGridSelectionState,
     setRowSelectionState,
     stagedRows.length,

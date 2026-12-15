@@ -6052,6 +6052,40 @@ describe("Tab and Shift+Tab with no cell editor open", () => {
     },
   );
 
+  it("leaves Tab to the browser while a cell range is selected, keeping the range", async () => {
+    gridSelectionState = {
+      end: { columnId: "email", columnIndex: 2, rowIndex: 1 },
+      mode: "cell",
+      start: { columnId: "created_at", columnIndex: 1, rowIndex: 0 },
+    };
+    await renderTwoRows();
+    focusGridArea();
+
+    expect(press("Tab").defaultPrevented).toBe(false);
+    expect(press("Tab", { shiftKey: true }).defaultPrevented).toBe(false);
+    await flush();
+    expect(getFocusedCellState()).toEqual({ columnId: "id", rowIndex: 0 });
+    expect(gridSelectionState.mode).toBe("cell");
+  });
+
+  it("leaves Tab to the browser while rows are ticked", async () => {
+    const setRowSelectionState = vi.fn();
+    useSelectionMock.mockReturnValue({
+      deleteSelection: vi.fn(),
+      isSelecting: true,
+      rowSelectionState: { "row-2": true },
+      setRowSelectionState,
+    });
+    await renderTwoRows();
+    focusGridArea();
+
+    expect(press("Tab").defaultPrevented).toBe(false);
+    expect(press("Tab", { shiftKey: true }).defaultPrevented).toBe(false);
+    await flush();
+    expect(getFocusedCellState()).toEqual({ columnId: "id", rowIndex: 0 });
+    expect(setRowSelectionState).not.toHaveBeenCalled();
+  });
+
   it("leaves Tab to the browser while a dialog is open", async () => {
     await renderTwoRows();
     focusGridArea();

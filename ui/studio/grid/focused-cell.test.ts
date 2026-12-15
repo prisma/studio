@@ -11,6 +11,7 @@ import {
   moveFocusedCell,
   tabFocusedCell,
 } from "./focused-cell";
+import { HEADER_TOOLTIP_TRIGGER_ATTRIBUTE } from "./header-tooltip-trigger";
 
 describe("focused-cell helpers", () => {
   it("returns the top-left content cell as the initial focus", () => {
@@ -342,14 +343,21 @@ describe("grid Tab keyboard exit", () => {
     document.body.innerHTML = "";
   });
 
-  const keydown = (key: string, target: HTMLElement, shiftKey = false) => {
+  /** Sends a keydown through the exit, as its window capture listener does. */
+  const keydown = (
+    exit: ReturnType<typeof createGridTabExit>,
+    key: string,
+    target: HTMLElement,
+    shiftKey = false,
+  ) => {
     const event = new KeyboardEvent("keydown", {
       bubbles: true,
       key,
       shiftKey,
     });
-    target.dispatchEvent(event);
-    return event;
+    Object.defineProperty(event, "target", { value: target });
+    exit.observe(event);
+    return exit.letsTabThrough(event);
   };
 
   it("counts only the grid's scroll area itself, not a control inside it", () => {
@@ -362,40 +370,56 @@ describe("grid Tab keyboard exit", () => {
   it("lets exactly one Tab through after Escape on the grid", () => {
     const exit = createGridTabExit();
 
-    expect(exit.letsTabThrough(keydown("Tab", grid))).toBe(false);
-    expect(exit.letsTabThrough(keydown("Escape", grid))).toBe(false);
-    expect(exit.letsTabThrough(keydown("Tab", grid))).toBe(true);
-    expect(exit.letsTabThrough(keydown("Tab", grid))).toBe(false);
+    expect(keydown(exit, "Tab", grid)).toBe(false);
+    expect(keydown(exit, "Escape", grid)).toBe(false);
+    expect(keydown(exit, "Tab", grid)).toBe(true);
+    expect(keydown(exit, "Tab", grid)).toBe(false);
   });
 
   it("keeps the way out open while Shift is pressed for Shift+Tab", () => {
     const exit = createGridTabExit();
 
-    exit.letsTabThrough(keydown("Escape", grid));
-    exit.letsTabThrough(keydown("Shift", grid, true));
+    keydown(exit, "Escape", grid);
+    keydown(exit, "Shift", grid, true);
 
-    expect(exit.letsTabThrough(keydown("Tab", grid, true))).toBe(true);
+    expect(keydown(exit, "Tab", grid, true)).toBe(true);
   });
 
   it("closes the way out on any other key or a pointer press", () => {
     const exit = createGridTabExit();
 
-    exit.letsTabThrough(keydown("Escape", grid));
-    exit.letsTabThrough(keydown("ArrowDown", grid));
-    expect(exit.letsTabThrough(keydown("Tab", grid))).toBe(false);
+    keydown(exit, "Escape", grid);
+    keydown(exit, "ArrowDown", grid);
+    expect(keydown(exit, "Tab", grid)).toBe(false);
 
-    exit.letsTabThrough(keydown("Escape", grid));
+    keydown(exit, "Escape", grid);
     exit.cancel();
-    expect(exit.letsTabThrough(keydown("Tab", grid))).toBe(false);
+    expect(keydown(exit, "Tab", grid)).toBe(false);
   });
 
   it("does not open the way out for Escape aimed at an editor or a control", () => {
     const exit = createGridTabExit();
 
-    exit.letsTabThrough(keydown("Escape", editorInput));
-    expect(exit.letsTabThrough(keydown("Tab", grid))).toBe(false);
+    keydown(exit, "Escape", editorInput);
+    expect(keydown(exit, "Tab", grid)).toBe(false);
 
-    exit.letsTabThrough(keydown("Escape", headerButton));
-    expect(exit.letsTabThrough(keydown("Tab", grid))).toBe(false);
+    keydown(exit, "Escape", headerButton);
+    expect(keydown(exit, "Tab", grid)).toBe(false);
+  });
+
+  it("does not open the way out for Escape that closes a hovered header tooltip", () => {
+    const exit = createGridTabExit();
+    const tooltipTrigger = document.createElement("span");
+    tooltipTrigger.setAttribute(HEADER_TOOLTIP_TRIGGER_ATTRIBUTE, "");
+    tooltipTrigger.dataset.state = "delayed-open";
+    headerButton.appendChild(tooltipTrigger);
+
+    // Keyboard focus, and so the key's target, is still the grid.
+    keydown(exit, "Escape", grid);
+    expect(keydown(exit, "Tab", grid)).toBe(false);
+
+    tooltipTrigger.dataset.state = "closed";
+    keydown(exit, "Escape", grid);
+    expect(keydown(exit, "Tab", grid)).toBe(true);
   });
 });
