@@ -1038,7 +1038,7 @@ export function StudioContextProvider(props: StudioContextProviderProps) {
 
   return (
     <QueryClientProvider client={queryClient}>
-      <Toaster />
+      <Toaster theme={isDarkMode ? "dark" : "light"} />
       <StudioContext.Provider
         value={{
           adapter,

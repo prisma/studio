@@ -1,29 +1,28 @@
-import { Toaster as Sonner } from "sonner";
+import type { CSSProperties } from "react";
+import { Toaster as Sonner, type ToasterProps } from "sonner";
 
-// import { useTheme } from "@/ui/studio/util/theme-provider";
-
-type ToasterProps = React.ComponentProps<typeof Sonner>;
-
+/**
+ * Pass `theme` ("light" or "dark") from Studio's resolved theme mode; Sonner
+ * uses it for the parts not covered by the tokens below, such as the
+ * description text. The `.ps` wrapper puts the toaster inside a Studio root,
+ * as the other portalled components do, so the tokens and the `dark` class
+ * reach it.
+ */
 const Toaster = ({ ...props }: ToasterProps) => {
-  // const { theme = "system" } = useTheme();
-
   return (
-    <Sonner
-      // theme={theme as ToasterProps["theme"]}
-      className="toaster group"
-      toastOptions={{
-        classNames: {
-          toast:
-            "group toast group-[.toaster]:bg-background group-[.toaster]:text-foreground group-[.toaster]:border-border group-[.toaster]:shadow-lg",
-          description: "group-[.toast]:text-muted-foreground",
-          actionButton:
-            "group-[.toast]:bg-primary group-[.toast]:text-primary-foreground",
-          cancelButton:
-            "group-[.toast]:bg-muted group-[.toast]:text-muted-foreground",
-        },
-      }}
-      {...props}
-    />
+    <div className="ps">
+      <Sonner
+        className="toaster group"
+        style={
+          {
+            "--normal-bg": "var(--popover)",
+            "--normal-text": "var(--popover-foreground)",
+            "--normal-border": "var(--border)",
+          } as CSSProperties
+        }
+        {...props}
+      />
+    </div>
   );
 };
 
