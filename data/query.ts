@@ -31,6 +31,7 @@ import type {
   ColumnFilter,
   DataType,
   FilterGroup,
+  FilterOperator,
   SqlFilter,
   Table,
 } from "./adapter";
@@ -327,7 +328,7 @@ function transformValues(
     valueEntries.map(([key, value]) => [
       key,
       context === "insert"
-        ? transformEnteredValue(value, columns[key]!)
+        ? transformInsertValue(value, columns[key]!)
         : transformValue(value, columns[key]!, supportsDefaultKeyword),
     ]),
   ) as InsertObject<unknown, never> | UpdateObject<unknown, never>;
@@ -372,11 +373,11 @@ export function isUntouchedRow(row: Record<string, unknown>): boolean {
 }
 
 /**
- * An insert or a filter sends exactly what the user entered: `null` is NULL,
- * and an empty string is an empty string, even where the column is nullable or
- * has a default.
+ * An insert sends exactly what the user entered: `null` is NULL, and an empty
+ * string is an empty string, even where the column is nullable or has a
+ * default.
  */
-function transformEnteredValue(
+function transformInsertValue(
   value: unknown,
   column: Column,
 ): ReturnType<typeof transformValue> {
@@ -520,6 +521,32 @@ function getUuidFilterValue(column: Column, value: unknown): string | null {
   return isUuidLiteral(trimmedValue) ? trimmedValue : null;
 }
 
+/**
+ * Whether a filter compares a text column with an empty value. `t = ''` and
+ * `t != ''` must compare against the empty string: the write-time rules in
+ * `transformValue` would turn it into NULL (no row ever matches) or into the
+ * column's DEFAULT (a query error). Other column types keep those rules, so
+ * an empty value cannot error a query on, say, an interval or a domain.
+ */
+function isEmptyTextComparison(
+  column: Column,
+  operator: FilterOperator,
+  value: unknown,
+): boolean {
+  if (value !== "" || (operator !== "=" && operator !== "!=")) {
+    return false;
+  }
+
+  const { datatype } = column;
+
+  return (
+    datatype.isNative &&
+    !datatype.isArray &&
+    (datatype.group === "string" || datatype.group === "raw") &&
+    /char|clob|string|text/i.test(datatype.name)
+  );
+}
+
 // Helper to build an expression builder for a single filter or a group
 function buildBaseExpressionBuilder(
   spec: ColumnFilter | FilterGroup | SqlFilter,
@@ -550,7 +577,9 @@ function buildBaseExpressionBuilder(
       return eb(
         columnMeta.datatype.group === "raw" ? eb.cast(column, "text") : column,
         operator,
-        transformEnteredValue(value, columnMeta),
+        isEmptyTextComparison(columnMeta, operator, value)
+          ? eb.val("")
+          : transformValue(value, columnMeta),
       );
     };
   }

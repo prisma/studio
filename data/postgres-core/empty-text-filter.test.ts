@@ -8,7 +8,9 @@ import { createPostgresAdapter } from "./adapter";
 
 // A text filter with an empty value compares against the empty string, not
 // NULL, whether the column is nullable or NOT NULL with a default
-// (PRS-1270). Values go through `coerceToValue`, as the filter inputs do.
+// (PRS-1270). Other column types keep comparing an empty value with NULL, so
+// it finds nothing rather than erroring the query. Values go through
+// `coerceToValue`, as the filter inputs do.
 describe("postgres-core empty text filtering", () => {
   let adapter: Adapter;
   let pglite: PGlite;
@@ -19,16 +21,19 @@ describe("postgres-core empty text filtering", () => {
     adapter = createPostgresAdapter({ executor: createPGLiteExecutor(pglite) });
 
     await pglite.exec(`
+      create domain "public"."email" as text check (value like '%@%');
       create table "public"."f" (
         "id" int primary key,
         "t" text,
         "v" varchar(16),
-        "d" text not null default 'x'
+        "d" text not null default 'x',
+        "iv" interval,
+        "e" "public"."email"
       );
-      insert into "public"."f" ("id", "t", "v", "d") values
-        (1, 'a', 'a', 'a'),
-        (2, '', '', ''),
-        (3, null, null, 'x');
+      insert into "public"."f" ("id", "t", "v", "d", "iv", "e") values
+        (1, 'a', 'a', 'a', '1 day', 'a@b'),
+        (2, '', '', '', null, null),
+        (3, null, null, 'x', null, null);
     `);
 
     const [error, introspection] = await adapter.introspect({});
@@ -76,7 +81,9 @@ describe("postgres-core empty text filtering", () => {
 
     expect(error).toBeNull();
 
-    return (result?.rows ?? []).map((row) => Number(row.id)).sort();
+    return (result?.rows ?? [])
+      .map((row) => Number(row.id))
+      .sort((a, b) => a - b);
   }
 
   it.each([
@@ -88,6 +95,11 @@ describe("postgres-core empty text filtering", () => {
     ["d", "!=", "", [1, 3]],
     ["t", "is", "null", [3]],
     ["t", "is not", "null", [1, 2]],
+    ["t", "is", "", [3]],
+    ["iv", "=", "", []],
+    ["iv", "!=", "", []],
+    ["e", "=", "", []],
+    ["e", "!=", "", []],
   ] as const)("%s %s %j finds %j", async (column, operator, typed, ids) => {
     await expect(idsFor(column, operator, typed)).resolves.toEqual(ids);
   });
