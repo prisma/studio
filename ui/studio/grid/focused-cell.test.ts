@@ -1,8 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 
 import {
   clampFocusedCell,
-  createGridTabExit,
   focusedCellsAreEqual,
   getFocusedCellScrollLeft,
   getInitialFocusedCell,
@@ -11,7 +10,6 @@ import {
   moveFocusedCell,
   tabFocusedCell,
 } from "./focused-cell";
-import { HEADER_TOOLTIP_TRIGGER_ATTRIBUTE } from "./header-tooltip-trigger";
 
 describe("focused-cell helpers", () => {
   it("returns the top-left content cell as the initial focus", () => {
@@ -325,101 +323,22 @@ describe("isFocusedCellInView", () => {
   });
 });
 
-describe("grid Tab keyboard exit", () => {
-  let grid: HTMLElement;
-  let headerButton: HTMLElement;
-  let editorInput: HTMLElement;
-
-  beforeEach(() => {
-    grid = document.createElement("div");
-    grid.dataset.gridScrollContainer = "true";
-    headerButton = document.createElement("button");
-    grid.appendChild(headerButton);
-    editorInput = document.createElement("input");
-    document.body.append(grid, editorInput);
-  });
-
+describe("isGridScrollContainer", () => {
   afterEach(() => {
     document.body.innerHTML = "";
   });
 
-  /** Sends a keydown through the exit, as its window capture listener does. */
-  const keydown = (
-    exit: ReturnType<typeof createGridTabExit>,
-    key: string,
-    target: HTMLElement,
-    shiftKey = false,
-  ) => {
-    const event = new KeyboardEvent("keydown", {
-      bubbles: true,
-      key,
-      shiftKey,
-    });
-    Object.defineProperty(event, "target", { value: target });
-    exit.observe(event);
-    return exit.letsTabThrough(event);
-  };
-
   it("counts only the grid's scroll area itself, not a control inside it", () => {
+    const grid = document.createElement("div");
+    grid.dataset.gridScrollContainer = "true";
+    const headerButton = document.createElement("button");
+    grid.appendChild(headerButton);
+    const input = document.createElement("input");
+    document.body.append(grid, input);
+
     expect(isGridScrollContainer(grid)).toBe(true);
     expect(isGridScrollContainer(headerButton)).toBe(false);
-    expect(isGridScrollContainer(editorInput)).toBe(false);
+    expect(isGridScrollContainer(input)).toBe(false);
     expect(isGridScrollContainer(null)).toBe(false);
-  });
-
-  it("lets exactly one Tab through after Escape on the grid", () => {
-    const exit = createGridTabExit();
-
-    expect(keydown(exit, "Tab", grid)).toBe(false);
-    expect(keydown(exit, "Escape", grid)).toBe(false);
-    expect(keydown(exit, "Tab", grid)).toBe(true);
-    expect(keydown(exit, "Tab", grid)).toBe(false);
-  });
-
-  it("keeps the way out open while Shift is pressed for Shift+Tab", () => {
-    const exit = createGridTabExit();
-
-    keydown(exit, "Escape", grid);
-    keydown(exit, "Shift", grid, true);
-
-    expect(keydown(exit, "Tab", grid, true)).toBe(true);
-  });
-
-  it("closes the way out on any other key or a pointer press", () => {
-    const exit = createGridTabExit();
-
-    keydown(exit, "Escape", grid);
-    keydown(exit, "ArrowDown", grid);
-    expect(keydown(exit, "Tab", grid)).toBe(false);
-
-    keydown(exit, "Escape", grid);
-    exit.cancel();
-    expect(keydown(exit, "Tab", grid)).toBe(false);
-  });
-
-  it("does not open the way out for Escape aimed at an editor or a control", () => {
-    const exit = createGridTabExit();
-
-    keydown(exit, "Escape", editorInput);
-    expect(keydown(exit, "Tab", grid)).toBe(false);
-
-    keydown(exit, "Escape", headerButton);
-    expect(keydown(exit, "Tab", grid)).toBe(false);
-  });
-
-  it("does not open the way out for Escape that closes a hovered header tooltip", () => {
-    const exit = createGridTabExit();
-    const tooltipTrigger = document.createElement("span");
-    tooltipTrigger.setAttribute(HEADER_TOOLTIP_TRIGGER_ATTRIBUTE, "");
-    tooltipTrigger.dataset.state = "delayed-open";
-    headerButton.appendChild(tooltipTrigger);
-
-    // Keyboard focus, and so the key's target, is still the grid.
-    keydown(exit, "Escape", grid);
-    expect(keydown(exit, "Tab", grid)).toBe(false);
-
-    tooltipTrigger.dataset.state = "closed";
-    keydown(exit, "Escape", grid);
-    expect(keydown(exit, "Tab", grid)).toBe(true);
   });
 });

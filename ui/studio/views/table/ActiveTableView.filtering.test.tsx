@@ -6109,14 +6109,12 @@ describe("Tab and Shift+Tab with no cell editor open", () => {
     expect(getFocusedCellState()).toEqual({ columnId: "id", rowIndex: 0 });
   });
 
-  it("after Escape lets the next Tab or Shift+Tab through to the browser and keeps the focused cell", async () => {
+  it("Tab means the same after Escape: it still moves the focused cell", async () => {
     await renderTwoRows();
     focusGridArea();
-    setFocusedCell("created_at", 0);
-    await flush();
 
     press("Escape");
-    expect(press("Tab").defaultPrevented).toBe(false);
+    expect(press("Tab").defaultPrevented).toBe(true);
     await flush();
     expect(getFocusedCellState()).toEqual({
       columnId: "created_at",
@@ -6124,33 +6122,9 @@ describe("Tab and Shift+Tab with no cell editor open", () => {
     });
 
     press("Escape");
-    // Holding Shift for Shift+Tab sends its own keydown first.
     press("Shift", { shiftKey: true });
-    expect(press("Tab", { shiftKey: true }).defaultPrevented).toBe(false);
+    expect(press("Tab", { shiftKey: true }).defaultPrevented).toBe(true);
     await flush();
-    expect(getFocusedCellState()).toEqual({
-      columnId: "created_at",
-      rowIndex: 0,
-    });
-  });
-
-  it("lets only one Tab through after Escape, and another key cancels it", async () => {
-    await renderTwoRows();
-    focusGridArea();
-
-    press("Escape");
-    press("Tab");
-    // Focus stayed on the grid (happy-dom moves no focus), so Tab moves again.
-    expect(press("Tab").defaultPrevented).toBe(true);
-    await flush();
-    expect(getFocusedCellState()).toEqual({
-      columnId: "created_at",
-      rowIndex: 0,
-    });
-
-    press("Escape");
-    press("ArrowRight");
-    await flush();
-    expect(press("Tab").defaultPrevented).toBe(true);
+    expect(getFocusedCellState()).toEqual({ columnId: "id", rowIndex: 0 });
   });
 });

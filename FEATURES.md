@@ -619,8 +619,8 @@ Insert-row drafts use that same staged editing model, so new rows and existing r
 
 ## Tab Moves Between Cells
 
-`Tab` and `Shift+Tab` move the focused cell one column right or left, like Excel or Google Sheets, so you can walk along a row from the keyboard without opening an editor. At the end of a row they wrap to the next (or previous) row, the cell they land on scrolls into view clear of the sticky header, and they never start an edit or change data.
-Tab is only taken while the grid itself has keyboard focus and nothing is selected: in the search box, filters, dialogs, column headers and toolbar, or with rows ticked or cells selected, it moves focus as usual, so the toolbar's selection actions stay reachable. To leave the grid with the keyboard, press `Escape` and then `Shift+Tab` (to the toolbar) or `Tab` (on to the column headers); Studio keeps your place, so coming back carries on from the same cell.
+`Tab` and `Shift+Tab` move the focused cell one column right or left, like Excel or Google Sheets, so you can walk along a row from the keyboard without opening an editor. At the end of a row they wrap to the next (or previous) row, the cell they land on scrolls into view, and they never start an edit or change data.
+Tab is only taken while the grid itself has keyboard focus and nothing is selected: in the search box, filters, dialogs, column headers and toolbar, or with rows ticked or cells selected, it moves focus as usual, so the toolbar's selection actions stay reachable. `Tab` past the very last cell, or `Shift+Tab` before the very first, moves focus out of the grid; Studio keeps your place, so coming back carries on from the same cell.
 
 ## Relation-Aware Navigation
 

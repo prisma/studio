@@ -85,7 +85,6 @@ import { DataGridDraggableHeaderCell } from "../../grid/DataGridDraggableHeaderC
 import { DataGridHeader } from "../../grid/DataGridHeader";
 import {
   clampFocusedCell,
-  createGridTabExit,
   focusedCellsAreEqual,
   type GridFocusedCell,
   isFocusedCellInView,
@@ -1176,20 +1175,6 @@ export function ActiveTableView(_props: ViewProps) {
 
   const previousActiveEditorCellKeyRef = useRef<string | null>(null);
   const lastFocusedCellNavigationAtRef = useRef(0);
-  const [gridTabExit] = useState(createGridTabExit);
-
-  useEffect(() => {
-    const observeKey = (event: KeyboardEvent) => gridTabExit.observe(event);
-    const cancelGridTabExit = () => gridTabExit.cancel();
-
-    window.addEventListener("keydown", observeKey, true);
-    document.addEventListener("pointerdown", cancelGridTabExit, true);
-
-    return () => {
-      window.removeEventListener("keydown", observeKey, true);
-      document.removeEventListener("pointerdown", cancelGridTabExit, true);
-    };
-  }, [gridTabExit]);
   // When focus last arrived in the grid from somewhere else (another control,
   // another tab). Typing right after that is probably meant for elsewhere.
   const gridFocusGainedAtRef = useRef(0);
@@ -1298,11 +1283,10 @@ export function ActiveTableView(_props: ViewProps) {
       // focus: anywhere else, Tab keeps moving focus as the browser does.
       // While rows or cells are selected, Tab also keeps moving focus, so the
       // toolbar's selection actions stay reachable with the selection intact.
-      // Escape first, or Tab past the very last cell (Shift+Tab before the
-      // very first), leaves the grid, so it never traps the keyboard.
+      // Tab past the very last cell (Shift+Tab before the very first) leaves
+      // the grid, so it never traps the keyboard.
       if (event.key === "Tab") {
         if (
-          gridTabExit.letsTabThrough(event) ||
           !isGridScrollContainer(event.target) ||
           gridSelectionState.mode !== "none" ||
           Object.values(rowSelectionState).some(Boolean)
@@ -1449,7 +1433,6 @@ export function ActiveTableView(_props: ViewProps) {
     editorRows.length,
     focusedColumnIds,
     gridSelectionState,
-    gridTabExit,
     handleFocusedCellChange,
     openFocusedCellEditor,
     resolvedFocusedCell,

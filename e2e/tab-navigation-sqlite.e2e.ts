@@ -63,7 +63,7 @@ afterAll(async () => {
 });
 
 describe("Tab and Shift+Tab with no cell editor open on SQLite", () => {
-  it("move and wrap the focused cell, and Escape then Tab leaves the grid", async () => {
+  it("move and wrap the focused cell, and Tab past the last cell leaves the grid", async () => {
     await page.goto(`${baseUrl}/#table=column_types&schema=main&view=table`);
     await cell(1, "email").waitFor();
     // The window is wide enough to render all of column_types' columns.
@@ -97,10 +97,18 @@ describe("Tab and Shift+Tab with no cell editor open on SQLite", () => {
     await press("Shift+Tab");
     expect(await focusedCell()).toBe(`0:${lastColumn}`);
 
+    // Escape changes nothing: Tab still moves the focused cell.
     await press("Escape");
     await press("Tab");
+    expect(await focusedCell()).toBe(`1:${firstColumn}`);
+    expect(await isGridFocused()).toBe(true);
+
+    // column_types has three rows: Tab past the last cell leaves the grid.
+    await cell(2, lastColumn).click();
+    await page.waitForTimeout(250);
+    await press("Tab");
     expect(await isGridFocused()).toBe(false);
-    expect(await focusedCell()).toBe(`0:${lastColumn}`);
+    expect(await focusedCell()).toBe(`2:${lastColumn}`);
     expect(await page.locator("td.ps-staged-cell").count()).toBe(0);
   });
 });
