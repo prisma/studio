@@ -327,7 +327,7 @@ function transformValues(
     valueEntries.map(([key, value]) => [
       key,
       context === "insert"
-        ? transformInsertValue(value, columns[key]!)
+        ? transformEnteredValue(value, columns[key]!)
         : transformValue(value, columns[key]!, supportsDefaultKeyword),
     ]),
   ) as InsertObject<unknown, never> | UpdateObject<unknown, never>;
@@ -372,11 +372,11 @@ export function isUntouchedRow(row: Record<string, unknown>): boolean {
 }
 
 /**
- * An insert sends exactly what the user entered: `null` is NULL, and an empty
- * string is an empty string, even where the column is nullable or has a
- * default.
+ * An insert or a filter sends exactly what the user entered: `null` is NULL,
+ * and an empty string is an empty string, even where the column is nullable or
+ * has a default.
  */
-function transformInsertValue(
+function transformEnteredValue(
   value: unknown,
   column: Column,
 ): ReturnType<typeof transformValue> {
@@ -550,7 +550,7 @@ function buildBaseExpressionBuilder(
       return eb(
         columnMeta.datatype.group === "raw" ? eb.cast(column, "text") : column,
         operator,
-        transformValue(value, columnMeta),
+        transformEnteredValue(value, columnMeta),
       );
     };
   }
