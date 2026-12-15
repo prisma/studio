@@ -2183,6 +2183,22 @@ export function DataGrid(props: DataGridProps) {
 
     focusedCellElement.scrollIntoView(FOCUSED_CELL_SCROLL_OPTIONS);
 
+    // Rows scroll underneath the sticky header, which scrollIntoView counts
+    // as visible. Moving up (ArrowUp, or Shift+Tab wrapping to the row above)
+    // can leave the cell under it, so lift it back below the header.
+    const headerBottom = scrollContainer
+      .querySelector("thead tr:last-child th")
+      ?.getBoundingClientRect().bottom;
+
+    if (headerBottom != null) {
+      const coveredHeight =
+        headerBottom - focusedCellElement.getBoundingClientRect().top;
+
+      if (coveredHeight > 0) {
+        scrollContainer.scrollTop -= coveredHeight;
+      }
+    }
+
     if (
       nextScrollLeft != null &&
       Math.abs(nextScrollLeft - scrollContainer.scrollLeft) >= 1

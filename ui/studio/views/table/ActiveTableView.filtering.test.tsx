@@ -920,6 +920,13 @@ function focusGridArea(options?: { skipGrace?: boolean }) {
   }
 }
 
+/**
+ * Unmounts every view a test rendered. A test that fails skips its own
+ * `view.cleanup()`, which would leave its window key listeners acting on the
+ * next tests; `afterEach` runs this either way.
+ */
+const pendingViewCleanups = new Set<() => void>();
+
 function renderView() {
   const container = document.createElement("div");
   document.body.appendChild(container);
@@ -932,13 +939,21 @@ function renderView() {
 
   render();
 
+  const cleanup = () => {
+    if (!pendingViewCleanups.delete(cleanup)) {
+      return;
+    }
+
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
+  };
+
+  pendingViewCleanups.add(cleanup);
+
   return {
-    cleanup: () => {
-      act(() => {
-        root.unmount();
-      });
-      container.remove();
-    },
+    cleanup,
     container,
     getGridCell(columnId: string, rowIndex: number) {
       const cell = container.querySelector<HTMLElement>(
@@ -1114,6 +1129,10 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  for (const cleanup of [...pendingViewCleanups]) {
+    cleanup();
+  }
+
   vi.clearAllMocks();
   document.body.innerHTML = "";
   studioLlm = undefined;
@@ -5840,5 +5859,264 @@ describe("ActiveTableView filtering", () => {
     ).toBe(true);
 
     view.cleanup();
+  });
+});
+
+describe("Tab and Shift+Tab with no cell editor open", () => {
+  /** Two rows; the grid shows the columns in the order id, created_at, email. */
+  async function renderTwoRows() {
+    useActiveTableQueryMock.mockReturnValue({
+      data: {
+        filteredRowCount: 2,
+        rows: [
+          {
+            __ps_rowid: "row-1",
+            created_at: "2026-03-11T00:00:00.000Z",
+            email: "alice@example.com",
+            id: "user_1",
+          },
+          {
+            __ps_rowid: "row-2",
+            created_at: "2026-03-12T00:00:00.000Z",
+            email: "bob@example.com",
+            id: "user_2",
+          },
+        ],
+      },
+      isFetching: false,
+      refetch: vi.fn(),
+    });
+
+    const view = renderView();
+    await flush();
+
+    return view;
+  }
+
+  /**
+   * Presses a key on whatever has keyboard focus, the way a real key press
+   * reaches the page, and returns the event so a test can see whether Studio
+   * kept it from the browser.
+   */
+  function press(key: string, init?: KeyboardEventInit) {
+    const event = new KeyboardEvent("keydown", {
+      bubbles: true,
+      cancelable: true,
+      key,
+      ...init,
+    });
+
+    act(() => {
+      (document.activeElement ?? document.body).dispatchEvent(event);
+    });
+
+    return event;
+  }
+
+  function setFocusedCell(columnId: string, rowIndex: number) {
+    act(() => {
+      (
+        globalThis as {
+          __studioGridProps?: {
+            onFocusedCellChange?: (cell: {
+              columnId: string;
+              rowIndex: number;
+            }) => void;
+          };
+        }
+      ).__studioGridProps?.onFocusedCellChange?.({ columnId, rowIndex });
+    });
+  }
+
+  it("Tab moves the focused cell one column right and keeps the key from the browser", async () => {
+    await renderTwoRows();
+    focusGridArea();
+
+    const event = press("Tab");
+    await flush();
+
+    expect(event.defaultPrevented).toBe(true);
+    expect(getFocusedCellState()).toEqual({
+      columnId: "created_at",
+      rowIndex: 0,
+    });
+  });
+
+  it("Tab wraps from the last column to the first column of the next row", async () => {
+    await renderTwoRows();
+    focusGridArea();
+    setFocusedCell("email", 0);
+    await flush();
+
+    expect(press("Tab").defaultPrevented).toBe(true);
+    await flush();
+
+    expect(getFocusedCellState()).toEqual({ columnId: "id", rowIndex: 1 });
+  });
+
+  it("Shift+Tab moves left and wraps from the first column to the last column of the previous row", async () => {
+    await renderTwoRows();
+    focusGridArea();
+    setFocusedCell("created_at", 1);
+    await flush();
+
+    expect(press("Tab", { shiftKey: true }).defaultPrevented).toBe(true);
+    await flush();
+    expect(getFocusedCellState()).toEqual({ columnId: "id", rowIndex: 1 });
+
+    expect(press("Tab", { shiftKey: true }).defaultPrevented).toBe(true);
+    await flush();
+    expect(getFocusedCellState()).toEqual({ columnId: "email", rowIndex: 0 });
+  });
+
+  it("Shift+Tab moves the focused cell without extending a cell selection", async () => {
+    await renderTwoRows();
+    focusGridArea();
+    setFocusedCell("email", 1);
+    await flush();
+
+    press("Tab", { shiftKey: true });
+    await flush();
+
+    expect(getFocusedCellState()).toEqual({
+      columnId: "created_at",
+      rowIndex: 1,
+    });
+    expect(gridSelectionState).toEqual({ mode: "none" });
+  });
+
+  it("leaves Tab to the browser past the very last cell and Shift+Tab before the very first cell", async () => {
+    await renderTwoRows();
+    focusGridArea();
+    setFocusedCell("email", 1);
+    await flush();
+
+    expect(press("Tab").defaultPrevented).toBe(false);
+    await flush();
+    expect(getFocusedCellState()).toEqual({ columnId: "email", rowIndex: 1 });
+
+    setFocusedCell("id", 0);
+    await flush();
+
+    expect(press("Tab", { shiftKey: true }).defaultPrevented).toBe(false);
+    await flush();
+    expect(getFocusedCellState()).toEqual({ columnId: "id", rowIndex: 0 });
+  });
+
+  it("never opens a cell editor", async () => {
+    await renderTwoRows();
+    focusGridArea();
+
+    press("Tab");
+    await flush();
+    press("Tab");
+    await flush();
+
+    expect(() => getOpenEditorInput()).toThrow();
+  });
+
+  it.each([
+    ["a button", () => document.createElement("button")],
+    ["a text box", () => document.createElement("input")],
+    [
+      "a control inside the grid, such as a column header",
+      () => {
+        const headerControl = document.createElement("span");
+        headerControl.tabIndex = 0;
+        headerControl.setAttribute("role", "img");
+        document
+          .querySelector('[data-grid-scroll-container="true"]')
+          ?.appendChild(headerControl);
+        return headerControl;
+      },
+    ],
+  ])(
+    "leaves Tab to the browser when keyboard focus is on %s",
+    async (_name, createTarget) => {
+      await renderTwoRows();
+      focusGridArea();
+      const target = createTarget();
+
+      if (!target.isConnected) {
+        document.body.appendChild(target);
+      }
+
+      act(() => {
+        target.focus();
+      });
+
+      expect(press("Tab").defaultPrevented).toBe(false);
+      expect(press("Tab", { shiftKey: true }).defaultPrevented).toBe(false);
+      await flush();
+      expect(getFocusedCellState()).toEqual({ columnId: "id", rowIndex: 0 });
+    },
+  );
+
+  it("leaves Tab to the browser while a dialog is open", async () => {
+    await renderTwoRows();
+    focusGridArea();
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "alertdialog");
+    document.body.appendChild(dialog);
+
+    expect(press("Tab").defaultPrevented).toBe(false);
+    await flush();
+    expect(getFocusedCellState()).toEqual({ columnId: "id", rowIndex: 0 });
+  });
+
+  it("leaves Ctrl+Tab, Alt+Tab and Cmd+Tab to the browser", async () => {
+    await renderTwoRows();
+    focusGridArea();
+
+    expect(press("Tab", { ctrlKey: true }).defaultPrevented).toBe(false);
+    expect(press("Tab", { altKey: true }).defaultPrevented).toBe(false);
+    expect(press("Tab", { metaKey: true }).defaultPrevented).toBe(false);
+    await flush();
+    expect(getFocusedCellState()).toEqual({ columnId: "id", rowIndex: 0 });
+  });
+
+  it("after Escape lets the next Tab or Shift+Tab through to the browser and keeps the focused cell", async () => {
+    await renderTwoRows();
+    focusGridArea();
+    setFocusedCell("created_at", 0);
+    await flush();
+
+    press("Escape");
+    expect(press("Tab").defaultPrevented).toBe(false);
+    await flush();
+    expect(getFocusedCellState()).toEqual({
+      columnId: "created_at",
+      rowIndex: 0,
+    });
+
+    press("Escape");
+    // Holding Shift for Shift+Tab sends its own keydown first.
+    press("Shift", { shiftKey: true });
+    expect(press("Tab", { shiftKey: true }).defaultPrevented).toBe(false);
+    await flush();
+    expect(getFocusedCellState()).toEqual({
+      columnId: "created_at",
+      rowIndex: 0,
+    });
+  });
+
+  it("lets only one Tab through after Escape, and another key cancels it", async () => {
+    await renderTwoRows();
+    focusGridArea();
+
+    press("Escape");
+    press("Tab");
+    // Focus stayed on the grid (happy-dom moves no focus), so Tab moves again.
+    expect(press("Tab").defaultPrevented).toBe(true);
+    await flush();
+    expect(getFocusedCellState()).toEqual({
+      columnId: "created_at",
+      rowIndex: 0,
+    });
+
+    press("Escape");
+    press("ArrowRight");
+    await flush();
+    expect(press("Tab").defaultPrevented).toBe(true);
   });
 });

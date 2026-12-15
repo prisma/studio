@@ -1,12 +1,15 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
   clampFocusedCell,
+  createGridTabExit,
   focusedCellsAreEqual,
   getFocusedCellScrollLeft,
   getInitialFocusedCell,
   isFocusedCellInView,
+  isGridScrollContainer,
   moveFocusedCell,
+  tabFocusedCell,
 } from "./focused-cell";
 
 describe("focused-cell helpers", () => {
@@ -85,6 +88,68 @@ describe("focused-cell helpers", () => {
     ).toEqual({
       columnId: "created_at",
       rowIndex: 1,
+    });
+  });
+
+  describe("tabFocusedCell", () => {
+    const columnIds = ["id", "email", "created_at"];
+    const tab = (columnId: string, rowIndex: number, backwards = false) =>
+      tabFocusedCell({
+        backwards,
+        columnIds,
+        focusedCell: { columnId, rowIndex },
+        rowCount: 3,
+      });
+
+    it("moves one column right, or left when going backwards", () => {
+      expect(tab("id", 1)).toEqual({ columnId: "email", rowIndex: 1 });
+      expect(tab("email", 1, true)).toEqual({ columnId: "id", rowIndex: 1 });
+    });
+
+    it("wraps from the last column to the first column of the next row", () => {
+      expect(tab("created_at", 1)).toEqual({ columnId: "id", rowIndex: 2 });
+    });
+
+    it("wraps from the first column to the last column of the previous row", () => {
+      expect(tab("id", 1, true)).toEqual({
+        columnId: "created_at",
+        rowIndex: 0,
+      });
+    });
+
+    it("returns null past the very last and before the very first cell, so the browser moves focus on", () => {
+      expect(tab("created_at", 2)).toBeNull();
+      expect(tab("id", 0, true)).toBeNull();
+    });
+
+    it("returns null when the grid has no cells", () => {
+      expect(
+        tabFocusedCell({
+          backwards: false,
+          columnIds: [],
+          focusedCell: null,
+          rowCount: 3,
+        }),
+      ).toBeNull();
+      expect(
+        tabFocusedCell({
+          backwards: false,
+          columnIds,
+          focusedCell: null,
+          rowCount: 0,
+        }),
+      ).toBeNull();
+    });
+
+    it("starts from the clamped cell when the focused cell is stale", () => {
+      expect(
+        tabFocusedCell({
+          backwards: false,
+          columnIds,
+          focusedCell: { columnId: "dropped_column", rowIndex: 9 },
+          rowCount: 3,
+        }),
+      ).toEqual({ columnId: "email", rowIndex: 2 });
     });
   });
 
@@ -256,5 +321,81 @@ describe("isFocusedCellInView", () => {
     renderRow({ nameBox: { x: 120, y: 100 } });
 
     expect(isFocusedCellInView({ columnId: "name", rowIndex: 7 })).toBe(false);
+  });
+});
+
+describe("grid Tab keyboard exit", () => {
+  let grid: HTMLElement;
+  let headerButton: HTMLElement;
+  let editorInput: HTMLElement;
+
+  beforeEach(() => {
+    grid = document.createElement("div");
+    grid.dataset.gridScrollContainer = "true";
+    headerButton = document.createElement("button");
+    grid.appendChild(headerButton);
+    editorInput = document.createElement("input");
+    document.body.append(grid, editorInput);
+  });
+
+  afterEach(() => {
+    document.body.innerHTML = "";
+  });
+
+  const keydown = (key: string, target: HTMLElement, shiftKey = false) => {
+    const event = new KeyboardEvent("keydown", {
+      bubbles: true,
+      key,
+      shiftKey,
+    });
+    target.dispatchEvent(event);
+    return event;
+  };
+
+  it("counts only the grid's scroll area itself, not a control inside it", () => {
+    expect(isGridScrollContainer(grid)).toBe(true);
+    expect(isGridScrollContainer(headerButton)).toBe(false);
+    expect(isGridScrollContainer(editorInput)).toBe(false);
+    expect(isGridScrollContainer(null)).toBe(false);
+  });
+
+  it("lets exactly one Tab through after Escape on the grid", () => {
+    const exit = createGridTabExit();
+
+    expect(exit.letsTabThrough(keydown("Tab", grid))).toBe(false);
+    expect(exit.letsTabThrough(keydown("Escape", grid))).toBe(false);
+    expect(exit.letsTabThrough(keydown("Tab", grid))).toBe(true);
+    expect(exit.letsTabThrough(keydown("Tab", grid))).toBe(false);
+  });
+
+  it("keeps the way out open while Shift is pressed for Shift+Tab", () => {
+    const exit = createGridTabExit();
+
+    exit.letsTabThrough(keydown("Escape", grid));
+    exit.letsTabThrough(keydown("Shift", grid, true));
+
+    expect(exit.letsTabThrough(keydown("Tab", grid, true))).toBe(true);
+  });
+
+  it("closes the way out on any other key or a pointer press", () => {
+    const exit = createGridTabExit();
+
+    exit.letsTabThrough(keydown("Escape", grid));
+    exit.letsTabThrough(keydown("ArrowDown", grid));
+    expect(exit.letsTabThrough(keydown("Tab", grid))).toBe(false);
+
+    exit.letsTabThrough(keydown("Escape", grid));
+    exit.cancel();
+    expect(exit.letsTabThrough(keydown("Tab", grid))).toBe(false);
+  });
+
+  it("does not open the way out for Escape aimed at an editor or a control", () => {
+    const exit = createGridTabExit();
+
+    exit.letsTabThrough(keydown("Escape", editorInput));
+    expect(exit.letsTabThrough(keydown("Tab", grid))).toBe(false);
+
+    exit.letsTabThrough(keydown("Escape", headerButton));
+    expect(exit.letsTabThrough(keydown("Tab", grid))).toBe(false);
   });
 });

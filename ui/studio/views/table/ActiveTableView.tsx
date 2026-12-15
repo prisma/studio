@@ -85,11 +85,14 @@ import { DataGridDraggableHeaderCell } from "../../grid/DataGridDraggableHeaderC
 import { DataGridHeader } from "../../grid/DataGridHeader";
 import {
   clampFocusedCell,
+  createGridTabExit,
   focusedCellsAreEqual,
   type GridFocusedCell,
   isFocusedCellInView,
+  isGridScrollContainer,
   isKeyboardFocusInGrid,
   moveFocusedCell,
+  tabFocusedCell,
 } from "../../grid/focused-cell";
 import { getSelectionExportColumnIds } from "../../grid/selection-export";
 import {
@@ -1173,6 +1176,17 @@ export function ActiveTableView(_props: ViewProps) {
 
   const previousActiveEditorCellKeyRef = useRef<string | null>(null);
   const lastFocusedCellNavigationAtRef = useRef(0);
+  const [gridTabExit] = useState(createGridTabExit);
+
+  useEffect(() => {
+    const cancelGridTabExit = () => gridTabExit.cancel();
+
+    document.addEventListener("pointerdown", cancelGridTabExit, true);
+
+    return () => {
+      document.removeEventListener("pointerdown", cancelGridTabExit, true);
+    };
+  }, [gridTabExit]);
   // When focus last arrived in the grid from somewhere else (another control,
   // another tab). Typing right after that is probably meant for elsewhere.
   const gridFocusGainedAtRef = useRef(0);
@@ -1250,6 +1264,10 @@ export function ActiveTableView(_props: ViewProps) {
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
+      // Sees every key, so Escape can open the keyboard way out of the grid
+      // even when another handler (such as clearing a selection) took it.
+      const letsTabThrough = gridTabExit.letsTabThrough(event);
+
       // A key another control already handled (e.g. Enter confirming a dialog
       // that has closed by now) must not also act on the grid.
       if (event.defaultPrevented || activeEditorCellKey) {
@@ -1273,6 +1291,50 @@ export function ActiveTableView(_props: ViewProps) {
       }
 
       if (!resolvedFocusedCell) {
+        return;
+      }
+
+      // Like a spreadsheet, Tab and Shift+Tab move the focused cell right and
+      // left, wrapping between rows. Only while the grid itself has keyboard
+      // focus: anywhere else, Tab keeps moving focus as the browser does.
+      // Escape first, or Tab past the very last cell (Shift+Tab before the
+      // very first), leaves the grid, so it never traps the keyboard.
+      if (event.key === "Tab") {
+        if (letsTabThrough || !isGridScrollContainer(event.target)) {
+          return;
+        }
+
+        const nextFocusedCell = tabFocusedCell({
+          backwards: event.shiftKey,
+          columnIds: focusedColumnIds,
+          focusedCell: resolvedFocusedCell,
+          rowCount: editorRows.length,
+        });
+
+        if (!nextFocusedCell) {
+          return;
+        }
+
+        event.preventDefault();
+
+        const now = Date.now();
+
+        if (
+          event.repeat &&
+          now - lastFocusedCellNavigationAtRef.current <
+            FOCUSED_CELL_REPEAT_DELAY_MS
+        ) {
+          return;
+        }
+
+        lastFocusedCellNavigationAtRef.current = now;
+        setRowSelectionState({});
+        setGridSelectionState((previous) =>
+          transitionGridSelectionMachine(previous, {
+            type: "reset",
+          }),
+        );
+        handleFocusedCellChange(nextFocusedCell);
         return;
       }
 
@@ -1387,6 +1449,7 @@ export function ActiveTableView(_props: ViewProps) {
     editorRows.length,
     focusedColumnIds,
     gridSelectionState,
+    gridTabExit,
     handleFocusedCellChange,
     openFocusedCellEditor,
     resolvedFocusedCell,
