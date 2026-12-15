@@ -92,9 +92,6 @@ devDependencies:
   '@dnd-kit/utilities':
     specifier: 3.2.2
     version: 3.2.2(react@19.2.4)
-  '@duckdb/node-api':
-    specifier: 2.0.1-r.1
-    version: 2.0.1-r.1
   '@electric-sql/pglite':
     specifier: 0.3.15
     version: 0.3.15
@@ -233,9 +230,6 @@ devDependencies:
   diff:
     specifier: 8.0.2
     version: 8.0.2
-  embedded-postgres:
-    specifier: 17.12.0-beta.19
-    version: 17.12.0-beta.19
   esbuild:
     specifier: 0.28.2
     version: 0.28.2
@@ -1293,91 +1287,6 @@ packages:
       tslib: 2.8.1
     dev: true
 
-  /@duckdb/node-api@2.0.1-r.1:
-    resolution: {integrity: sha512-YAuAEZOgd511AZkXl0i3c7WFlTdIE6hEa5avih+fwJ+FYgkhgyis9IU7b++IEadT2+9tGRh8QZK9qALOtLwdXw==}
-    dependencies:
-      '@duckdb/node-bindings': 2.0.1-r.1
-    dev: true
-
-  /@duckdb/node-bindings-darwin-arm64@2.0.1-r.1:
-    resolution: {integrity: sha512-QifZjrl3fev63wEIDpSNVdvClA0TdZ/4KAlBwmfdymdG57xPZihGak5PbHmT4IC4V7bgV6nzembJkz6qf/2gXQ==}
-    cpu: [arm64]
-    os: [darwin]
-    requiresBuild: true
-    dev: true
-    optional: true
-
-  /@duckdb/node-bindings-darwin-x64@2.0.1-r.1:
-    resolution: {integrity: sha512-aEHIDa/isgQLUzkxAbgOhsu4oE8IunLzBS+/90Jnxab892FQ1HJa+AcXTaoWrDZLPfhOA+HKniN68QK6ioZ1wA==}
-    cpu: [x64]
-    os: [darwin]
-    requiresBuild: true
-    dev: true
-    optional: true
-
-  /@duckdb/node-bindings-linux-arm64-musl@2.0.1-r.1:
-    resolution: {integrity: sha512-b4Lo5+ioDQDq+SghRTusUzAZh8FP1yM60Boe61Re0ffibhFGsh7tuIWiTuoARTDAH7uof3Yy4NYD1GCw/dpjPw==}
-    cpu: [arm64]
-    os: [linux]
-    requiresBuild: true
-    dev: true
-    optional: true
-
-  /@duckdb/node-bindings-linux-arm64@2.0.1-r.1:
-    resolution: {integrity: sha512-nJv2mDZo3BsGhEo/q+F4gh5Icc6ch3tYo8DvgNJNLPEiwiK8qvMds23uZG7i78uUV3n5VUxch1I0VqYsa/8ezQ==}
-    cpu: [arm64]
-    os: [linux]
-    requiresBuild: true
-    dev: true
-    optional: true
-
-  /@duckdb/node-bindings-linux-x64-musl@2.0.1-r.1:
-    resolution: {integrity: sha512-PiEMFB3c3cH7Y1SwkTF749M/bOlzhBP/xlc/QwaHgKJPstNEfSWe8S3Q0XQrlbcYxokJJG83g3Q8EQVjnmbtkg==}
-    cpu: [x64]
-    os: [linux]
-    requiresBuild: true
-    dev: true
-    optional: true
-
-  /@duckdb/node-bindings-linux-x64@2.0.1-r.1:
-    resolution: {integrity: sha512-BTVwKGQ1Np/CkOhNq5VNDJRJHKC6+XgVJ23wqjxviHDGdkeFmnfdCs6OzUADQ42BTKhnBzh+5bKQX1lB0gbo9A==}
-    cpu: [x64]
-    os: [linux]
-    requiresBuild: true
-    dev: true
-    optional: true
-
-  /@duckdb/node-bindings-win32-arm64@2.0.1-r.1:
-    resolution: {integrity: sha512-v22ziq/h3+mYkqY29EU5ej56wEh3I/wyEBFbDne0L0NmX+JF2y+1NTeZfJP23uT/CmrMqj0ehb4rBjMH+DSo/Q==}
-    cpu: [arm64]
-    os: [win32]
-    requiresBuild: true
-    dev: true
-    optional: true
-
-  /@duckdb/node-bindings-win32-x64@2.0.1-r.1:
-    resolution: {integrity: sha512-tIyo4NP52GhxRz5ReL9wy6JqcMNfsRr2mVOO40lsx9GB8jE1SRyXZEVFoIskQST8jTiSZV+ezLOPIof62Va/SA==}
-    cpu: [x64]
-    os: [win32]
-    requiresBuild: true
-    dev: true
-    optional: true
-
-  /@duckdb/node-bindings@2.0.1-r.1:
-    resolution: {integrity: sha512-Na56IXKC/Rz7wE41VtTyPyX5Q+MtjYWPKcqOdK3kB2TcirUHVRHJUivmspiBP2ImWCnkX5Ko/rp+j5hw+ohdng==}
-    dependencies:
-      detect-libc: 2.1.2
-    optionalDependencies:
-      '@duckdb/node-bindings-darwin-arm64': 2.0.1-r.1
-      '@duckdb/node-bindings-darwin-x64': 2.0.1-r.1
-      '@duckdb/node-bindings-linux-arm64': 2.0.1-r.1
-      '@duckdb/node-bindings-linux-arm64-musl': 2.0.1-r.1
-      '@duckdb/node-bindings-linux-x64': 2.0.1-r.1
-      '@duckdb/node-bindings-linux-x64-musl': 2.0.1-r.1
-      '@duckdb/node-bindings-win32-arm64': 2.0.1-r.1
-      '@duckdb/node-bindings-win32-x64': 2.0.1-r.1
-    dev: true
-
   /@effect/platform-bun@4.0.0-rc.115(effect@4.0.0-rc.115):
     resolution: {integrity: sha512-ilTFcs66ghInP8WHCJYa4bx/yzohYM9dRR//qjmVBBpSKu1hrCTiRWpEcc1N6zrnOEPk2kyVaKg5ykSMgiBMqQ==}
     peerDependencies:
@@ -1488,78 +1397,6 @@ packages:
   /@electric-sql/pglite@0.4.3:
     resolution: {integrity: sha512-ichuWTgtd4mOM1G4SpyGJa5trT03lWbMypDV0fUXUCXg5hiHqVAz/bZyV68NqmkLB7WcYmj1RMJVSp8HV/v/ZQ==}
     dev: true
-
-  /@embedded-postgres/darwin-arm64@17.12.0-beta.19:
-    resolution: {integrity: sha512-9JObUQ/ocZG31vGTi6dRppA98Y5SaYFs2xfyEtioMTs2V79aO+kb5l2U7ElnVNcmKr+/uXLzsVkAiNEwD81BMw==}
-    engines: {node: '>=16'}
-    cpu: [arm64]
-    os: [darwin]
-    requiresBuild: true
-    dev: true
-    optional: true
-
-  /@embedded-postgres/darwin-x64@17.12.0-beta.19:
-    resolution: {integrity: sha512-zHseOdcPUfHkbUfvqSzsblUZYucSdPGUxDLOHUX4yGVpyD5r4UcWceQNaRd66URZYjhPGguL2FBRLLIQbT4C2g==}
-    engines: {node: '>=16'}
-    cpu: [x64]
-    os: [darwin]
-    requiresBuild: true
-    dev: true
-    optional: true
-
-  /@embedded-postgres/linux-arm64@17.12.0-beta.19:
-    resolution: {integrity: sha512-bPk8zsRrSSTxWR8Hd2UMeurcEHVmebpA870mbHBkFLN8VoxRURrj3sZ0ab/KksI6AsBa0QTedHxjensGjyBokQ==}
-    engines: {node: '>=16'}
-    cpu: [arm64]
-    os: [linux]
-    requiresBuild: true
-    dev: true
-    optional: true
-
-  /@embedded-postgres/linux-arm@17.12.0-beta.19:
-    resolution: {integrity: sha512-ORJF0DkhDw7gSsMrVgwQQ3rmrPFdtHrBDqHfY3B121pBdax0taiG7y3hM5AGGCm5qkzqIOhKDYYTlIN0fZ/ZsA==}
-    engines: {node: '>=16'}
-    cpu: [arm]
-    os: [linux]
-    requiresBuild: true
-    dev: true
-    optional: true
-
-  /@embedded-postgres/linux-ia32@17.12.0-beta.19:
-    resolution: {integrity: sha512-j64Glvbye2cZrhHBFkIqq33rJtP1r/5W0e1oQ5Gkgz8r0gu03K00zOAasGOlkytSlKLsCrWwuyHCC59uIu1X1w==}
-    engines: {node: '>=16'}
-    cpu: [ia32]
-    os: [linux]
-    requiresBuild: true
-    dev: true
-    optional: true
-
-  /@embedded-postgres/linux-ppc64@17.12.0-beta.19:
-    resolution: {integrity: sha512-cGfrNGv8xE+Oty3WwEf809iKSycLI74CqlmboahBRakJdgvsfxPqr8u1O/m93AtwNazsHSAMUMxB/YQFQ3PGOg==}
-    engines: {node: '>=16'}
-    cpu: [ppc64]
-    os: [linux]
-    requiresBuild: true
-    dev: true
-    optional: true
-
-  /@embedded-postgres/linux-x64@17.12.0-beta.19:
-    resolution: {integrity: sha512-8N6O9R9fadbb8Fnab2DUwhjVr4zKck8+Z1kTuEKiMdPvlzySv1vVNZLCttsv3ErkIkDwvHq0eWBNi9kAmfrPcw==}
-    engines: {node: '>=16'}
-    cpu: [x64]
-    os: [linux]
-    requiresBuild: true
-    dev: true
-    optional: true
-
-  /@embedded-postgres/windows-x64@17.12.0-beta.19:
-    resolution: {integrity: sha512-BAbR0nRsyJZs/4wO7b5fyF3HsrhTevEo74zUr5nmFS+zX1s7MbrIOVSos0fGQoLNmpP1Ljj+Jik0B3JDz6xx9w==}
-    engines: {node: '>=16'}
-    cpu: [x64]
-    os: [win32]
-    requiresBuild: true
-    dev: true
-    optional: true
 
   /@emnapi/runtime@1.11.3:
     resolution: {integrity: sha512-Xz4Tpyki7XyrpbUK1jR1AhdAdaXyhhY4lZ3neLodmhpuWfy2PAQN5B46sAiU4liOXGLkHypn/qU+jvfWSCYYLA==}
@@ -7506,25 +7343,6 @@ packages:
     resolution: {integrity: sha512-zxxR9k+rx5ktMwT/FwyLdPCrq7xN6e4VGGHH8hA01vVYKjTFik7nHOxBnAYtrgYUB1RpAiLvA1/U2YraWxyKKg==}
     dev: false
 
-  /embedded-postgres@17.12.0-beta.19:
-    resolution: {integrity: sha512-EcUjFpjOpPK+bD4KSaLcheftEL63mFwcTT/hwMepNRxqjVpxZFR+GpUez5wevyNM6uP6qJEXLq494u3x+PX/wg==}
-    engines: {node: '>=16'}
-    dependencies:
-      exit-hook: 5.1.0
-      pg: 8.23.1
-    optionalDependencies:
-      '@embedded-postgres/darwin-arm64': 17.12.0-beta.19
-      '@embedded-postgres/darwin-x64': 17.12.0-beta.19
-      '@embedded-postgres/linux-arm': 17.12.0-beta.19
-      '@embedded-postgres/linux-arm64': 17.12.0-beta.19
-      '@embedded-postgres/linux-ia32': 17.12.0-beta.19
-      '@embedded-postgres/linux-ppc64': 17.12.0-beta.19
-      '@embedded-postgres/linux-x64': 17.12.0-beta.19
-      '@embedded-postgres/windows-x64': 17.12.0-beta.19
-    transitivePeerDependencies:
-      - pg-native
-    dev: true
-
   /emoji-regex@10.6.0:
     resolution: {integrity: sha512-toUI84YS5YmxW219erniWD0CIVOo46xGKColeNQRgOzDorgBi1v4D71/OFzgD9GO2UGKIv1C3Sp8DAn0+j5w7A==}
     dev: true
@@ -8174,11 +7992,6 @@ packages:
       signal-exit: 4.1.0
       strip-final-newline: 4.0.0
       yoctocolors: 2.2.0
-    dev: true
-
-  /exit-hook@5.1.0:
-    resolution: {integrity: sha512-INjr2xyxHo7bhAqf5ong++GZPPnpcuBcaXUKt03yf7Fie9yWD7FapL4teOU0+awQazGs5ucBh7xWs/AD+6nhog==}
-    engines: {node: '>=20'}
     dev: true
 
   /expect-type@1.3.0:
@@ -10130,14 +9943,6 @@ packages:
       pg: 8.22.0
     dev: true
 
-  /pg-pool@3.14.0(pg@8.23.1):
-    resolution: {integrity: sha512-gKtPkFdQPU3DksooVLi9LsjZxrsBUZIpa+7aVx+LV5pNh0KzP4Zleud2po+ConrxbuXGBJ6Hfer6hdgpIBpBaw==}
-    peerDependencies:
-      pg: '>=8.0'
-    dependencies:
-      pg: 8.23.1
-    dev: true
-
   /pg-protocol@1.16.1:
     resolution: {integrity: sha512-p9VOFMiHB/ZbJATetbg+99PxssTVSQRnyuPSQ67mN1+1KBOjZaZ83ZQzltnxPhJwSsC3nwVjJ10DVJlerbFzLg==}
     dev: true
@@ -10164,24 +9969,6 @@ packages:
     dependencies:
       pg-connection-string: 2.14.1
       pg-pool: 3.14.0(pg@8.22.0)
-      pg-protocol: 1.16.1
-      pg-types: 2.2.0
-      pgpass: 1.0.5
-    optionalDependencies:
-      pg-cloudflare: 1.4.1
-    dev: true
-
-  /pg@8.23.1:
-    resolution: {integrity: sha512-aL96AHANtWjPLDOLqnhx+ngp9+UK7ETEU8VJrDCGvsSSi/mGLcWYsS6Herg7lmaBJe4uwrfqsa7gTEFaSizDoQ==}
-    engines: {node: '>= 16.0.0'}
-    peerDependencies:
-      pg-native: '>=3.0.1'
-    peerDependenciesMeta:
-      pg-native:
-        optional: true
-    dependencies:
-      pg-connection-string: 2.14.1
-      pg-pool: 3.14.0(pg@8.23.1)
       pg-protocol: 1.16.1
       pg-types: 2.2.0
       pgpass: 1.0.5

@@ -4,10 +4,10 @@ import { createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
 
-import EmbeddedPostgres from "embedded-postgres";
 import postgres, { type Sql } from "postgres";
 
 import { createPostgresJSConnectionConfig } from "../../data/postgresjs";
+import { loadEmbeddedPostgres } from "./bench-dependencies";
 import {
   assertDisposableDatabase,
   assertUsableConnectionString,
@@ -39,8 +39,9 @@ export interface BenchDatabase {
  * Opens the database the benchmark runs on. With `connectionString` (from
  * `STUDIO_BENCH_DATABASE_URL`) it uses that server, but only if the database
  * is marked disposable. Without it, it starts a throwaway PostgreSQL server
- * from the `embedded-postgres` binaries in a new temporary folder, creates
- * and marks `studio_bench`, and deletes everything on `close()`.
+ * from the `embedded-postgres` binaries (installed by `pnpm bench:install`)
+ * in a new temporary folder, creates and marks `studio_bench`, and deletes
+ * everything on `close()`.
  */
 export async function openBenchDatabase(
   options: { connectionString?: string; log?: (line: string) => void } = {},
@@ -104,6 +105,7 @@ async function openExternalDatabase(
 async function startEmbeddedDatabase(
   log: (line: string) => void,
 ): Promise<BenchDatabase> {
+  const EmbeddedPostgres = await loadEmbeddedPostgres();
   const dataRoot = await mkdtemp(path.join(os.tmpdir(), "studio-bench-pg-"));
   const password = randomBytes(24).toString("base64url");
   const port = await getFreePort();
