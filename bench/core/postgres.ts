@@ -74,6 +74,16 @@ export async function openBenchDatabase(
   return await startEmbeddedDatabase(log);
 }
 
+/** The same connection string, pointing at another database on the server. */
+export function connectionStringForDatabase(
+  connectionString: string,
+  database: string,
+): string {
+  const url = new URL(connectionString);
+  url.pathname = `/${encodeURIComponent(database)}`;
+  return url.toString();
+}
+
 /** A postgres.js client configured the way Studio's hosts configure theirs. */
 export function createBenchSqlClient(
   connectionString: string,

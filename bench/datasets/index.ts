@@ -1,0 +1,172 @@
+import type { Sql } from "postgres";
+
+import type { DatasetInfo } from "../core/format";
+import {
+  assertDisposableDatabase,
+  markDatabaseDisposable,
+} from "../core/guard";
+import {
+  type BenchDatabase,
+  connectionStringForDatabase,
+  createBenchSqlClient,
+} from "../core/postgres";
+import { type DatasetPlan, getDatasetPlans } from "./plan";
+import {
+  seedLargeValuesTable,
+  seedManyTables,
+  seedRowsTable,
+  seedWideTable,
+} from "./stress";
+import { seedTpch } from "./tpch";
+
+export * from "./plan";
+
+export interface SeededDataset extends DatasetPlan {
+  /** Connection string of the dataset's database. Includes credentials. */
+  connectionString: string;
+  databaseName: string;
+}
+
+export interface SeedOptions {
+  scale: number;
+  log?: (line: string) => void;
+}
+
+/**
+ * Seeds every dataset into `database` and its sibling database
+ * `<name>_many_tables`, after checking that both are disposable. Drops the
+ * harness's own tables first, so it can run again on the same server.
+ */
+export async function seedDatasets(
+  database: BenchDatabase,
+  options: SeedOptions,
+): Promise<SeededDataset[]> {
+  const log = options.log ?? (() => {});
+  const plans = getDatasetPlans(options.scale);
+  const plan = (name: DatasetPlan["name"]) =>
+    plans.find((candidate) => candidate.name === name)!;
+  const main = createBenchSqlClient(database.connectionString, { max: 1 });
+
+  try {
+    await assertDisposableDatabase(main);
+    const mainName = await getDatabaseName(main);
+    const manyTablesName = `${mainName}_many_tables`;
+
+    await main.unsafe("drop schema if exists tpch cascade");
+    await main.unsafe(
+      "drop table if exists public.rows_5m, public.wide_71, public.large_values cascade",
+    );
+
+    const tpchRows = await timed(log, "tpch (TPC-H-derived)", () =>
+      seedTpch(main, options.scale, log),
+    );
+    await timed(log, "rows_5m", () => seedRowsTable(main, plan("rows5m").rows));
+    await timed(log, "wide_71", () => seedWideTable(main, plan("wide71").rows));
+    await timed(log, "large_values", () =>
+      seedLargeValuesTable(main, plan("largevalues").rows),
+    );
+    await timed(log, "vacuum analyze", () =>
+      main.unsafe("vacuum (analyze)").then(() => undefined),
+    );
+
+    const manyTablesUrl = await recreateSiblingDatabase(
+      main,
+      database.connectionString,
+      manyTablesName,
+    );
+    const manyTables = createBenchSqlClient(manyTablesUrl, { max: 1 });
+
+    try {
+      await assertDisposableDatabase(manyTables);
+      await timed(log, "1,500 tables", () => seedManyTables(manyTables));
+      await manyTables.unsafe("vacuum (analyze)");
+    } finally {
+      await manyTables.end({ timeout: 5 });
+    }
+
+    return plans.map((datasetPlan) => {
+      const isMain = datasetPlan.database === "main";
+
+      return {
+        ...datasetPlan,
+        rows:
+          datasetPlan.name === "tpch-lineitem" ? tpchRows : datasetPlan.rows,
+        connectionString: isMain ? database.connectionString : manyTablesUrl,
+        databaseName: isMain ? mainName : manyTablesName,
+      };
+    });
+  } finally {
+    await main.end({ timeout: 5 });
+  }
+}
+
+/** The `datasets` entries of a results file. */
+export function toDatasetInfo(
+  datasets: readonly SeededDataset[],
+  scale: number,
+): DatasetInfo[] {
+  return datasets.map(({ name, rows, source, tables }) => ({
+    name,
+    rows,
+    tables,
+    scale,
+    source,
+  }));
+}
+
+/**
+ * Creates `name` on the same server and marks it disposable. A database of
+ * that name left by an earlier run is dropped first, but only if it carries
+ * the disposable mark.
+ */
+async function recreateSiblingDatabase(
+  main: Sql,
+  mainConnectionString: string,
+  name: string,
+): Promise<string> {
+  const url = connectionStringForDatabase(mainConnectionString, name);
+  const [existing] = await main<{ datname: string }[]>`
+    select datname from pg_database where datname = ${name}
+  `;
+
+  if (existing) {
+    const sibling = createBenchSqlClient(url, { max: 1 });
+
+    try {
+      await assertDisposableDatabase(sibling);
+    } finally {
+      await sibling.end({ timeout: 5 });
+    }
+
+    await main.unsafe(`drop database ${quoteIdentifier(name)} with (force)`);
+  }
+
+  await main.unsafe(`create database ${quoteIdentifier(name)}`);
+  await markDatabaseDisposable(main, name);
+
+  return url;
+}
+
+async function getDatabaseName(sql: Sql): Promise<string> {
+  const [row] = await sql<
+    { name: string }[]
+  >`select current_database() as name`;
+  return row!.name;
+}
+
+async function timed<T>(
+  log: (line: string) => void,
+  label: string,
+  run: () => Promise<T>,
+): Promise<T> {
+  const startedAt = performance.now();
+  const result = await run();
+  log(
+    `Seeded ${label} in ${((performance.now() - startedAt) / 1000).toFixed(1)} s`,
+  );
+  return result;
+}
+
+function quoteIdentifier(identifier: string): string {
+  return `"${identifier.replaceAll('"', '""')}"`;
+}
