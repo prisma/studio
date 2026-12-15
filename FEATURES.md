@@ -523,6 +523,7 @@ Matching substrings are highlighted in the grid, and timeout errors explain that
 ## SQL Editor Intelligence
 
 The SQL view uses a full CodeMirror editor with dialect-aware syntax highlighting and schema-aware autocomplete for schemas, tables, and columns.
+A new SQL tab opens empty with a `Write SQL...` placeholder and the cursor ready, so it shows no lint error before you type; a saved draft from an earlier visit is restored instead.
 Highlighting uses Prisma brand colours (cyan keywords, yellow strings, red literals, indigo types and built-ins) through per-theme `--code-*` tokens, so code stays legible in both light and dark mode.
 Autocomplete is built from live introspection metadata, so suggestions track the current database structure without manual refresh workflows.
 The active schema selector is also used as the default SQL namespace, so unqualified queries like `select * from order_items` run and lint against the selected schema instead of always resolving through `public`.

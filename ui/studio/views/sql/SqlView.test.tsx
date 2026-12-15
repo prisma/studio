@@ -217,7 +217,14 @@ function createDeferred<T>() {
   };
 }
 
-function createStudioMock(adapter: Adapter): {
+// A fresh SQL view opens empty, so tests that run a query without typing one
+// start from a saved draft.
+const SAVED_SQL_DRAFT = "select * from users";
+
+function createStudioMock(
+  adapter: Adapter,
+  options?: { sqlDraft?: string },
+): {
   adapter: Adapter;
   getOrCreateRowsCollection: ReturnType<typeof vi.fn>;
   hasAiSql: boolean;
@@ -253,6 +260,13 @@ function createStudioMock(adapter: Adapter): {
     string,
     { aiPromptHistory?: string[]; id: string; queryText?: string }
   >();
+
+  if (options?.sqlDraft !== undefined) {
+    sqlEditorRows.set("sql-editor:draft", {
+      id: "sql-editor:draft",
+      queryText: options.sqlDraft,
+    });
+  }
   const sqlEditorStateCollection = {
     delete: vi.fn(),
     get: vi.fn((id: string) => sqlEditorRows.get(id)),
@@ -505,7 +519,7 @@ function sqlViewSuite({ strictMode }: { strictMode: boolean }) {
 
   it("hides SQL AI controls and visualization affordances without llm", async () => {
     const { adapter } = createAdapterMock();
-    const studio = createStudioMock(adapter);
+    const studio = createStudioMock(adapter, { sqlDraft: SAVED_SQL_DRAFT });
     useStudioMock.mockReturnValue(studio);
 
     const harness = renderSqlView();
@@ -925,7 +939,7 @@ function sqlViewSuite({ strictMode }: { strictMode: boolean }) {
       );
     });
 
-    expect(editor.value).toBe("select * from ");
+    expect(editor.value).toBe("");
     expect(rawSpy).not.toHaveBeenCalled();
     expect(sqlLintMock).toHaveBeenCalledTimes(2);
     expect(llmMock).toHaveBeenCalledTimes(2);
@@ -1261,7 +1275,9 @@ function sqlViewSuite({ strictMode }: { strictMode: boolean }) {
       return pendingExecution.promise;
     };
     const { adapter } = createAdapterMock({ raw });
-    useStudioMock.mockReturnValue(createStudioMock(adapter));
+    useStudioMock.mockReturnValue(
+      createStudioMock(adapter, { sqlDraft: SAVED_SQL_DRAFT }),
+    );
 
     const harness = renderSqlView();
     const runButton = [...harness.container.querySelectorAll("button")].find(
@@ -1691,7 +1707,7 @@ function sqlViewSuite({ strictMode }: { strictMode: boolean }) {
 
   it("renders an in-grid graph action and swaps it for a chart after generation", async () => {
     const { adapter } = createAdapterMock();
-    const studio = createStudioMock(adapter);
+    const studio = createStudioMock(adapter, { sqlDraft: SAVED_SQL_DRAFT });
     const llmMock = vi.fn<(request: StudioLlmRequest) => Promise<string>>(() =>
       Promise.resolve(
         JSON.stringify({
@@ -1828,7 +1844,7 @@ function sqlViewSuite({ strictMode }: { strictMode: boolean }) {
       return await secondQueryDeferred.promise;
     };
     const { adapter } = createAdapterMock({ raw });
-    const studio = createStudioMock(adapter);
+    const studio = createStudioMock(adapter, { sqlDraft: SAVED_SQL_DRAFT });
     studio.llm = vi.fn(() =>
       Promise.resolve(
         JSON.stringify({
@@ -1934,7 +1950,7 @@ function sqlViewSuite({ strictMode }: { strictMode: boolean }) {
 
   it("executes SQL and renders rows in read-only DataGrid mode", async () => {
     const { adapter, rawSpy } = createAdapterMock();
-    const studio = createStudioMock(adapter);
+    const studio = createStudioMock(adapter, { sqlDraft: SAVED_SQL_DRAFT });
     useStudioMock.mockReturnValue(studio);
 
     const harness = renderSqlView();
@@ -1958,7 +1974,7 @@ function sqlViewSuite({ strictMode }: { strictMode: boolean }) {
     });
 
     expect(rawSpy).toHaveBeenCalledWith(
-      { schema: "public", sql: "select * from" },
+      { schema: "public", sql: SAVED_SQL_DRAFT },
       expect.any(Object),
     );
     const [firstRawCallArgs] = rawSpy.mock.calls;
@@ -2010,7 +2026,7 @@ function sqlViewSuite({ strictMode }: { strictMode: boolean }) {
         ]);
       },
     });
-    const studio = createStudioMock(adapter);
+    const studio = createStudioMock(adapter, { sqlDraft: SAVED_SQL_DRAFT });
     useStudioMock.mockReturnValue(studio);
 
     const harness = renderSqlView();
@@ -2062,8 +2078,8 @@ function sqlViewSuite({ strictMode }: { strictMode: boolean }) {
     expect(mockEditorFocus).toHaveBeenCalledTimes(strictMode ? 2 : 1);
     expect(mockEditorDispatch).toHaveBeenCalledWith({
       selection: {
-        anchor: "select * from ".length,
-        head: "select * from ".length,
+        anchor: 0,
+        head: 0,
       },
     });
 
@@ -2084,7 +2100,9 @@ function sqlViewSuite({ strictMode }: { strictMode: boolean }) {
 
   it("keeps the SQL editor at its set height before and after running a query", async () => {
     const { adapter } = createAdapterMock();
-    useStudioMock.mockReturnValue(createStudioMock(adapter));
+    useStudioMock.mockReturnValue(
+      createStudioMock(adapter, { sqlDraft: SAVED_SQL_DRAFT }),
+    );
 
     const harness = renderSqlView();
     const getPanel = () =>
@@ -2140,7 +2158,7 @@ function sqlViewSuite({ strictMode }: { strictMode: boolean }) {
       });
     };
     const { adapter } = createAdapterMock({ raw });
-    const studio = createStudioMock(adapter);
+    const studio = createStudioMock(adapter, { sqlDraft: SAVED_SQL_DRAFT });
     useStudioMock.mockReturnValue(studio);
 
     const harness = renderSqlView();
@@ -2281,7 +2299,7 @@ select 2 as two;`;
       throw new Error("SQL editor not rendered");
     }
 
-    expect(editorInFirstRender.value).toBe("select * from ");
+    expect(editorInFirstRender.value).toBe("");
 
     act(() => {
       mockCodeMirrorOnChange?.("select * from public.team_members;");
@@ -2435,7 +2453,9 @@ describe.each([{ strictMode: false }, { strictMode: true }])(
 describe("SqlView under React.StrictMode", () => {
   it("completes SQL runs when rendered under React StrictMode", async () => {
     const { adapter, rawSpy } = createAdapterMock();
-    useStudioMock.mockReturnValue(createStudioMock(adapter));
+    useStudioMock.mockReturnValue(
+      createStudioMock(adapter, { sqlDraft: SAVED_SQL_DRAFT }),
+    );
 
     const harness = renderSqlView({ strictMode: true });
 
@@ -2492,7 +2512,9 @@ describe("SqlView under React.StrictMode", () => {
       ];
     };
     const { adapter } = createAdapterMock({ raw });
-    useStudioMock.mockReturnValue(createStudioMock(adapter));
+    useStudioMock.mockReturnValue(
+      createStudioMock(adapter, { sqlDraft: SAVED_SQL_DRAFT }),
+    );
 
     const harness = renderSqlView({ strictMode: true });
     const findButton = (label: string) =>
@@ -2544,7 +2566,9 @@ describe("SqlView under React.StrictMode", () => {
       return pendingExecution.promise;
     };
     const { adapter } = createAdapterMock({ raw });
-    useStudioMock.mockReturnValue(createStudioMock(adapter));
+    useStudioMock.mockReturnValue(
+      createStudioMock(adapter, { sqlDraft: SAVED_SQL_DRAFT }),
+    );
 
     const harness = renderSqlView({ strictMode: true });
     const runButton = [...harness.container.querySelectorAll("button")].find(

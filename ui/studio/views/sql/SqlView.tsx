@@ -91,7 +91,7 @@ type SqlGridRow = Record<string, unknown> & {
   __ps_rowid: string;
 };
 
-const DEFAULT_SQL = "select * from ";
+const DEFAULT_SQL = "";
 const DEFAULT_AI_PROMPT_PLACEHOLDER = "Generate SQL with AI ...";
 const MAX_AI_PROMPT_HISTORY_ITEMS = 20;
 const SQL_EDITOR_DRAFT_ID = "sql-editor:draft";
