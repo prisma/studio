@@ -16,13 +16,16 @@ import {
   type BenchTarget,
   type TargetSession,
 } from "../types";
-import { buildPackage, bundleHostApp } from "./build";
+import { assertBenchBuild, buildPackage, bundleHostApp } from "./build";
 import { startHost } from "./host";
 
 type PostgresJsModule = typeof import("../../../data/postgresjs/index");
 type BffModule = typeof import("../../../data/bff/index");
 
-/** Connections each BFF request can use at the same time, per database. */
+/**
+ * Connections per database. The host runs one request fewer at a time, so
+ * a connection is always free for Studio's executor to cancel a query.
+ */
 export const HOST_POOL_SIZE = 10;
 
 export interface LocalTargetOptions {
@@ -50,15 +53,14 @@ async function startLocalTarget(
 ): Promise<TargetSession> {
   const { repoRoot } = options;
 
-  if (!options.skipBuild) {
+  if (options.skipBuild) {
+    await assertBenchBuild(repoRoot);
+  } else {
     await buildPackage(repoRoot, log);
   }
 
   log("bundling the benchmark page from dist/ (minified, React production)");
-  const build = await bundleHostApp({
-    outDir: resolve(repoRoot, "node_modules/.cache/studio-bench/ui-build"),
-    repoRoot,
-  });
+  const build = await bundleHostApp({ repoRoot });
   // The executor and error serializer users install, not the source files.
   const { createPostgresJSExecutor } = (await import(
     pathToFileURL(resolve(build.distDir, "data/postgresjs/index.js")).href
@@ -78,13 +80,23 @@ async function startLocalTarget(
       return [database, createPostgresJSExecutor(client)] as const;
     }),
   );
-  const host = await startHost({
-    assets: build.assets,
-    executors,
-    renderHtml: renderHostHtml,
-    serializeError,
-    token: randomBytes(24).toString("base64url"),
-  });
+  const closeClients = () =>
+    Promise.all(clients.map((client) => client.end({ timeout: 5 })));
+  let host: Awaited<ReturnType<typeof startHost>>;
+
+  try {
+    host = await startHost({
+      assets: build.assets,
+      executors,
+      maxConcurrentQueries: HOST_POOL_SIZE - 1,
+      renderHtml: renderHostHtml,
+      serializeError,
+      token: randomBytes(24).toString("base64url"),
+    });
+  } catch (error: unknown) {
+    await closeClients();
+    throw error;
+  }
 
   log(`serving the production build at ${host.url}`);
 
@@ -98,7 +110,7 @@ async function startLocalTarget(
     newContext: (browser) => browser.newContext({ viewport: BENCH_VIEWPORT }),
     async stop() {
       await host.close();
-      await Promise.all(clients.map((client) => client.end({ timeout: 5 })));
+      await closeClients();
     },
   };
 }

@@ -15,9 +15,10 @@ import type { BenchTarget, TableRef, TargetSession } from "../types";
 import { createLocalTarget } from "./index";
 
 const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
+// It builds the package and starts Chromium, so it is a heavy local suite.
 const canRun =
+  process.env.STUDIO_INCLUDE_HEAVY_LOCAL_TESTS === "1" &&
   isBenchDependencyInstalled("embedded-postgres") &&
-  existsSync(`${repoRoot}dist/ui/index.js`) &&
   existsSync(chromium.executablePath());
 
 const table: TableRef = {
@@ -28,10 +29,10 @@ const table: TableRef = {
 };
 
 /**
- * The local target end to end: Studio's production build from `dist/`,
- * served by the benchmark host, in Chromium, against a real PostgreSQL
- * server. Skipped until `pnpm bench:install` and `pnpm build` have run and
- * Playwright's Chromium is installed.
+ * The local target end to end: `pnpm build` as the benchmark runs it, the page
+ * bundled from `dist/`, served by the benchmark host, in Chromium, against a
+ * real PostgreSQL server. Runs with `STUDIO_INCLUDE_HEAVY_LOCAL_TESTS=1` once
+ * `pnpm bench:install` has run and Playwright's Chromium is installed.
  */
 describe.skipIf(!canRun)("local target on PostgreSQL", () => {
   let database: BenchDatabase;
@@ -56,11 +57,10 @@ describe.skipIf(!canRun)("local target on PostgreSQL", () => {
         manyTables: database.connectionString,
       },
       repoRoot,
-      skipBuild: true,
     });
     session = await target.start({ log: (line) => logLines.push(line) });
     browser = await chromium.launch();
-  }, 120_000);
+  }, 300_000);
 
   afterAll(async () => {
     await browser?.close();

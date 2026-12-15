@@ -3,9 +3,10 @@
  *
  * It serves a production build of Studio and answers Studio's BFF requests
  * (`POST /api/query`) against real PostgreSQL databases. Unlike the repo demo
- * host, it runs requests concurrently (up to the connection pool size) and
- * cancels a query in PostgreSQL when the browser abandons its request, so a
- * benchmark is never stuck behind a query nobody waits for.
+ * host, it runs requests concurrently and cancels a query in PostgreSQL when
+ * the browser abandons its request, so a benchmark is never stuck behind a
+ * query nobody waits for. Studio's executor sends the cancel through the same
+ * connection pool, so `maxConcurrentQueries` must stay below the pool size.
  *
  * It listens on 127.0.0.1 only and accepts BFF requests only from its own page:
  * the request must carry the per-run token from the HTML, have a JSON content
@@ -17,6 +18,7 @@ import {
   type ServerResponse,
 } from "node:http";
 import type { AddressInfo } from "node:net";
+import type { Duplex } from "node:stream";
 
 import type { Executor } from "../../../data/executor";
 import type { Query } from "../../../data/query";
@@ -38,6 +40,11 @@ export interface HostOptions {
   renderHtml(token: string): string;
   serializeError: (error: unknown) => unknown;
   token: string;
+  /**
+   * BFF requests that run at the same time per database; the rest wait. Keep
+   * it below the executor's pool size, so a connection stays free to cancel.
+   */
+  maxConcurrentQueries: number;
   maxBodyBytes?: number;
 }
 
@@ -71,6 +78,10 @@ export async function startHost(options: HostOptions): Promise<RunningHost> {
   const server = createServer((request, response) => {
     void handler.handle(request, response);
   });
+  // Without these listeners Node drops the connection without an answer.
+  server.on("connect", (_request, socket: Duplex) =>
+    refuse(socket, "405 Method Not Allowed"),
+  );
 
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
@@ -106,6 +117,48 @@ export function createHostHandler(
     requests: 0,
   };
   let running = 0;
+  const slotsByDatabase = new Map<
+    string,
+    { running: number; waiting: Array<() => void> }
+  >();
+
+  /** Waits for a free slot; resolves false if the browser leaves first. */
+  function acquireSlot(
+    database: string,
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    const slots = slotsByDatabase.get(database) ?? { running: 0, waiting: [] };
+    slotsByDatabase.set(database, slots);
+
+    if (signal.aborted) {
+      return Promise.resolve(false);
+    }
+
+    if (slots.running < options.maxConcurrentQueries) {
+      slots.running += 1;
+      return Promise.resolve(true);
+    }
+
+    return new Promise((resolve) => {
+      const grant = () => {
+        signal.removeEventListener("abort", leave);
+        slots.running += 1;
+        resolve(true);
+      };
+      const leave = () => {
+        slots.waiting.splice(slots.waiting.indexOf(grant), 1);
+        resolve(false);
+      };
+      slots.waiting.push(grant);
+      signal.addEventListener("abort", leave, { once: true });
+    });
+  }
+
+  function releaseSlot(database: string): void {
+    const slots = slotsByDatabase.get(database)!;
+    slots.running -= 1;
+    slots.waiting.shift()?.();
+  }
 
   async function handle(
     request: IncomingMessage,
@@ -116,7 +169,13 @@ export function createHostHandler(
         throw new HttpError(403, "Unknown host");
       }
 
-      const url = new URL(request.url ?? "/", "http://host.invalid");
+      let url: URL;
+
+      try {
+        url = new URL(request.url ?? "/", "http://host.invalid");
+      } catch {
+        throw new HttpError(400, "Bad Request");
+      }
 
       if (url.pathname === "/api/query") {
         await handleQuery(request, response, url);
@@ -183,22 +242,31 @@ export function createHostHandler(
       throw new HttpError(415, "Expected application/json");
     }
 
-    const executor = options.executors.get(url.searchParams.get("db") ?? "");
+    const database = url.searchParams.get("db") ?? "";
+    const executor = options.executors.get(database);
 
     if (!executor) {
       throw new HttpError(404, "Unknown database");
     }
 
-    const payload = parsePayload(await readBody(request, maxBodyBytes));
+    // Listen before reading the body, so a browser that leaves at any point
+    // cancels the request.
     const abortController = new AbortController();
-    response.on("close", () => {
+    const { signal } = abortController;
+    response.once("close", () => {
       if (!response.writableFinished) {
         stats.abortedRequests += 1;
         abortController.abort();
       }
     });
 
+    const payload = parsePayload(await readBody(request, maxBodyBytes));
     stats.requests += 1;
+
+    if (!(await acquireSlot(database, signal))) {
+      return;
+    }
+
     running += 1;
     stats.maxConcurrentRequests = Math.max(
       stats.maxConcurrentRequests,
@@ -206,18 +274,34 @@ export function createHostHandler(
     );
 
     try {
-      const result = await runProcedure(
-        executor,
-        payload,
-        abortController.signal,
-        options.serializeError,
-      );
+      let result: unknown;
 
-      if (!abortController.signal.aborted) {
+      try {
+        result = await runProcedure(
+          executor,
+          payload,
+          signal,
+          options.serializeError,
+        );
+      } catch (error: unknown) {
+        if (error instanceof HttpError) {
+          throw error;
+        }
+
+        // Studio's BFF contract: errors are answers, not HTTP failures.
+        const serialized = options.serializeError(error);
+        result =
+          payload.procedure === "sequence"
+            ? [[serialized]]
+            : [serialized, null];
+      }
+
+      if (!signal.aborted) {
         send(response, 200, "application/json", JSON.stringify(result));
       }
     } finally {
       running -= 1;
+      releaseSlot(database);
     }
   }
 
@@ -358,6 +442,12 @@ function readBody(request: IncomingMessage, maxBytes: number): Promise<string> {
     request.once("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
     request.once("error", reject);
   });
+}
+
+function refuse(socket: Duplex, status: string): void {
+  socket.end(
+    `HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`,
+  );
 }
 
 function send(

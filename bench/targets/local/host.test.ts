@@ -1,10 +1,18 @@
-import { request as httpRequest } from "node:http";
+import { EventEmitter } from "node:events";
+import {
+  type IncomingMessage,
+  request as httpRequest,
+  type ServerResponse,
+} from "node:http";
+import { connect } from "node:net";
+import { PassThrough } from "node:stream";
 
 import { afterEach, describe, expect, it } from "vitest";
 
 import type { Executor } from "../../../data/executor";
 import {
   BENCH_TOKEN_HEADER,
+  createHostHandler,
   type HostOptions,
   type RunningHost,
   startHost,
@@ -39,6 +47,7 @@ async function start(overrides: Partial<HostOptions> = {}) {
     ]),
     executors: new Map([["main", okExecutor]]),
     maxBodyBytes: 1024,
+    maxConcurrentQueries: 8,
     renderHtml: (token) =>
       `<meta name="studio-bench-token" content="${token}">`,
     serializeError: (error) => ({
@@ -72,6 +81,25 @@ function query(
   });
 }
 
+/** Sends raw bytes, so nothing normalises the request, and returns the status line. */
+function rawRequest(head: string): Promise<string> {
+  const { port } = new URL(host!.url);
+
+  return new Promise((resolve, reject) => {
+    const socket = connect(Number(port), "127.0.0.1");
+    let answer = "";
+    socket.setEncoding("utf8");
+    socket.on("data", (chunk: string) => (answer += chunk));
+    socket.once("close", () => resolve(answer.split("\r\n")[0] ?? ""));
+    socket.once("error", reject);
+    socket.end(`${head}\r\n\r\n`);
+  });
+}
+
+function hostHeader() {
+  return `Host: ${new URL(host!.url).host}\r\nConnection: close`;
+}
+
 const validQuery = {
   procedure: "query",
   query: { parameters: [], sql: "select 1" },
@@ -90,13 +118,48 @@ describe("benchmark host: pages and assets", () => {
     expect(script.headers.get("content-type")).toBe("application/javascript");
   });
 
-  it("answers unknown paths, traversal and other methods with 4xx", async () => {
+  it("answers unknown paths and other methods with 4xx", async () => {
     await start();
 
     expect((await fetch(`${host!.url}/missing.js`)).status).toBe(404);
-    expect((await fetch(`${host!.url}/../package.json`)).status).toBe(404);
-    expect((await fetch(`${host!.url}/%2e%2e/package.json`)).status).toBe(404);
     expect((await fetch(`${host!.url}/`, { method: "POST" })).status).toBe(405);
+  });
+
+  it.each([
+    "/../package.json",
+    "/%2e%2e/package.json",
+    "/..%2fpackage.json",
+    "/..\\package.json",
+    "/app.js/../../package.json",
+  ])("serves nothing outside its assets for %s", async (path) => {
+    await start();
+
+    expect(await rawRequest(`GET ${path} HTTP/1.1\r\n${hostHeader()}`)).toBe(
+      "HTTP/1.1 404 Not Found",
+    );
+  });
+
+  it("answers an upgrade request as a plain request", async () => {
+    await start();
+
+    expect(
+      await rawRequest(
+        `GET / HTTP/1.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nHost: ${new URL(host!.url).host}`,
+      ),
+    ).toBe("HTTP/1.1 200 OK");
+  });
+
+  it.each([
+    ["a malformed path", "GET //[ HTTP/1.1"],
+    ["a malformed absolute URL", "GET http://[ HTTP/1.1"],
+    ["CONNECT", "CONNECT 127.0.0.1:443 HTTP/1.1"],
+    ["a line that is not HTTP", "HELLO"],
+  ])("answers %s with 4xx", async (_name, requestLine) => {
+    await start();
+
+    expect(await rawRequest(`${requestLine}\r\n${hostHeader()}`)).toMatch(
+      /^HTTP\/1\.1 4\d\d /,
+    );
   });
 
   it("refuses a request that names another host", async () => {
@@ -233,6 +296,27 @@ describe("benchmark host: /api/query input checks", () => {
     expect(await response.json()).toEqual([null, [{ sql: "select 1" }]]);
   });
 
+  it("returns an executor that throws as a serialized error, not a 500", async () => {
+    await start({
+      executors: new Map([
+        [
+          "main",
+          {
+            execute: () => Promise.reject(new Error("connection lost")),
+          } as Executor,
+        ],
+      ]),
+    });
+
+    const response = await query(validQuery);
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual([
+      { message: "connection lost", name: "Error" },
+      null,
+    ]);
+  });
+
   it("returns a query error as a serialized error, not an HTTP error", async () => {
     await start({
       executors: new Map([
@@ -310,5 +394,121 @@ describe("benchmark host: concurrency and cancellation", () => {
     expect(signal.aborted).toBe(true);
     expect(await pending).toBe("client aborted");
     expect(host!.stats().abortedRequests).toBe(1);
+  });
+
+  it("runs at most maxConcurrentQueries per database, so one connection stays free to cancel", async () => {
+    const gate = deferred<void>();
+    let started = 0;
+    const twoStarted = deferred<void>();
+    const executor: Executor = {
+      async execute() {
+        started += 1;
+        if (started === 2) twoStarted.resolve();
+        await gate.promise;
+        return [null, []] as never;
+      },
+    };
+    await start({
+      executors: new Map([["main", executor]]),
+      maxConcurrentQueries: 2,
+    });
+
+    const requests = [query(validQuery), query(validQuery), query(validQuery)];
+    await twoStarted.promise;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(started).toBe(2);
+
+    gate.resolve();
+    expect(
+      (await Promise.all(requests)).map((answer) => answer.status),
+    ).toEqual([200, 200, 200]);
+    expect(started).toBe(3);
+    expect(host!.stats().maxConcurrentRequests).toBe(2);
+  });
+
+  it("never runs a waiting request the browser abandoned", async () => {
+    const gate = deferred<void>();
+    const firstStarted = deferred<void>();
+    let started = 0;
+    const executor: Executor = {
+      async execute() {
+        started += 1;
+        firstStarted.resolve();
+        await gate.promise;
+        return [null, []] as never;
+      },
+    };
+    await start({
+      executors: new Map([["main", executor]]),
+      maxConcurrentQueries: 1,
+    });
+
+    const first = query(validQuery);
+    await firstStarted.promise;
+    const controller = new AbortController();
+    const waiting = query(validQuery, { signal: controller.signal }).catch(
+      () => "abandoned",
+    );
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    controller.abort();
+    expect(await waiting).toBe("abandoned");
+    // The host learns of the abort when the connection closes.
+    while (host!.stats().abortedRequests < 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+
+    gate.resolve();
+    expect((await first).status).toBe(200);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(started).toBe(1);
+  });
+
+  it("does not run a query whose browser left while the body was arriving", async () => {
+    let started = 0;
+    const handler = createHostHandler(
+      {
+        assets: new Map(),
+        executors: new Map([
+          [
+            "main",
+            {
+              execute: () => {
+                started += 1;
+                return Promise.resolve([null, []] as never);
+              },
+            },
+          ],
+        ]),
+        maxConcurrentQueries: 8,
+        renderHtml: () => "",
+        serializeError: (error) => error,
+        token: TOKEN,
+      },
+      new Set(["bench.test"]),
+    );
+    const request = Object.assign(new PassThrough(), {
+      headers: {
+        "content-type": "application/json",
+        host: "bench.test",
+        [BENCH_TOKEN_HEADER]: TOKEN,
+      },
+      method: "POST",
+      url: "/api/query?db=main",
+    }) as unknown as IncomingMessage;
+    const response = Object.assign(new EventEmitter(), {
+      destroy() {},
+      end() {},
+      headersSent: false,
+      writableFinished: false,
+      writeHead() {},
+    }) as unknown as ServerResponse;
+
+    const handled = handler.handle(request, response);
+    // The browser goes away, then the rest of the body arrives.
+    response.emit("close");
+    (request as unknown as PassThrough).end(JSON.stringify(validQuery));
+    await handled;
+
+    expect(started).toBe(0);
   });
 });

@@ -4,13 +4,22 @@
  * 1. `pnpm build` produces the published package in `dist/`, with `CI=true`
  *    as in the publish workflow (tsup compiles `process.env.NODE_ENV` from
  *    `CI`, and a local build would otherwise turn on development-only checks).
+ *    A stamp records that build, so `--skip-build` refuses any other `dist/`.
  * 2. esbuild bundles `client.tsx` the way a host application would: minified,
  *    React in production mode, code splitting on, no source maps. Studio's
  *    modules come from `dist/`, never from the source tree.
  */
 import { spawn } from "node:child_process";
-import { mkdir, readFile, rm, stat } from "node:fs/promises";
-import { extname, relative, resolve } from "node:path";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, extname, join, relative, resolve } from "node:path";
 import { brotliCompressSync, constants, gzipSync } from "node:zlib";
 
 import { build, type Metafile, type Plugin } from "esbuild";
@@ -51,6 +60,67 @@ export function getDistRedirects(repoRoot: string): Map<string, string> {
   ]);
 }
 
+/**
+ * The environment for `pnpm build`: `CI=true` as in the publish workflow, and
+ * only the variables the build needs, so none of the benchmark's own
+ * `STUDIO_BENCH_*` settings.
+ */
+export function benchBuildEnvironment(
+  env: NodeJS.ProcessEnv,
+): NodeJS.ProcessEnv {
+  const result: NodeJS.ProcessEnv = {};
+
+  for (const [name, value] of Object.entries(env)) {
+    if (value !== undefined && !name.startsWith("STUDIO_BENCH_")) {
+      result[name] = value;
+    }
+  }
+
+  return { ...result, CI: "true" };
+}
+
+function buildStampPath(repoRoot: string): string {
+  return resolve(repoRoot, "node_modules/.cache/studio-bench/build-stamp.json");
+}
+
+async function readPackageUiStat(repoRoot: string) {
+  const { mtimeMs, size } = await stat(resolve(repoRoot, "dist/ui/index.js"));
+  return { mtimeMs, size };
+}
+
+/** Records the `dist/` that `buildPackage` just produced. */
+export async function writeBenchBuildStamp(repoRoot: string): Promise<void> {
+  const path = buildStampPath(repoRoot);
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, JSON.stringify(await readPackageUiStat(repoRoot)));
+}
+
+/**
+ * Fails unless `dist/` is the one `buildPackage` produced. A plain
+ * `pnpm build` compiles development-only checks into Studio, so measuring
+ * its output would not measure what users get.
+ */
+export async function assertBenchBuild(repoRoot: string): Promise<void> {
+  const [stamp, current] = await Promise.all([
+    readFile(buildStampPath(repoRoot), "utf8").then(
+      (text) => JSON.parse(text) as { mtimeMs: number; size: number },
+      () => null,
+    ),
+    readPackageUiStat(repoRoot).catch(() => null),
+  ]);
+
+  if (
+    !stamp ||
+    !current ||
+    stamp.mtimeMs !== current.mtimeMs ||
+    stamp.size !== current.size
+  ) {
+    throw new Error(
+      "dist/ was not built by the benchmark (pnpm build with CI=true), or was rebuilt since. Run without --skip-build.",
+    );
+  }
+}
+
 export async function buildPackage(
   repoRoot: string,
   log: (line: string) => void,
@@ -59,7 +129,7 @@ export async function buildPackage(
   await new Promise<void>((resolvePromise, reject) => {
     const child = spawn("pnpm", ["build"], {
       cwd: repoRoot,
-      env: { ...process.env, CI: "true" },
+      env: benchBuildEnvironment(process.env),
       stdio: ["ignore", "pipe", "pipe"],
     });
     let output = "";
@@ -76,13 +146,29 @@ export async function buildPackage(
       }
     });
   });
+  await writeBenchBuildStamp(repoRoot);
 }
 
+/**
+ * Bundles the benchmark page in a fresh temporary folder, reads the files into
+ * memory and deletes the folder, so concurrent runs never share files.
+ */
 export async function bundleHostApp(options: {
-  outDir: string;
   repoRoot: string;
 }): Promise<LocalBuild> {
-  const { outDir, repoRoot } = options;
+  const outDir = await mkdtemp(join(tmpdir(), "studio-bench-ui-"));
+
+  try {
+    return await bundleInto(outDir, options.repoRoot);
+  } finally {
+    await rm(outDir, { force: true, recursive: true });
+  }
+}
+
+async function bundleInto(
+  outDir: string,
+  repoRoot: string,
+): Promise<LocalBuild> {
   const distDir = resolve(repoRoot, "dist");
   const redirects = getDistRedirects(repoRoot);
 
@@ -93,9 +179,6 @@ export async function bundleHostApp(options: {
       );
     });
   }
-
-  await rm(outDir, { force: true, recursive: true });
-  await mkdir(outDir, { recursive: true });
 
   const result = await build({
     absWorkingDir: repoRoot,

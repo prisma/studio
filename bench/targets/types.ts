@@ -12,8 +12,9 @@
  *   row). Studio-based targets share `createStudioDriver`; a different product
  *   brings its own driver.
  *
- * Credentials come only from environment variables. A target must never put
- * them in `label`, in `describe()`, in a log line or in a results file.
+ * Credentials come only from environment variables (named `STUDIO_BENCH_*`).
+ * A target must never put them in `label`, `diagnostics()`, a log line, the
+ * page or a results file.
  */
 import type { Browser, BrowserContext, Locator, Page } from "playwright";
 

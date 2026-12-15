@@ -26,8 +26,12 @@ describe.skipIf(!isBenchDependencyInstalled("embedded-postgres"))(
     let admin: Sql;
     let host: RunningHost;
 
-    const runQuery = (sql: string, signal?: AbortSignal) =>
-      fetch(`${host.url}/api/query?db=main`, {
+    const runQuery = (
+      sql: string,
+      signal?: AbortSignal,
+      target: RunningHost = host,
+    ) =>
+      fetch(`${target.url}/api/query?db=main`, {
         body: JSON.stringify({
           procedure: "query",
           query: { parameters: [], sql },
@@ -66,6 +70,7 @@ describe.skipIf(!isBenchDependencyInstalled("embedded-postgres"))(
       host = await startHost({
         assets: new Map(),
         executors: new Map([["main", createPostgresJSExecutor(client)]]),
+        maxConcurrentQueries: 3,
         renderHtml: () => "",
         serializeError,
         token,
@@ -122,5 +127,48 @@ describe.skipIf(!isBenchDependencyInstalled("embedded-postgres"))(
       ).toBe(true);
       expect(host.stats().abortedRequests).toBeGreaterThanOrEqual(1);
     });
+
+    it("still cancels when every request slot is busy", async () => {
+      expect(
+        await waitFor(async () => (await activeSleeps()) === 0, 5_000),
+      ).toBe(true);
+      // Studio's executor cancels through the same pool, so the host must
+      // keep a connection free for pg_cancel_backend.
+      const pool = createBenchSqlClient(database.connectionString, { max: 3 });
+      const smallHost = await startHost({
+        assets: new Map(),
+        executors: new Map([["main", createPostgresJSExecutor(pool)]]),
+        maxConcurrentQueries: 2,
+        renderHtml: () => "",
+        serializeError,
+        token,
+      });
+
+      try {
+        const controllers = [0, 1, 2].map(() => new AbortController());
+        const requests = controllers.map((controller) =>
+          runQuery("select pg_sleep(30)", controller.signal, smallHost).catch(
+            () => "abandoned",
+          ),
+        );
+        expect(
+          await waitFor(async () => (await activeSleeps()) >= 2, 5_000),
+        ).toBe(true);
+
+        for (const controller of controllers) controller.abort();
+
+        expect(await Promise.all(requests)).toEqual([
+          "abandoned",
+          "abandoned",
+          "abandoned",
+        ]);
+        expect(
+          await waitFor(async () => (await activeSleeps()) === 0, 3_000),
+        ).toBe(true);
+      } finally {
+        await smallHost.close();
+        await pool.end({ timeout: 5 });
+      }
+    }, 30_000);
   },
 );
