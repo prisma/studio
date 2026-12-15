@@ -76,9 +76,6 @@ export async function loadEmbeddedPostgres(): Promise<EmbeddedPostgresConstructo
 
 export interface DuckDBConnection {
   run(sql: string): Promise<unknown>;
-  runAndReadAll(sql: string): Promise<{
-    getRowObjectsJson(): Record<string, unknown>[];
-  }>;
   closeSync(): void;
 }
 

@@ -104,7 +104,7 @@ function formatDataset(dataset: BenchResults["datasets"][number]): string {
       ? `${formatValue(dataset.rows, "count")} rows`
       : null,
     dataset.tables !== undefined
-      ? `${formatValue(dataset.tables, "count")} tables`
+      ? `${formatValue(dataset.tables, "count")} ${dataset.tables === 1 ? "table" : "tables"}`
       : null,
     dataset.scale !== undefined ? `scale ${dataset.scale}` : null,
     dataset.source ?? null,

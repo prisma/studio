@@ -31,6 +31,22 @@ describe("formatSummary", () => {
       "data.page.first.rows5m  error: search timed out",
     );
   });
+
+  it("lists each dataset with its table count, singular for one table", () => {
+    const summary = formatSummary(
+      createSampleResults({
+        datasets: [
+          { name: "rows5m", rows: 5_000_000, tables: 1 },
+          { name: "tables1500", tables: 1_500, source: "1,500 tables" },
+        ],
+        metrics: [],
+      }),
+    );
+
+    expect(summary).toContain(
+      "Datasets: rows5m (5,000,000 rows, 1 table); tables1500 (1,500 tables, 1,500 tables)",
+    );
+  });
 });
 
 describe("formatValue", () => {

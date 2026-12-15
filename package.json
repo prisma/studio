@@ -152,8 +152,6 @@
     }
   },
   "scripts": {
-    "bench": "pnpm bench:data",
-    "bench:data": "pnpm bench:install && bun bench/data/run.ts",
     "bench:install": "pnpm --dir bench install --frozen-lockfile",
     "build": "NODE_OPTIONS=--max-old-space-size=8192 tsup && node scripts/build-schema-app.mjs",
     "build:deploy": "rm -rf deploy && bun demo/ppg-dev/build-compute.ts deploy",
