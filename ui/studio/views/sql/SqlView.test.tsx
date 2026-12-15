@@ -888,7 +888,7 @@ function sqlViewSuite({ strictMode }: { strictMode: boolean }) {
       },
       sqlLint: sqlLintMock,
     });
-    const studio = createStudioMock(adapter);
+    const studio = createStudioMock(adapter, { sqlDraft: SAVED_SQL_DRAFT });
     const llmMock = vi
       .fn<(request: StudioLlmRequest) => Promise<string>>()
       .mockResolvedValueOnce(
@@ -939,7 +939,7 @@ function sqlViewSuite({ strictMode }: { strictMode: boolean }) {
       );
     });
 
-    expect(editor.value).toBe("");
+    expect(editor.value).toBe(SAVED_SQL_DRAFT);
     expect(rawSpy).not.toHaveBeenCalled();
     expect(sqlLintMock).toHaveBeenCalledTimes(2);
     expect(llmMock).toHaveBeenCalledTimes(2);
@@ -2068,7 +2068,7 @@ function sqlViewSuite({ strictMode }: { strictMode: boolean }) {
 
   it("focuses the SQL editor and places cursor at end on mount", () => {
     const { adapter } = createAdapterMock();
-    const studio = createStudioMock(adapter);
+    const studio = createStudioMock(adapter, { sqlDraft: SAVED_SQL_DRAFT });
     useStudioMock.mockReturnValue(studio);
 
     const harness = renderSqlView();
@@ -2078,10 +2078,43 @@ function sqlViewSuite({ strictMode }: { strictMode: boolean }) {
     expect(mockEditorFocus).toHaveBeenCalledTimes(strictMode ? 2 : 1);
     expect(mockEditorDispatch).toHaveBeenCalledWith({
       selection: {
-        anchor: 0,
-        head: 0,
+        anchor: SAVED_SQL_DRAFT.length,
+        head: SAVED_SQL_DRAFT.length,
       },
     });
+
+    harness.cleanup();
+  });
+
+  it("opens empty with Run SQL disabled when there is no saved draft", () => {
+    const { adapter, rawSpy } = createAdapterMock();
+    const studio = createStudioMock(adapter);
+    useStudioMock.mockReturnValue(studio);
+
+    const harness = renderSqlView();
+    const editor = harness.container.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="SQL editor"]',
+    );
+    const runButton = [...harness.container.querySelectorAll("button")].find(
+      (button) => button.textContent?.includes("Run SQL"),
+    );
+
+    if (!editor || !runButton) {
+      throw new Error("SQL view controls not rendered");
+    }
+
+    expect(editor.value).toBe("");
+    expect(runButton.disabled).toBe(true);
+    expect(mockEditorFocus).toHaveBeenCalled();
+    expect(mockEditorDispatch).toHaveBeenCalledWith({
+      selection: { anchor: 0, head: 0 },
+    });
+
+    act(() => {
+      runButton.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+
+    expect(rawSpy).not.toHaveBeenCalled();
 
     harness.cleanup();
   });

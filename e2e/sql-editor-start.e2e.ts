@@ -6,9 +6,9 @@
  * marker before the user typed anything. A fresh tab now opens empty with a
  * placeholder.
  *
- * By default this starts its own `pnpm demo:ppg` on a free port. Set
- * STUDIO_E2E_URL (e.g. http://localhost:4321) to run against a demo that is
- * already running.
+ * This runs against the Postgres demo and the SQLite demo, starting each on a
+ * free port. Set STUDIO_E2E_URL and STUDIO_SQLITE_E2E_URL to run against demos
+ * that are already running instead, for example ones built from `main`.
  *
  * First run on a new machine: `pnpm exec playwright install chromium`.
  */
@@ -23,18 +23,21 @@ const LINT_TIMEOUT_MS = 15_000;
 
 const LINT_ERROR_SELECTOR = ".cm-lintRange-error, .cm-lint-marker-error";
 
+const DATABASES = [
+  { envUrl: process.env.STUDIO_E2E_URL, name: "Postgres", script: "demo:ppg" },
+  {
+    envUrl: process.env.STUDIO_SQLITE_E2E_URL,
+    name: "SQLite",
+    script: "demo:sqlite",
+  },
+];
+
 let browser: Browser;
-let demo: RunningDemo | undefined;
-let url = process.env.STUDIO_E2E_URL ?? "";
 let page: Page | undefined;
 
 beforeAll(async () => {
-  if (!url) {
-    demo = await startDemo();
-    url = demo.url;
-  }
   browser = await chromium.launch();
-}, DEMO_START_TIMEOUT_MS + 30_000);
+});
 
 afterEach(async () => {
   await page?.context().close();
@@ -43,10 +46,9 @@ afterEach(async () => {
 
 afterAll(async () => {
   await browser?.close();
-  demo?.stop();
 });
 
-async function openFreshSqlView(): Promise<Page> {
+async function openFreshSqlView(url: string): Promise<Page> {
   // A new context has empty localStorage, so there is no saved SQL draft.
   const context = await browser.newContext({
     viewport: { height: 900, width: 1440 },
@@ -58,9 +60,23 @@ async function openFreshSqlView(): Promise<Page> {
   return nextPage;
 }
 
-describe("a fresh SQL tab", () => {
+describe.each(DATABASES)("a fresh SQL tab on $name", (database) => {
+  let demo: RunningDemo | undefined;
+  let url = database.envUrl ?? "";
+
+  beforeAll(async () => {
+    if (!url) {
+      demo = await startDemo({}, { script: database.script });
+      url = demo.url;
+    }
+  }, DEMO_START_TIMEOUT_MS + 30_000);
+
+  afterAll(() => {
+    demo?.stop();
+  });
+
   it("opens empty with a placeholder and no lint error", async () => {
-    const sqlPage = await openFreshSqlView();
+    const sqlPage = await openFreshSqlView(url);
     const editor = sqlPage.locator(".cm-content");
 
     await sqlPage.waitForTimeout(LINT_SETTLE_MS);
@@ -74,18 +90,31 @@ describe("a fresh SQL tab", () => {
       "Write SQL...",
     );
 
+    // There is nothing to run yet.
+    expect(
+      await sqlPage.getByRole("button", { name: "Run SQL" }).isDisabled(),
+    ).toBe(true);
+
     // The editor still has focus, so the user can start typing right away.
     expect(
       await editor.evaluate((element) =>
         element.contains(document.activeElement),
       ),
     ).toBe(true);
+
+    // The run shortcut on the empty editor runs nothing and shows no error.
+    await sqlPage.keyboard.press("ControlOrMeta+Enter");
+    await sqlPage.waitForTimeout(1_000);
+    expect(await sqlPage.getByText("No results yet").count()).toBe(1);
+    expect(await sqlPage.getByTestId("sql-feedback-panel").innerText()).toBe(
+      "",
+    );
   });
 
   it("still flags an incomplete query once the user types one", async () => {
     // Shows the linter is live in this demo, so the check above is not
     // passing only because linting never ran.
-    const sqlPage = await openFreshSqlView();
+    const sqlPage = await openFreshSqlView(url);
 
     await sqlPage.keyboard.type("select * from ");
 
@@ -93,5 +122,8 @@ describe("a fresh SQL tab", () => {
       .locator(LINT_ERROR_SELECTOR)
       .first()
       .waitFor({ timeout: LINT_TIMEOUT_MS });
+    expect(
+      await sqlPage.getByRole("button", { name: "Run SQL" }).isDisabled(),
+    ).toBe(false);
   });
 });
