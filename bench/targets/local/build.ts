@@ -1,0 +1,235 @@
+/**
+ * Production build for the local benchmark target.
+ *
+ * 1. `pnpm build` produces the published package in `dist/`, with `CI=true`
+ *    as in the publish workflow (tsup compiles `process.env.NODE_ENV` from
+ *    `CI`, and a local build would otherwise turn on development-only checks).
+ * 2. esbuild bundles `client.tsx` the way a host application would: minified,
+ *    React in production mode, code splitting on, no source maps. Studio's
+ *    modules come from `dist/`, never from the source tree.
+ */
+import { spawn } from "node:child_process";
+import { mkdir, readFile, rm, stat } from "node:fs/promises";
+import { extname, relative, resolve } from "node:path";
+import { brotliCompressSync, constants, gzipSync } from "node:zlib";
+
+import { build, type Metafile, type Plugin } from "esbuild";
+
+import type { BundleFile, BundleInfo } from "../types";
+import type { HostAsset } from "./host";
+
+export interface LocalBuild {
+  assets: Map<string, HostAsset>;
+  bundle: BundleInfo;
+  distDir: string;
+}
+
+const CONTENT_TYPES: Record<string, string> = {
+  ".css": "text/css; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".png": "image/png",
+  ".svg": "image/svg+xml",
+  ".ttf": "font/ttf",
+  ".woff": "font/woff",
+  ".woff2": "font/woff2",
+};
+
+/** Source entry points the client imports, and the dist file each maps to. */
+export function getDistRedirects(repoRoot: string): Map<string, string> {
+  return new Map([
+    [resolve(repoRoot, "ui/index"), resolve(repoRoot, "dist/ui/index.js")],
+    [resolve(repoRoot, "ui/index.css"), resolve(repoRoot, "dist/ui/index.css")],
+    [
+      resolve(repoRoot, "data/bff/index"),
+      resolve(repoRoot, "dist/data/bff/index.js"),
+    ],
+    [
+      resolve(repoRoot, "data/postgres-core/index"),
+      resolve(repoRoot, "dist/data/postgres-core/index.js"),
+    ],
+  ]);
+}
+
+export async function buildPackage(
+  repoRoot: string,
+  log: (line: string) => void,
+): Promise<void> {
+  log("building the package (pnpm build, CI=true as in the publish workflow)");
+  await new Promise<void>((resolvePromise, reject) => {
+    const child = spawn("pnpm", ["build"], {
+      cwd: repoRoot,
+      env: { ...process.env, CI: "true" },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let output = "";
+    child.stdout.on("data", (chunk: Buffer) => (output += chunk.toString()));
+    child.stderr.on("data", (chunk: Buffer) => (output += chunk.toString()));
+    child.once("error", reject);
+    child.once("exit", (code) => {
+      if (code === 0) {
+        resolvePromise();
+      } else {
+        reject(
+          new Error(`pnpm build failed (${code}):\n${output.slice(-4000)}`),
+        );
+      }
+    });
+  });
+}
+
+export async function bundleHostApp(options: {
+  outDir: string;
+  repoRoot: string;
+}): Promise<LocalBuild> {
+  const { outDir, repoRoot } = options;
+  const distDir = resolve(repoRoot, "dist");
+  const redirects = getDistRedirects(repoRoot);
+
+  for (const target of redirects.values()) {
+    await stat(target).catch(() => {
+      throw new Error(
+        `${relative(repoRoot, target)} is missing. Run without --skip-build.`,
+      );
+    });
+  }
+
+  await rm(outDir, { force: true, recursive: true });
+  await mkdir(outDir, { recursive: true });
+
+  const result = await build({
+    absWorkingDir: repoRoot,
+    bundle: true,
+    chunkNames: "chunks/[name]-[hash]",
+    define: { "process.env.NODE_ENV": '"production"' },
+    entryNames: "app",
+    entryPoints: [resolve(repoRoot, "bench/targets/local/client.tsx")],
+    format: "esm",
+    jsx: "automatic",
+    legalComments: "none",
+    loader: {
+      ".png": "file",
+      ".svg": "file",
+      ".ttf": "file",
+      ".woff": "file",
+      ".woff2": "file",
+    },
+    logLevel: "silent",
+    metafile: true,
+    minify: true,
+    outdir: outDir,
+    platform: "browser",
+    plugins: [redirectToDist(redirects)],
+    sourcemap: false,
+    splitting: true,
+    target: "es2022",
+    write: true,
+  });
+
+  assertBuiltFromDist(result.metafile, repoRoot);
+
+  const assets = new Map<string, HostAsset>();
+  const files: BundleFile[] = [];
+  const initialPaths = getInitialOutputs(result.metafile, repoRoot);
+
+  for (const outputPath of Object.keys(result.metafile.outputs)) {
+    const absolutePath = resolve(repoRoot, outputPath);
+    const requestPath = `/${relative(outDir, absolutePath).split("\\").join("/")}`;
+    const body = await readFile(absolutePath);
+    const extension = extname(absolutePath);
+
+    assets.set(requestPath, {
+      body,
+      contentType: CONTENT_TYPES[extension] ?? "application/octet-stream",
+    });
+
+    if (extension === ".js" || extension === ".css") {
+      files.push({
+        brotliBytes: brotliCompressSync(body, {
+          params: { [constants.BROTLI_PARAM_QUALITY]: 11 },
+        }).length,
+        bytes: body.length,
+        gzipBytes: gzipSync(body, { level: 9 }).length,
+        initial: initialPaths.has(absolutePath),
+        kind: extension === ".js" ? "js" : "css",
+        path: requestPath,
+      });
+    }
+  }
+
+  const packageUiBytes = (await stat(resolve(distDir, "ui/index.js"))).size;
+
+  return {
+    assets,
+    bundle: {
+      files: files.sort((a, b) => a.path.localeCompare(b.path)),
+      packageUiBytes,
+    },
+    distDir,
+  };
+}
+
+function redirectToDist(redirects: Map<string, string>): Plugin {
+  return {
+    name: "studio-bench-redirect-to-dist",
+    setup(pluginBuild) {
+      pluginBuild.onResolve({ filter: /^\.\.?\// }, (args) => {
+        const target = redirects.get(resolve(args.resolveDir, args.path));
+
+        return target ? { path: target } : undefined;
+      });
+    },
+  };
+}
+
+/** Fails if any Studio source file ended up in the bundle. */
+export function assertBuiltFromDist(
+  metafile: Metafile,
+  repoRoot: string,
+): void {
+  const sourceInputs = Object.keys(metafile.inputs).filter((input) => {
+    const path = relative(repoRoot, resolve(repoRoot, input));
+
+    return /^(ui|data|lib)\//.test(path);
+  });
+
+  if (sourceInputs.length > 0) {
+    throw new Error(
+      `The benchmark bundle includes Studio source files instead of dist/: ${sourceInputs.slice(0, 5).join(", ")}`,
+    );
+  }
+}
+
+/** The entry file plus every chunk it imports statically, plus its CSS. */
+function getInitialOutputs(metafile: Metafile, repoRoot: string): Set<string> {
+  const outputs = metafile.outputs;
+  const entry = Object.keys(outputs).find(
+    (path) => outputs[path]?.entryPoint !== undefined,
+  );
+  const initial = new Set<string>();
+  const queue = entry ? [entry] : [];
+
+  while (queue.length > 0) {
+    const path = queue.pop()!;
+    const absolute = resolve(repoRoot, path);
+
+    if (initial.has(absolute)) {
+      continue;
+    }
+
+    initial.add(absolute);
+    const output = outputs[path];
+
+    if (output?.cssBundle) {
+      initial.add(resolve(repoRoot, output.cssBundle));
+    }
+
+    for (const imported of output?.imports ?? []) {
+      if (imported.kind === "import-statement") {
+        queue.push(imported.path);
+      }
+    }
+  }
+
+  return initial;
+}

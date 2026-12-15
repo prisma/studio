@@ -1,0 +1,126 @@
+import type { Sql } from "postgres";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import { serializeError } from "../../../data/bff/index";
+import { createPostgresJSExecutor } from "../../../data/postgresjs/index";
+import { isBenchDependencyInstalled } from "../../core/bench-dependencies";
+import {
+  type BenchDatabase,
+  createBenchSqlClient,
+  openBenchDatabase,
+} from "../../core/postgres";
+import { BENCH_TOKEN_HEADER, type RunningHost, startHost } from "./host";
+
+/**
+ * Checks, on a real PostgreSQL server the harness starts, the two properties
+ * the repo demo host lacks: queries run concurrently, and a query whose
+ * request the browser abandons is cancelled in the database. Skipped until
+ * `pnpm bench:install` has installed the embedded PostgreSQL binaries.
+ */
+describe.skipIf(!isBenchDependencyInstalled("embedded-postgres"))(
+  "benchmark host on PostgreSQL",
+  () => {
+    const token = "postgres-test-token";
+    let database: BenchDatabase;
+    let client: Sql;
+    let admin: Sql;
+    let host: RunningHost;
+
+    const runQuery = (sql: string, signal?: AbortSignal) =>
+      fetch(`${host.url}/api/query?db=main`, {
+        body: JSON.stringify({
+          procedure: "query",
+          query: { parameters: [], sql },
+        }),
+        headers: {
+          "Content-Type": "application/json",
+          [BENCH_TOKEN_HEADER]: token,
+        },
+        method: "POST",
+        signal,
+      });
+
+    const activeSleeps = async () => {
+      const [row] = await admin<{ count: number }[]>`
+      select count(*)::int as count from pg_stat_activity
+      where state = 'active' and query like 'select pg_sleep(%'`;
+      return row?.count ?? 0;
+    };
+
+    const waitFor = async (
+      condition: () => Promise<boolean>,
+      timeoutMs: number,
+    ) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (await condition()) return true;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      return false;
+    };
+
+    beforeAll(async () => {
+      database = await openBenchDatabase();
+      client = createBenchSqlClient(database.connectionString, { max: 4 });
+      admin = createBenchSqlClient(database.connectionString, { max: 1 });
+      host = await startHost({
+        assets: new Map(),
+        executors: new Map([["main", createPostgresJSExecutor(client)]]),
+        renderHtml: () => "",
+        serializeError,
+        token,
+      });
+    });
+
+    afterAll(async () => {
+      await host?.close();
+      await client?.end({ timeout: 5 });
+      await admin?.end({ timeout: 5 });
+      await database?.close();
+    });
+
+    it("answers a quick query while a slow one is still running", async () => {
+      const slow = new AbortController();
+      const slowRequest = runQuery("select pg_sleep(5)", slow.signal).catch(
+        () => null,
+      );
+      expect(
+        await waitFor(async () => (await activeSleeps()) === 1, 5_000),
+      ).toBe(true);
+
+      const startedAt = performance.now();
+      const quick = await runQuery("select 1 as one");
+      const quickMs = performance.now() - startedAt;
+
+      expect(await quick.json()).toEqual([null, [{ one: 1 }]]);
+      // One at a time, it would wait for the 5 s sleep.
+      expect(quickMs).toBeLessThan(1_000);
+      expect(await activeSleeps()).toBe(1);
+
+      slow.abort();
+      await slowRequest;
+    });
+
+    it("cancels the query in PostgreSQL when the browser abandons the request", async () => {
+      expect(
+        await waitFor(async () => (await activeSleeps()) === 0, 5_000),
+      ).toBe(true);
+      const controller = new AbortController();
+      const request = runQuery("select pg_sleep(30)", controller.signal).catch(
+        () => "abandoned",
+      );
+      expect(
+        await waitFor(async () => (await activeSleeps()) === 1, 5_000),
+      ).toBe(true);
+
+      controller.abort();
+
+      expect(await request).toBe("abandoned");
+      // Without cancellation the sleep would hold its connection for 30 s.
+      expect(
+        await waitFor(async () => (await activeSleeps()) === 0, 3_000),
+      ).toBe(true);
+      expect(host.stats().abortedRequests).toBeGreaterThanOrEqual(1);
+    });
+  },
+);
