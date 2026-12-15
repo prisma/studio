@@ -144,6 +144,28 @@ describe("postgresjs NaN and infinite floating-point values (ppg-dev)", () => {
     ]);
   });
 
+  it("keeps NULL elements of float arrays as NULL", async () => {
+    // postgres.js hands an unquoted NULL array element to the element
+    // parser as the text "NULL", which `+text` also reads as NaN.
+    const [error, result] = await adapter.raw(
+      {
+        sql: "select array[null, 'NaN', 1.5]::float8[] as doubles, array[[null, 'Infinity'], ['-Infinity', null]]::float4[] as reals",
+      },
+      { abortSignal: new AbortController().signal },
+    );
+
+    expect(error).toBeNull();
+    expect(result!.rows).toEqual([
+      {
+        doubles: [null, "NaN", 1.5],
+        reals: [
+          [null, "Infinity"],
+          ["-Infinity", null],
+        ],
+      },
+    ]);
+  });
+
   it("returns them as text to other queries on the same client", async () => {
     // The executor changes the parsers of the client it is given, so a host
     // that shares the client sees the same text.

@@ -381,9 +381,13 @@ function preserveNonFiniteFloatText(postgresjs: Sql): void {
     wrapTemporalHandler(parsers, oid, (parse) => (text: string) => {
       const value = parse(text);
 
-      return typeof value === "number" && !Number.isFinite(value)
-        ? text
-        : value;
+      if (typeof value !== "number" || Number.isFinite(value)) {
+        return value;
+      }
+
+      // The array parser hands an unquoted NULL element to this parser as
+      // the text "NULL", which `+text` also reads as NaN.
+      return text === "NULL" ? null : text;
     });
   }
 }

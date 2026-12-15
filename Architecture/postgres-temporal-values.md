@@ -28,6 +28,7 @@ The same executor applies the text-preserving approach to OIDs 700 (`real`) and 
 
 - `createPostgresJSExecutor` MUST wrap the client's 700 and 701 parsers once, with the same marked wrapper as the temporal handlers.
   - A wrapped parser MUST return the original Postgres text (`NaN`, `Infinity`, `-Infinity`) when the underlying parser yields a non-finite number, and the parsed number otherwise.
+  - The array parser passes an unquoted `NULL` element to the element parser as the text `NULL`, which also parses as `NaN`. A wrapped parser MUST return `null` for it.
   - Serializers stay as they are: postgres.js sends `'' + value`, so a string such as `NaN` used to match a row reaches Postgres unchanged.
 - The array handlers (1021, 1022) follow from the element parsers, so the same "create the executor before the first query" rule applies.
 - The same JSON limit applies to writes. `coerceToValue` (`lib/conversionUtils.ts`, used by cell paste and filters) MUST keep numeric text that parses to a non-finite number (`Infinity`, `-Infinity`, `1e999`) as text, as it keeps `NaN`. A JS `Infinity` in a request body would reach the database as `null`.
