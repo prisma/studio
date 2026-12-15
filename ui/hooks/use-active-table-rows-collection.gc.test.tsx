@@ -141,10 +141,11 @@ function QueryClientProbe() {
   return null;
 }
 
-function renderStudio(adapter: Adapter) {
+function renderStudio(initialAdapter: Adapter) {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root: Root = createRoot(container);
+  let adapter = initialAdapter;
 
   const render = (isTableViewMounted: boolean) => {
     act(() => {
@@ -159,6 +160,10 @@ function renderStudio(adapter: Adapter) {
 
   return {
     mountTableView: () => render(true),
+    switchAdapter: (nextAdapter: Adapter) => {
+      adapter = nextAdapter;
+      render(true);
+    },
     unmountTableView: () => {
       render(false);
       latestRows = undefined;
@@ -257,5 +262,29 @@ describe("table rows after the row query is garbage-collected", () => {
     await waitFor(() => latestRows?.rows.length === 2, "the cached rows");
 
     expect(query).toHaveBeenCalledTimes(1);
+  });
+
+  it("queries a new adapter once when it replaces the old one under an open table", async () => {
+    const first = createAdapter();
+    const second = createAdapter();
+    harness = renderStudio(first.adapter);
+
+    harness.mountTableView();
+    await waitFor(() => latestRows?.rows.length === 2, "the first fetch");
+
+    // Cleaning up the old adapter's collection removes the same query key
+    // the open table's new collection observes; that must not evict it.
+    harness.switchAdapter(second.adapter);
+    await waitFor(
+      () => latestRows?.rows.length === 2,
+      "the new adapter's rows",
+    );
+
+    for (let i = 0; i < 10; i += 1) {
+      await flush();
+    }
+
+    expect(second.query).toHaveBeenCalledTimes(1);
+    expect(latestRows?.rows.map((row) => row.id)).toEqual(["u1", "u2"]);
   });
 });

@@ -3,9 +3,10 @@
  * to it after more than five minutes on another table (#1636).
  *
  * TanStack Query garbage-collects a row query five minutes (its default
- * `gcTime`) after the table view that used it unmounts. Playwright's fake
- * clock (`page.clock`) does not reach that garbage collection, so the first
- * test waits five and a half minutes in real time.
+ * `gcTime`) after the table view that used it unmounts. Fast-forwarding
+ * Playwright's fake clock (`page.clock`) did not trigger that garbage
+ * collection in our runs, so the first test waits five and a half minutes in
+ * real time.
  *
  * By default this starts its own `pnpm demo:ppg` on a free port. Set
  * STUDIO_E2E_URL (e.g. http://localhost:4321) to run against a demo that is
@@ -82,7 +83,11 @@ async function setUp(): Promise<{
     }
   });
   currentPage.on("request", (request) => {
-    if (new URL(request.url()).pathname === "/api/query") {
+    // Only the organizations row and count queries name the table.
+    if (
+      new URL(request.url()).pathname === "/api/query" &&
+      request.postData()?.includes('\\"organizations\\"')
+    ) {
       queryRequestCount += 1;
     }
   });

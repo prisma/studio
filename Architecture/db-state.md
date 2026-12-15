@@ -216,7 +216,7 @@ Studio context owns collection lifecycle:
 
 - rows collections are cached in `rowsCollectionCacheRef`
 - adapter changes MUST clear cached row collections and reset query client state
-- when TanStack Query garbage-collects a row query (its default 5-minute `gcTime` after the view unmounts), Studio context MUST drop the cached collection for that query key. `@tanstack/query-db-collection` deletes the collection's rows at that point and never refetches them, so reusing it would show an empty table. Callers pass the collection's query key to `getOrCreateRowsCollection` so the context can match the `removed` event to the cached collection. The context subscribes to the query cache when it creates the QueryClient, before any collection, so its listener runs before the collection's own `removed` handler.
+- when TanStack Query garbage-collects a row query (its default 5-minute `gcTime` after the view unmounts), Studio context MUST drop the cached collection for that query key. `@tanstack/query-db-collection` deletes the collection's rows at that point and never refetches them, so reusing it would show an empty table. Callers pass the collection's query key to `getOrCreateRowsCollection` so the context can match the `removed` event to the cached collection. The context subscribes to the query cache when it creates the QueryClient, before any collection, so its listener runs before the collection's own `removed` handler. A removed query that still has observers (for example one the old adapter's collection cleanup removes while an open view's new collection uses the same key) MUST NOT evict anything.
 
 Feature code must not add ad-hoc cleanup logic that bypasses Studio context.
 

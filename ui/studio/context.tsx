@@ -337,7 +337,10 @@ function createStudioQueryClient(
 
     const key = rowsCollectionKeyByQueryHash.get(event.query.queryHash);
 
-    if (key === undefined) {
+    // Garbage collection only removes queries nobody observes. A query that
+    // still has observers was removed on purpose (for example by the old
+    // adapter's collection cleanup) while an open view uses the same key.
+    if (key === undefined || event.query.getObserversCount() > 0) {
       return;
     }
 
