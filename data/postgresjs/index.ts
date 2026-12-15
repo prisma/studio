@@ -30,6 +30,9 @@ const TEMPORAL_TYPE_OIDS = [
   POSTGRES_TIMESTAMP_OID,
   POSTGRES_TIMESTAMPTZ_OID,
 ] as const;
+const POSTGRES_FLOAT4_OID = 700;
+const POSTGRES_FLOAT8_OID = 701;
+const FLOAT_TYPE_OIDS = [POSTGRES_FLOAT4_OID, POSTGRES_FLOAT8_OID] as const;
 const TEXT_PRESERVING_TEMPORAL_HANDLER = Symbol(
   "studio.textPreservingTemporalHandler",
 );
@@ -38,6 +41,7 @@ type TemporalColumnKind = "date" | "timestamp";
 
 export function createPostgresJSExecutor(postgresjs: Sql): Executor {
   preserveTemporalText(postgresjs);
+  preserveNonFiniteFloatText(postgresjs);
 
   return {
     execute: async (query, options) => {
@@ -353,6 +357,37 @@ function preserveTemporalText(postgresjs: Sql): void {
 
     wrapTemporalHandler(serializers, oid, (serialize) => (value: unknown) => {
       return typeof value === "string" ? value : serialize(value);
+    });
+  }
+}
+
+/**
+ * postgres.js parses `real` and `double precision` text with `+text`, so
+ * `NaN`, `Infinity` and `-Infinity` become the JS numbers of the same name.
+ * Studio's BFF sends results to the browser as JSON, which has no such
+ * numbers: `JSON.stringify` writes them as `null`, and the table showed them
+ * as NULL (PRS-1220). They are kept as their exact Postgres text instead, the
+ * same way `numeric` values already arrive, while finite values are parsed
+ * as before.
+ *
+ * Like the temporal handlers, postgres.js derives the array parsers from
+ * these when it first connects, so this must run before any query. It uses
+ * the same wrap-once helper; nothing in that helper is temporal-specific.
+ */
+function preserveNonFiniteFloatText(postgresjs: Sql): void {
+  const { parsers } = postgresjs.options;
+
+  for (const oid of FLOAT_TYPE_OIDS) {
+    wrapTemporalHandler(parsers, oid, (parse) => (text: string) => {
+      const value = parse(text);
+
+      if (typeof value !== "number" || Number.isFinite(value)) {
+        return value;
+      }
+
+      // The array parser hands an unquoted NULL element to this parser as
+      // the text "NULL", which `+text` also reads as NaN.
+      return text === "NULL" ? null : text;
     });
   }
 }

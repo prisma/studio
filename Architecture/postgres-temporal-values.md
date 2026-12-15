@@ -22,6 +22,17 @@ postgres.js handles OIDs 1082 (`date`), 1114 (`timestamp`) and 1184 (`timestampt
 - `normalizeTemporalResult` MUST pass string values through unchanged. It only reformats `Date` instances (stored wall-clock values for `date` and `timestamp`).
 - An Invalid Date MUST NOT reach `toISOString()` or JSON serialization. The first throws and fails the whole query or write. The second silently turns into `null`.
 
+## Non-finite floating-point values
+
+The same executor applies the text-preserving approach to OIDs 700 (`real`) and 701 (`double precision`), which postgres.js parses with `+text`. Results reach the browser as JSON, where `NaN`, `Infinity` and `-Infinity` would silently become `null` (PRS-1220).
+
+- `createPostgresJSExecutor` MUST wrap the client's 700 and 701 parsers once, with the same marked wrapper as the temporal handlers.
+  - A wrapped parser MUST return the original Postgres text (`NaN`, `Infinity`, `-Infinity`) when the underlying parser yields a non-finite number, and the parsed number otherwise.
+  - The array parser passes an unquoted `NULL` element to the element parser as the text `NULL`, which also parses as `NaN`. A wrapped parser MUST return `null` for it.
+  - Serializers stay as they are: postgres.js sends `'' + value`, so a string such as `NaN` used to match a row reaches Postgres unchanged.
+- The array handlers (1021, 1022) follow from the element parsers, so the same "create the executor before the first query" rule applies.
+- The same JSON limit applies to writes. `coerceToValue` (`lib/conversionUtils.ts`, used by cell paste and filters) MUST keep numeric text that parses to a non-finite number (`Infinity`, `-Infinity`, `1e999`) as text, as it keeps `NaN`. A JS `Infinity` in a request body would reach the database as `null`.
+
 ## UI handling
 
 - Cells render temporal strings as text through `getCell`. They need no per-cell error handling, because text never throws.

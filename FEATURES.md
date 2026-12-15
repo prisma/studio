@@ -444,6 +444,11 @@ When Studio reads PostgreSQL data through the `postgres.js` executor, `date` and
 This keeps table cells, copies, and other row-backed UI surfaces from drifting with the host machine timezone, so a stored PostgreSQL timestamp is shown as the value that was actually written.
 Values outside the JavaScript `Date` range, such as `infinity`, `-infinity` and BC dates, keep their exact Postgres text, so one of them can never blank a table or break a SQL query. You can type them into the cell editor, and date filters accept `infinity` and `-infinity` with any comparison operator.
 
+## NaN and Infinity Shown as Stored
+
+PostgreSQL `real` and `double precision` columns can hold `NaN`, `Infinity` and `-Infinity`. Studio shows them as exactly that text in the table view and the SQL view, never as NULL, so a special value can't be mistaken for missing data.
+Query results travel to the browser as JSON, which has no NaN or Infinity, so the `postgres.js` executor keeps these values as their Postgres text, the same way `numeric` values already arrive. Finite values are unchanged. Editing another column of such a row writes only that column, so the special value stays stored, and copying such a cell and pasting it elsewhere saves the same value.
+
 ## Binary Values Shown as Hex
 
 Binary columns (PostgreSQL `bytea`, the MySQL/MariaDB `blob` and `binary` family, and SQLite `BLOB`) show their bytes as `\x`-prefixed hex, like `\x48656c6c6f`, in the table view; SQL query results keep the value as the driver delivers it. That is the same form psql and pgAdmin use, so values can be compared directly, and it is lossless.
