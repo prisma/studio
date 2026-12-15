@@ -1,0 +1,136 @@
+# Runs the benchmark on every pull request and every push to main, compares the
+# results with the baseline committed in bench/baselines/, and writes the
+# comparison to the job summary. It only reports: a flagged regression never
+# fails the job. See "CI reporting job" in Architecture/benchmark.md.
+#
+# Security: this runs on `pull_request` (never `pull_request_target`), uses no
+# secrets and only reads the repository, so fork PRs get the same read-only
+# token. The database is a throwaway service container whose password is not a
+# secret; a step still checks that it never reaches the uploaded artifact.
+name: bench
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+# A new push to a PR cancels that PR's older run. Runs on main are never
+# cancelled, so every main commit keeps results to take a baseline from.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  bench:
+    name: bench (report only)
+    # A fixed image, not ubuntu-latest, so an image upgrade doesn't show up as a
+    # change in the timings.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      # Real PostgreSQL, pinned by digest because the `17` tag is rebuilt in place.
+      postgres:
+        image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+        env:
+          POSTGRES_USER: bench
+          POSTGRES_PASSWORD: studio-bench-ci-only
+          POSTGRES_DB: bench
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U bench -d bench"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      DB_PASSWORD: studio-bench-ci-only
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
+
+      - name: Setup Node
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # The benchmark runs under Bun: it imports Studio's adapter source.
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+
+      # The benchmark's heavy dependencies (DuckDB, embedded-postgres) live in
+      # bench/package.json, outside the default `pnpm install`.
+      - name: Install the benchmark dependencies
+        run: pnpm bench:install
+
+      # The harness only touches a database whose comment marks it disposable.
+      - name: Create the benchmark database
+        run: >-
+          docker exec "${{ job.services.postgres.id }}" psql -U bench -d bench
+          -c "create database studio_bench"
+          -c "comment on database studio_bench is 'prisma-studio-bench: disposable'"
+
+      # TODO(part 1): command and env for the real-server guard tests. They
+      # skip in `pnpm test` without the bench package, so they run only here.
+
+      # Scale 0.01 keeps the run inside the job's time budget. The URL is read
+      # only from the environment, never from the command line.
+      - name: Run the data benchmark
+        env:
+          STUDIO_BENCH_DATABASE_URL: postgres://bench:${{ env.DB_PASSWORD }}@127.0.0.1:5432/studio_bench
+        run: pnpm bench:data --scale 0.01
+
+      - name: Compare with the baseline
+        run: >-
+          pnpm --silent bench:compare
+          --baseline bench/baselines
+          --current bench-results
+          --markdown bench-comparison/summary.md
+          --json bench-comparison/comparison.json
+
+      - name: Publish the job summary
+        run: cat bench-comparison/summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      # The candidate to commit as the next baseline: the same results without
+      # `samples` and `details` (EXPLAIN text), which the comparison never
+      # reads, so the committed file stays small.
+      - name: Prepare baseline candidates
+        run: |
+          mkdir -p bench-comparison/baseline-candidate
+          for file in bench-results/*.json; do
+            suite=$(jq -r .suite "$file")
+            jq '.metrics |= map(del(.samples, .details))' "$file" > "bench-comparison/baseline-candidate/$suite.json"
+          done
+
+      - name: Check the results carry no credentials
+        id: credentials
+        if: ${{ !cancelled() }}
+        run: |
+          if grep -rlF -- "$DB_PASSWORD" bench-results bench-comparison 2>/dev/null; then
+            echo "::error::A results file contains the database password, so nothing was uploaded."
+            exit 1
+          fi
+
+      - name: Upload results
+        if: ${{ !cancelled() && steps.credentials.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bench-results-${{ github.event.pull_request.number && format('pr{0}', github.event.pull_request.number) || 'main' }}-${{ github.run_id }}
+          path: |
+            bench-results/
+            bench-comparison/
+          retention-days: 90
+          if-no-files-found: warn
