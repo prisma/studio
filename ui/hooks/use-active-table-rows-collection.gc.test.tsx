@@ -12,7 +12,7 @@ import {
   vi,
 } from "vitest";
 
-import type { Adapter, Column, Table } from "../../data/adapter";
+import type { Adapter, Table } from "../../data/adapter";
 import { StudioContextProvider, useStudio } from "../studio/context";
 import { useActiveTableRowsCollection } from "./use-active-table-rows-collection";
 
@@ -57,37 +57,13 @@ vi.mock("../../checkpoint", () => ({
 
 const SHORT_GC_TIME_MS = 20;
 
-function createColumn(name: string, pkPosition: number | null): Column {
-  return {
-    datatype: {
-      group: "string",
-      isArray: false,
-      isNative: true,
-      name: "text",
-      options: [],
-      schema: "public",
-    },
-    defaultValue: null,
-    fkColumn: null,
-    fkSchema: null,
-    fkTable: null,
-    isAutoincrement: false,
-    isComputed: false,
-    isRequired: pkPosition != null,
-    name,
-    nullable: pkPosition == null,
-    pkPosition,
-    schema: "public",
-    table: "users",
-  };
-}
-
+// Row ids come from the primary key, the only column detail the hook reads.
 function createActiveTable(): Table {
   return {
     columns: {
-      id: createColumn("id", 1),
-      name: createColumn("name", null),
-    },
+      id: { name: "id", pkPosition: 1 },
+      name: { name: "name", pkPosition: null },
+    } as unknown as Table["columns"],
     name: "users",
     schema: "public",
   };

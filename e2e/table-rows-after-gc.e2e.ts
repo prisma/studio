@@ -47,23 +47,11 @@ afterEach(async () => {
 const organizationNames = (currentPage: Page) =>
   currentPage.locator('td[data-grid-column-id="tier"]');
 
-// The grid renders rows in batches, so wait until the count stops changing.
-async function settledRowCount(currentPage: Page): Promise<number> {
-  let previous = -1;
-
-  for (let attempt = 0; attempt < 40; attempt += 1) {
-    const current = await organizationNames(currentPage).count();
-
-    if (current > 0 && current === previous) {
-      return current;
-    }
-
-    previous = current;
-    await currentPage.waitForTimeout(250);
-  }
-
-  throw new Error("The organizations grid never settled");
-}
+const footerText = (currentPage: Page) =>
+  currentPage
+    .getByText(/^\d[\d,]* rows?$/)
+    .first()
+    .innerText();
 
 async function openTable(currentPage: Page, table: string): Promise<void> {
   await currentPage
@@ -117,13 +105,12 @@ describe("coming back to a table", () => {
     async () => {
       const setup = await setUp();
       page = setup.page;
-      const rowCount = await settledRowCount(page);
-      const footer = await page
-        .getByText(/^\d[\d,]* rows?$/)
-        .first()
-        .innerText();
+      // The demo's organizations table fits on one page.
+      const footer = await footerText(page);
+      const rowCount = Number.parseInt(footer, 10);
 
       expect(rowCount).toBeGreaterThan(0);
+      await expect.poll(() => organizationNames(page!).count()).toBe(rowCount);
 
       await openTable(page, "team_members");
       await page.locator('td[data-grid-column-id="title"]').first().waitFor();
@@ -135,14 +122,9 @@ describe("coming back to a table", () => {
       await openTable(page, "organizations");
 
       await organizationNames(page).first().waitFor({ timeout: 10_000 });
-      expect(await settledRowCount(page)).toBe(rowCount);
+      await expect.poll(() => organizationNames(page!).count()).toBe(rowCount);
       expect(await page.getByText("No results found").count()).toBe(0);
-      expect(
-        await page
-          .getByText(/^\d[\d,]* rows?$/)
-          .first()
-          .innerText(),
-      ).toBe(footer);
+      expect(await footerText(page)).toBe(footer);
       expect(setup.queryRequests()).toBeGreaterThan(requestsBeforeReturning);
       expect(
         setup.warnings.filter((warning) =>
@@ -156,7 +138,7 @@ describe("coming back to a table", () => {
   it("serves the cached rows without a new request after a short visit elsewhere", async () => {
     const setup = await setUp();
     page = setup.page;
-    const rowCount = await settledRowCount(page);
+    const rowCount = Number.parseInt(await footerText(page), 10);
 
     await openTable(page, "team_members");
     await page.locator('td[data-grid-column-id="title"]').first().waitFor();
@@ -166,7 +148,7 @@ describe("coming back to a table", () => {
     await openTable(page, "organizations");
 
     await organizationNames(page).first().waitFor();
-    expect(await settledRowCount(page)).toBe(rowCount);
+    await expect.poll(() => organizationNames(page!).count()).toBe(rowCount);
     expect(setup.queryRequests()).toBe(requestsBeforeReturning);
   }, 60_000);
 });

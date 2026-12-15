@@ -85,10 +85,9 @@ On failure:
 Consumers MUST read rows directly from the rows collection via live query:
 
 ```ts
-const { data: rows = [] } = useLiveQuery(
-  () => collection ?? undefined,
-  [collection],
-);
+const { data: rows = [] } = useLiveQuery(() => collection ?? undefined, [
+  collection,
+]);
 ```
 
 Do not mirror these rows into parallel local state.
