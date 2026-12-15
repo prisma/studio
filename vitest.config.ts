@@ -89,7 +89,7 @@ export default defineConfig({
       },
       {
         // Unit tests for the benchmark harness. Timed benchmark runs are not
-        // tests: they only run through `pnpm bench`.
+        // tests and never run here.
         resolve: resolveAlias,
         test: {
           env: {
