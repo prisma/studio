@@ -539,11 +539,12 @@ function isEmptyTextComparison(
 
   const { datatype } = column;
 
+  // `citext` is an extension type, so it is not native. A non-native raw
+  // column such as a domain is compared as text, so `''` cannot error it.
   return (
-    datatype.isNative &&
     !datatype.isArray &&
     (datatype.group === "string" || datatype.group === "raw") &&
-    /char|clob|string|text/i.test(datatype.name)
+    /char|clob|text/i.test(datatype.name)
   );
 }
 

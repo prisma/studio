@@ -1,4 +1,5 @@
 import { PGlite } from "@electric-sql/pglite";
+import { citext } from "@electric-sql/pglite/contrib/citext";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { coerceToValue } from "../../lib/conversionUtils";
@@ -17,10 +18,11 @@ describe("postgres-core empty text filtering", () => {
   let table: Table;
 
   beforeAll(async () => {
-    pglite = new PGlite();
+    pglite = new PGlite({ extensions: { citext } });
     adapter = createPostgresAdapter({ executor: createPGLiteExecutor(pglite) });
 
     await pglite.exec(`
+      create extension if not exists citext;
       create domain "public"."email" as text check (value like '%@%');
       create table "public"."f" (
         "id" int primary key,
@@ -28,12 +30,13 @@ describe("postgres-core empty text filtering", () => {
         "v" varchar(16),
         "d" text not null default 'x',
         "iv" interval,
-        "e" "public"."email"
+        "e" "public"."email",
+        "ci" citext
       );
-      insert into "public"."f" ("id", "t", "v", "d", "iv", "e") values
-        (1, 'a', 'a', 'a', '1 day', 'a@b'),
-        (2, '', '', '', null, null),
-        (3, null, null, 'x', null, null);
+      insert into "public"."f" ("id", "t", "v", "d", "iv", "e", "ci") values
+        (1, 'a', 'a', 'a', '1 day', 'a@b', 'a'),
+        (2, '', '', '', null, null, ''),
+        (3, null, null, 'x', null, null, null);
     `);
 
     const [error, introspection] = await adapter.introspect({});
@@ -93,6 +96,8 @@ describe("postgres-core empty text filtering", () => {
     ["v", "!=", "", [1]],
     ["d", "=", "", [2]],
     ["d", "!=", "", [1, 3]],
+    ["ci", "=", "", [2]],
+    ["ci", "!=", "", [1]],
     ["t", "is", "null", [3]],
     ["t", "is not", "null", [1, 2]],
     ["t", "is", "", [3]],
