@@ -268,6 +268,7 @@ async function waitFor(assertion: () => boolean): Promise<void> {
 }
 
 function renderHookHarness(args?: {
+  activeTable?: Table;
   filter?: FilterGroup;
   pageIndex?: number;
   pageSize?: number;
@@ -286,7 +287,7 @@ function renderHookHarness(args?: {
   if (args?.withoutUpdateMany) {
     delete (adapter as Partial<Adapter>).updateMany;
   }
-  const activeTable = createActiveTable();
+  const activeTable = args?.activeTable ?? createActiveTable();
   const tableQueryMetaCollection = createTableQueryMetaCollection();
   const queryClient = new QueryClient();
   const { getOrCreateRowsCollection } = createRowsCollectionCache();
@@ -371,6 +372,106 @@ afterEach(() => {
 });
 
 describe("useActiveTableRowsCollection", () => {
+  describe("tables without a primary key", () => {
+    function createTableWithoutPrimaryKey(): Table {
+      return {
+        columns: {
+          name: createColumn({ name: "name", pkPosition: null }),
+          v: createColumn({ name: "v", pkPosition: null }),
+        },
+        name: "metrics_plain",
+        schema: "public",
+      };
+    }
+
+    function rowsWithoutPrimaryKey(
+      rows: Record<string, unknown>[],
+    ): QueryImplementation {
+      return () =>
+        Promise.resolve([
+          null,
+          {
+            filteredRowCount: rows.length,
+            query: { parameters: [], sql: "query" },
+            rows,
+          },
+        ]);
+    }
+
+    let cleanupHarness: (() => void) | undefined;
+
+    afterEach(() => {
+      cleanupHarness?.();
+      cleanupHarness = undefined;
+    });
+
+    it("keeps every row, in query order, including identical rows", async () => {
+      const harness = renderHookHarness({
+        activeTable: createTableWithoutPrimaryKey(),
+        queryImplementation: rowsWithoutPrimaryKey([
+          { name: "b", v: "2" },
+          { name: "a", v: "1" },
+          { name: "a", v: "1" },
+          { name: "c", v: "3" },
+        ]),
+      });
+      cleanupHarness = harness.cleanup;
+
+      await waitFor(() => harness.getLatestState()?.filteredRowCount === 4);
+      await waitFor(() => (harness.getLatestState()?.rows.length ?? 0) > 0);
+      await flush();
+
+      const rows = harness.getLatestState()?.rows ?? [];
+
+      expect(rows.map((row) => row.name)).toEqual(["b", "a", "a", "c"]);
+      expect(new Set(rows.map((row) => row.__ps_rowid)).size).toBe(4);
+    });
+
+    it("keeps each row's key when the rows come back in another order", async () => {
+      let rows = [
+        { name: "a", v: "1" },
+        { name: "b", v: "2" },
+        { name: "b", v: "2" },
+        { name: "c", v: "3" },
+      ];
+      const harness = renderHookHarness({
+        activeTable: createTableWithoutPrimaryKey(),
+        queryImplementation: () =>
+          Promise.resolve([
+            null,
+            {
+              filteredRowCount: rows.length,
+              query: { parameters: [], sql: "query" },
+              rows,
+            },
+          ]),
+      });
+      cleanupHarness = harness.cleanup;
+      const keysByName = () =>
+        Object.fromEntries(
+          (harness.getLatestState()?.rows ?? []).map((row) => [
+            String(row.name),
+            row.__ps_rowid,
+          ]),
+        );
+
+      await waitFor(() => (harness.getLatestState()?.rows.length ?? 0) === 4);
+      const before = keysByName();
+
+      rows = [rows[3]!, rows[0]!];
+      await act(async () => {
+        await harness.getLatestState()?.refetch();
+      });
+      await waitFor(() => (harness.getLatestState()?.rows.length ?? 0) === 2);
+
+      expect(harness.getLatestState()?.rows.map((row) => row.name)).toEqual([
+        "c",
+        "a",
+      ]);
+      expect(keysByName()).toEqual({ a: before.a, c: before.c });
+    });
+  });
+
   it("preserves adapter row order rather than sorting by row key", async () => {
     const { cleanup, getLatestState } = renderHookHarness({
       queryImplementation: async () => {
