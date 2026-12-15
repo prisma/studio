@@ -17,6 +17,8 @@ files.
 | Folder | What it holds |
 | --- | --- |
 | `bench/core` | Results format, statistics, environment capture, secret redaction, the database guard, the embedded PostgreSQL server, the summary printer and the results writer. Shared by every suite. |
+| `bench/datasets` | Generates and seeds the datasets (see Query benchmark). |
+| `bench/data` | The query benchmark: scenarios, measuring, EXPLAIN and the `pnpm bench:data` runner. |
 | `bench/package.json` | A private package for the heavy dependencies (see below). Never published. |
 
 Suites add their own folders next to `bench/core` and their own sections
@@ -28,13 +30,15 @@ imports `bench/`.
 
 ## Heavy dependencies
 
-Dependencies only the benchmark needs, such as `embedded-postgres` (PostgreSQL
-server binaries, about 310 MB on an arm64 Mac), live in the private package
+Dependencies only the benchmark needs, `embedded-postgres` (PostgreSQL server
+binaries, about 310 MB on an arm64 Mac) and DuckDB (about 68 MB, generates the
+TPC-H data), live in the private package
 `bench/package.json` with its own lockfile, not in the root `package.json`,
 so a plain `pnpm install` gets none of them.
 
 - `pnpm bench:install` installs them into `bench/node_modules`
   (`--frozen-lockfile`, so CI and every machine get the same versions).
+  `pnpm bench:data` runs it first, so the first run installs them.
 - `bench/core/bench-dependencies.ts` loads them at run time. When they are
   missing it throws `BenchDependenciesMissingError`, which says to run
   `pnpm bench:install`.
@@ -168,3 +172,141 @@ their errors). A deterministic metric without a timing metric gets a row of
 its own. Units
 are metric: ms, B/kB/MB/GB (powers of 1,000) and counts. It does not redact:
 print the summary through `redactSecrets()`.
+
+## Query benchmark (`pnpm bench:data`)
+
+Times the queries Studio sends for a table, with no browser, against a real
+PostgreSQL server. Code: `bench/datasets` (seeding) and `bench/data`
+(scenarios, measuring, the runner).
+
+```sh
+pnpm bench:data                  # full size, embedded PostgreSQL 17
+pnpm bench:data --scale 0.01     # CI size
+pnpm bench:data --only rows5m    # only metric ids containing "rows5m"
+```
+
+To run on your own PostgreSQL server instead of the throwaway one, for
+example a CI service container:
+
+```sh
+psql "$ADMIN_URL" -c "create database studio_bench" \
+  -c "comment on database studio_bench is 'prisma-studio-bench: disposable'"
+STUDIO_BENCH_DATABASE_URL="postgres://bench:<password>@localhost:5432/studio_bench" pnpm bench:data
+```
+
+The password must be at least 12 characters long: a common one such as
+`postgres` is refused before connecting (see Secrets). The user also needs
+`CREATEDB` for the separate 1,500-table database. Set the URL in the
+environment only; there is no command-line option for it.
+
+`pnpm bench` is the same as `pnpm bench:data` for now. Options: `--scale`
+(default 1, at most 10), `--warmup` (default 1), `--runs` (default 5),
+`--only <text>`, `--out <dir>` (default `bench-results/`). `--help` lists
+them.
+
+### Datasets
+
+All data is generated at run time from row numbers, so the same scale gives
+the same data. Nothing generated is committed.
+
+| Dataset | Table | Rows at scale 1 | What it stresses |
+| --- | --- | --- | --- |
+| `tpch-lineitem` | `tpch.lineitem` (and the other 7 TPC-H tables) | 6,001,215 | A recognised, realistic schema: composite primary key, numeric, date and text columns, foreign keys |
+| `rows5m` | `public.rows_5m` | 5,000,000 | One long app-style table with a `bigint` identity key |
+| `wide71` | `public.wide_71` | 100,000 | 71 columns of 10 different types |
+| `largevalues` | `public.large_values` | 1,000 | ≈100 kB of text and ≈52 kB of JSON in every row |
+| `tables1500` | `public.table_0001`…`table_1500` | 10 per table | 1,500 tables with foreign keys, for introspection |
+
+The 1,500 tables live in their own database, `<main database>_many_tables`,
+so they never slow the other scenarios (Studio introspects the whole
+database). The harness creates and marks it on every run. If it already
+exists from an earlier run, it is dropped and created again, but only when
+it carries the disposable mark.
+
+**Why TPC-H.** The standard set needs to be recognised, large, generated
+deterministically at any size and free to redistribute as a generator.
+
+- TPC-H fits: its `dbgen` generator is the reference for analytic data,
+  its schema has the column types Studio renders (numeric, date, fixed and
+  variable text), composite keys and foreign keys, and scale factor 1 gives
+  `lineitem` 6 million rows. Its weaknesses: uniform, synthetic values,
+  no JSON and no wide tables, which is why the stress sets exist.
+- TPC-DS is more realistic (skew, 24 tables) but its generator is heavier
+  and its schema is built for joins, not for browsing one table.
+- Sample databases (Pagila, Chinook, Northwind) are recognised but have
+  thousands of rows, not millions.
+- Real dumps (Stack Overflow, IMDb) are realistic but are gigabyte downloads,
+  carry attribution terms, and can't be scaled down for CI.
+- `pgbench` tables are recognised by Postgres users but have three useful
+  columns and filler.
+
+The TPC-H data is generated by DuckDB's `tpch` extension (a port of
+`dbgen`), exported to CSV and loaded with `COPY`. Because it is not an
+audited TPC-H run, it is labelled "derived from TPC-H" everywhere, and no
+result is a TPC-H result. DuckDB downloads the signed extension once
+(about 23 MB) into `bench/node_modules/.cache/duckdb-extensions`.
+
+### Scenarios
+
+Each scenario makes the call the table view makes for a user action, on
+Studio's real adapter: `createPostgresAdapter` over Studio's BFF client
+(`createStudioBFFClient`), connected through an in-process `fetch` to a
+server half that does what Studio's hosts do (`createPostgresJSExecutor`,
+then `JSON.stringify([error, rows])`). So the SQL, its parameters and the
+response body are exactly what Studio sends and receives, minus the
+network. Page size is Studio's default, 25 rows; the default order is every
+primary-key column ascending, as in the table view.
+
+| Scenario | Datasets | User action |
+| --- | --- | --- |
+| `page.first` | all four tables | Open the table |
+| `page.deep` | `tpch-lineitem`, `rows5m` | Jump to the last page |
+| `sort.pk` | `tpch-lineitem`, `rows5m` | Sort by the primary key, descending |
+| `sort.unindexed` | `tpch-lineitem`, `rows5m` | Sort by a column without an index |
+| `filter` | `tpch-lineitem`, `rows5m` | Filter a column without an index |
+| `search` | `tpch-lineitem`, `rows5m` | Search the table for a term |
+| `introspect` | `tables1500` | Load the schema (every Studio start) |
+
+### Metrics
+
+For each scenario: one timing metric, `data.<scenario>.<dataset>` (ms, from
+the adapter call to its result), and four deterministic metrics next to it:
+
+- `.rows`: rows the database returned.
+- `.bytes`: size of the JSON response body Studio's BFF client receives.
+- `.queries`: SQL statements the scenario sent.
+- `.buffers`: shared buffers (hit + read) from `EXPLAIN (ANALYZE, BUFFERS)`
+  of the last measured run, with `SERIALIZE TEXT` on PostgreSQL 17 and later
+  so reading large (TOASTed) values counts too.
+
+`details` keeps the request, every SQL statement with its parameters, the
+plan node types, the EXPLAIN totals and the plans. EXPLAIN runs once more
+after the measured runs, on its own connection, so it never adds to a
+timing.
+
+A scenario that fails (for example a timeout) is recorded with `error` and
+the run continues.
+
+### Run time and disk (Mac mini M1, 16 GB, PostgreSQL 17.12)
+
+- Scale 0.01: seeding about 9 s; the server's folder peaks at about 340 MB.
+- Scale 1: see the PR for the recorded numbers.
+
+### Other databases later
+
+The scenarios only use Studio's `Adapter` interface, so a MySQL or SQLite run
+would add:
+
+- a seeder for that database (the generators are SQL over
+  `generate_series`; MySQL would use a recursive CTE or `LOAD DATA` from the
+  DuckDB CSV export, SQLite a recursive CTE),
+- an adapter from `data/mysql-core` or `data/sqlite-core` with the matching
+  executor,
+- a plan reader: MySQL 8 `EXPLAIN ANALYZE` returns a text tree and has no
+  buffer counts, SQLite `EXPLAIN QUERY PLAN` has neither timings nor buffers,
+  so `.buffers` would be absent there,
+- a guard marker that dialect can store (MySQL and SQLite have no database
+  comments; a one-row marker table would do).
+
+Metric ids would gain the dialect, for example
+`data.page.first.rows5m-mysql`, or a separate `target`.
