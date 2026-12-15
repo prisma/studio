@@ -111,7 +111,8 @@ describe("sorting by a column whose name holds a space", () => {
     await header.getByRole("button", { name: button }).click();
 
     await expect.poll(visibleNames, { timeout: 10_000 }).toEqual(expected);
-    expect(new URLSearchParams(new URL(page.url()).hash.slice(1)).get("sort"))
-      .toBe(`${column}:${button === "Sort ascending" ? "asc" : "desc"}`);
+    expect(
+      new URLSearchParams(new URL(page.url()).hash.slice(1)).get("sort"),
+    ).toBe(`${column}:${button === "Sort ascending" ? "asc" : "desc"}`);
   });
 });

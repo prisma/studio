@@ -25,9 +25,9 @@ describe("postgres-core sorts by columns with any name", () => {
         "score total" integer not null
       );
       insert into "public"."people" ("id", "first name", "score total") values
-        (1, 'carol', 20),
-        (2, 'alice', 3),
-        (3, 'bob', 100);
+        (1, 'carol smith', 20),
+        (2, 'alice smith', 3),
+        (3, 'bob jones', 100);
       create table "public"."dotted" (
         "id" integer primary key,
         "a.b" text not null,
@@ -49,10 +49,15 @@ describe("postgres-core sorts by columns with any name", () => {
     await pglite.close();
   });
 
-  async function idsSortedBy(column: string, direction: SortDirection) {
+  async function idsSortedBy(
+    column: string,
+    direction: SortDirection,
+    fullTableSearchTerm?: string,
+  ) {
     const [error, result] = await adapter.query(
       {
         filter: { after: "and", filters: [], id: "root", kind: "FilterGroup" },
+        fullTableSearchTerm,
         pageIndex: 0,
         pageSize: 25,
         sortOrder: [{ column, direction }],
@@ -75,6 +80,22 @@ describe("postgres-core sorts by columns with any name", () => {
   ] as const)("sorts by %j %s", async (column, direction, ids) => {
     await expect(idsSortedBy(column, direction)).resolves.toEqual(ids);
   });
+
+  // A table search builds its query on a separate path, which sorts too.
+  it.each([
+    ["first name", "asc", [2, 1]],
+    ["first name", "desc", [1, 2]],
+    ["score total", "asc", [2, 1]],
+    ["score total", "desc", [1, 2]],
+  ] as const)(
+    "sorts by %j %s while searching the table",
+    async (column, direction, ids) => {
+      // "smith" matches carol and alice, not bob.
+      await expect(idsSortedBy(column, direction, "smith")).resolves.toEqual(
+        ids,
+      );
+    },
+  );
 
   it.each([
     ["a.b", 'order by "a.b" desc'],
