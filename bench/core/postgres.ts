@@ -173,7 +173,11 @@ async function startEmbeddedDatabase(
       user,
     });
     log(`Starting a throwaway PostgreSQL server in ${dataRoot}`);
-    await server.initialise();
+    // initdb reads the password from a file that embedded-postgres writes to
+    // os.tmpdir(). Keep that file in our own folder, which only this user can
+    // open, instead of a temporary folder other users may share.
+    const startingServer = server;
+    await withTemporaryDirectory(dataRoot, () => startingServer.initialise());
     await server.start();
 
     const adminUrl = `postgres://${user}:${password}@127.0.0.1:${port}/postgres`;
@@ -250,4 +254,26 @@ async function getFreePort(): Promise<number> {
 
 function getMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * Runs `action` with `os.tmpdir()` pointing at `directory`, then restores the
+ * previous value, also when `action` fails.
+ */
+export async function withTemporaryDirectory<T>(
+  directory: string,
+  action: () => Promise<T>,
+): Promise<T> {
+  const previous = process.env.TMPDIR;
+  process.env.TMPDIR = directory;
+
+  try {
+    return await action();
+  } finally {
+    if (previous === undefined) {
+      delete process.env.TMPDIR;
+    } else {
+      process.env.TMPDIR = previous;
+    }
+  }
 }

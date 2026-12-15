@@ -1,7 +1,13 @@
+import os from "node:os";
+
 import { describe, expect, it } from "vitest";
 
 import { NotDisposableDatabaseError } from "./guard";
-import { DATABASE_URL_ENV, openBenchDatabase } from "./postgres";
+import {
+  DATABASE_URL_ENV,
+  openBenchDatabase,
+  withTemporaryDirectory,
+} from "./postgres";
 
 /**
  * Opening a database the harness did not start, without a server: every case
@@ -51,5 +57,31 @@ describe("openBenchDatabase with STUDIO_BENCH_DATABASE_URL", () => {
       ),
     );
     expect(String(error)).not.toContain(password);
+  });
+});
+
+describe("withTemporaryDirectory", () => {
+  it("points os.tmpdir() at the folder while the action runs, then restores it", async () => {
+    const before = os.tmpdir();
+    let during = "";
+
+    await withTemporaryDirectory("/private-bench-folder", () => {
+      during = os.tmpdir();
+      return Promise.resolve();
+    });
+
+    expect(during).toBe("/private-bench-folder");
+    expect(os.tmpdir()).toBe(before);
+  });
+
+  it("restores os.tmpdir() when the action fails", async () => {
+    const before = os.tmpdir();
+
+    await expect(
+      withTemporaryDirectory("/private-bench-folder", () =>
+        Promise.reject(new Error("initdb failed")),
+      ),
+    ).rejects.toThrow("initdb failed");
+    expect(os.tmpdir()).toBe(before);
   });
 });
