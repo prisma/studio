@@ -7,7 +7,7 @@ import { EventEmitter } from "node:events";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve, sep, win32 } from "node:path";
+import { dirname, join, posix, resolve, sep, win32 } from "node:path";
 import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 
@@ -82,6 +82,16 @@ describe("assertBuiltFromDist", () => {
   });
 });
 
+/**
+ * Whether `path` is inside `dir`. `paths` is the platform's `node:path`; a
+ * test below passes `win32` and `posix` to check both kinds of path.
+ */
+const isInside = (
+  dir: string,
+  path: string,
+  paths: { resolve: typeof resolve; sep: string } = { resolve, sep },
+) => path.startsWith(paths.resolve(dir) + paths.sep);
+
 describe("getDistRedirects", () => {
   const redirects = getDistRedirects(repoRoot);
 
@@ -96,6 +106,15 @@ describe("getDistRedirects", () => {
     expect(imports.filter((path) => !redirects.has(path))).toEqual([]);
   });
 
+  it("checks that a file is inside dist/ by the platform's path rules", () => {
+    expect([
+      isInside("C:\\repo\\dist", "C:\\repo\\dist\\ui\\index.js", win32),
+      isInside("C:\\repo\\dist", "C:\\repo\\dist-old\\ui\\index.js", win32),
+      isInside("/repo/dist", "/repo/dist/ui/index.js", posix),
+      isInside("/repo/dist", "/repo/dist-old/ui/index.js", posix),
+    ]).toEqual([true, false, true, false]);
+  });
+
   it("points each source entry at its dist/ file", () => {
     const entries = [...redirects];
     const sourceExists = (source: string) =>
@@ -106,7 +125,7 @@ describe("getDistRedirects", () => {
     expect(entries.filter(([source]) => !sourceExists(source))).toEqual([]);
     expect(
       entries.filter(
-        ([, target]) => !target.startsWith(resolve(repoRoot, "dist") + sep),
+        ([, target]) => !isInside(resolve(repoRoot, "dist"), target),
       ),
     ).toEqual([]);
   });
