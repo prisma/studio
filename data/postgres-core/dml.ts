@@ -165,12 +165,12 @@ export function getSelectQuery(
               !column.datatype.isArray
             ) {
               return currentQuery.orderBy(
-                sql`cast(${sql.ref(item.column)} as numeric)`,
+                sql`cast(${sql.id(item.column)} as numeric)`,
                 item.direction,
               );
             }
 
-            return currentQuery.orderBy(item.column, item.direction);
+            return currentQuery.orderBy(sql.id(item.column), item.direction);
           }, qb);
         })
         .limit(pageSize)
@@ -216,12 +216,12 @@ export function getSelectQuery(
             !column.datatype.isArray
           ) {
             return currentQuery.orderBy(
-              sql`cast(${sql.ref(item.column)} as numeric)`,
+              sql`cast(${sql.id(item.column)} as numeric)`,
               item.direction,
             );
           }
 
-          return currentQuery.orderBy(item.column, item.direction);
+          return currentQuery.orderBy(sql.id(item.column), item.direction);
         }, qb);
       })
       .limit(pageSize)

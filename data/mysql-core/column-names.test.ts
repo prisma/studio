@@ -227,6 +227,43 @@ describeMysql("mysql reads and writes columns with any name", () => {
     }
   });
 
+  // Most of these names hold a space, which used to make the sort read the
+  // rest of the name as the direction (PRS-1615).
+  it.each(["asc", "desc"] as const)(
+    "sorts by every column (%s)",
+    async (direction) => {
+      for (const name of COLUMN_NAMES) {
+        await pool.query(
+          `UPDATE ${DATA_TABLE} SET ${quoteIdentifier(name)} = CASE id WHEN 1 THEN 'b' WHEN 2 THEN 'c' ELSE 'a' END`,
+        );
+      }
+
+      const idsByColumn: Record<string, unknown> = {};
+
+      for (const name of COLUMN_NAMES) {
+        const [error, result] = await adapter.query(
+          {
+            pageIndex: 0,
+            pageSize: 10,
+            sortOrder: [{ column: name, direction }],
+            table: dataTable,
+          },
+          { abortSignal: new AbortController().signal },
+        );
+
+        idsByColumn[name] = error
+          ? error.message
+          : result.rows.map((row) => row.id);
+      }
+
+      const expectedIds = direction === "asc" ? [3, 1, 2] : [2, 1, 3];
+
+      expect(idsByColumn).toEqual(
+        Object.fromEntries(COLUMN_NAMES.map((name) => [name, expectedIds])),
+      );
+    },
+  );
+
   it("searches every column", async () => {
     await pool.query(
       `UPDATE ${DATA_TABLE} SET ${quoteIdentifier(COLUMN_NAMES.at(-1)!)} = 'needle' WHERE id = 3`,

@@ -93,7 +93,7 @@ export function getSelectQuery(
       .select(Object.keys(columns))
       .$call((qb) =>
         sortOrder.reduce(
-          (qb, item) => qb.orderBy(item.column, item.direction),
+          (qb, item) => qb.orderBy(sql.id(item.column), item.direction),
           qb,
         ),
       )
