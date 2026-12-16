@@ -59,6 +59,10 @@ function introspectedSchema(
   };
 }
 
+function readable(tag: Record<string, string>): Record<string, unknown> {
+  return { domain: { namespaces: {} }, ...tag };
+}
+
 function ledgerRow(
   overrides: Record<string, unknown>,
 ): Record<string, unknown> {
@@ -70,7 +74,7 @@ function ledgerRow(
     origin_core_hash: null,
     destination_core_hash: "sha256:c1",
     contract_json_before: null,
-    contract_json_after: { marker: "after" },
+    contract_json_after: readable({ marker: "after" }),
     operations: [],
     created_at: "2026-07-02T22:36:00.000Z",
     ...overrides,
@@ -99,7 +103,7 @@ describe("parseLedgerRows", () => {
   it("parses jsonb columns that arrive as strings", () => {
     const migrations = parseLedgerRows([
       ledgerRow({
-        contract_json_after: JSON.stringify({ marker: "after" }),
+        contract_json_after: JSON.stringify(readable({ marker: "after" })),
         operations: JSON.stringify([
           {
             id: "op",
@@ -111,7 +115,7 @@ describe("parseLedgerRows", () => {
       }),
     ]);
 
-    expect(migrations[0]?.contractAfter).toEqual({ marker: "after" });
+    expect(migrations[0]?.contractAfter).toEqual(readable({ marker: "after" }));
     expect(migrations[0]?.operations[0]?.statements).toEqual([
       "CREATE TABLE x ()",
     ]);
@@ -139,19 +143,19 @@ describe("parseLedgerRows", () => {
     // origin_core_hash and destination_core_hash — no client-side chain
     // reconstruction.
     const migrations = parseLedgerRows([
-      ledgerRow({ id: 1, contract_json_after: { state: "c1" } }),
+      ledgerRow({ id: 1, contract_json_after: readable({ state: "c1" }) }),
       ledgerRow({
         id: 2,
         origin_core_hash: "sha256:c1",
         destination_core_hash: "sha256:c2",
-        contract_json_before: { state: "c1" },
-        contract_json_after: { state: "c2" },
+        contract_json_before: readable({ state: "c1" }),
+        contract_json_after: readable({ state: "c2" }),
       }),
     ]);
 
     expect(migrations[0]?.contractBefore).toBeNull();
-    expect(migrations[1]?.contractBefore).toEqual({ state: "c1" });
-    expect(migrations[1]?.contractAfter).toEqual({ state: "c2" });
+    expect(migrations[1]?.contractBefore).toEqual(readable({ state: "c1" }));
+    expect(migrations[1]?.contractAfter).toEqual(readable({ state: "c2" }));
   });
 
   it("treats an unresolved origin hash as an unknown before-state", () => {
@@ -163,7 +167,7 @@ describe("parseLedgerRows", () => {
         origin_core_hash: "sha256:unknown",
         destination_core_hash: "sha256:c2",
         contract_json_before: null,
-        contract_json_after: { state: "c2" },
+        contract_json_after: readable({ state: "c2" }),
       }),
     ]);
 

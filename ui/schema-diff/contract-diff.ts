@@ -1,13 +1,15 @@
 /**
- * Model-level diff engine for Prisma Next contract snapshots.
+ * Model-level diff engine for Prisma contract snapshots.
  *
- * A Prisma Next migration ledger row carries the full contract JSON
+ * A Prisma migration ledger row carries the full contract JSON
  * before and after the migration (`contract_json_before` /
  * `contract_json_after`). This module normalizes those documents into
  * flat snapshots and diffs them into the structure the Migrations view
  * renders: models added/removed/changed, per-field change details,
  * enums, relations and index changes.
  */
+
+import { isReadableContract } from "../../data/migration-contracts";
 
 export interface SnapshotField {
   name: string;
@@ -251,7 +253,7 @@ function parseStorageTables(contract: unknown): Map<string, StorageTable> {
 }
 
 /**
- * Normalizes a Prisma Next contract JSON document into a flat snapshot
+ * Normalizes a Prisma contract JSON document into a flat snapshot
  * of models and enums. Unknown or malformed documents produce an empty
  * snapshot rather than throwing.
  */
@@ -264,11 +266,11 @@ export function parseContractSnapshot(contract: unknown): ContractSnapshot {
   }
 
   const storageTables = parseStorageTables(contract);
-  const domain = contract.domain;
-
-  if (!isRecord(domain) || !isRecord(domain.namespaces)) {
+  if (!isReadableContract(contract)) {
     return { models, enums };
   }
+
+  const domain = contract.domain;
 
   for (const namespace of Object.values(domain.namespaces)) {
     if (!isRecord(namespace)) {

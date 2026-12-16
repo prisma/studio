@@ -3,8 +3,8 @@ import type postgres from "postgres";
 import fixtureJson from "./fixtures/prisma-contract-migrations.json";
 
 /**
- * Replays the Prisma Next migration history captured from the
- * migrations-showcase example (see prisma-next repo,
+ * Replays the Prisma migration history captured from the
+ * migrations-showcase example (see the prisma/orm repo,
  * examples/migrations-showcase) into the demo database:
  *
  * - restores `prisma.signatures` / `prisma.ledger` plus the

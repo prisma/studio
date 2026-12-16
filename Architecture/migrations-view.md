@@ -1,14 +1,14 @@
-# Prisma Next Migrations View Architecture
+# Migrations View Architecture
 
 This document is normative for the Studio Migrations view (`view=migrations`).
 
-The view renders the Prisma Next migration history stored in the connected database. Studio does not read migration bundles from disk and does not talk to the Prisma Next CLI; the database ledger is the single source of truth.
+The view renders the project's migration history that Prisma ORM 8 stores in the connected database. Studio does not read migration bundles from disk and does not talk to the Prisma CLI; the database ledger is the single source of truth.
 
 ## Scope
 
 This architecture governs:
 
-- detection of the Prisma Next migration ledger and Migrations navigation visibility
+- detection of Prisma's migration ledger and Migrations navigation visibility
 - loading and normalizing ledger rows from the schema that holds Prisma's own tables
 - the contract snapshot diff engine
 - the visual diff canvas and migration timeline list
@@ -25,31 +25,41 @@ This architecture governs:
 
 ## Data Source
 
-Prisma Next records one row per applied migration in `ledger`, and each distinct contract IR once in the content-addressed store `contract`. Both tables live in the schema Prisma keeps for its own tables: `prisma` since Prisma ORM 8.0, and `prisma_contract` in the ORM 8 release candidates. A schema counts as Prisma's when it has a table or view named `ledger` with the columns `migration_hash` and `destination_core_hash` (`PRISMA_LEDGER_COLUMNS`). An application can have its own schema named `prisma`, and the ORM then leaves Prisma's tables in `prisma_contract`; such a schema, with no `ledger` table or a `ledger` without those columns, is not treated as Prisma's. Studio reads `prisma` when it counts as Prisma's and `prisma_contract` otherwise, so `prisma` wins when both hold a ledger. `readRecordedSchema` makes the same choice from `pg_catalog` (`pg_class` joined to `pg_namespace` and `pg_attribute`), counting regular tables and views like introspection does, because `to_regclass` raises an error when the role may not use a schema, which an application's own `prisma` schema can cause. `PRISMA_TABLES_SCHEMAS` in `data/prisma-tables-schema.ts` lists the two names in that order and `choosePrismaTablesSchema` applies it; the ledger queries take one of those two constants and never a name from user input. `data/prisma-tables-schema.ts` is internal: it is not a build entry, so none of it is part of the published API.
+Prisma ORM records one row per applied migration in `ledger`, and each distinct contract IR once in the content-addressed store `contract`. Both tables live in the schema Prisma keeps for its own tables: `prisma` since Prisma ORM 8.0, and `prisma_contract` in the ORM 8 release candidates. A schema counts as Prisma's when it has a table or view named `ledger` with the columns `migration_hash` and `destination_core_hash` (`PRISMA_LEDGER_COLUMNS`). An application can have its own schema named `prisma`, and the ORM then leaves Prisma's tables in `prisma_contract`; such a schema, with no `ledger` table or a `ledger` without those columns, is not treated as Prisma's. Studio reads `prisma` when it counts as Prisma's and `prisma_contract` otherwise, so `prisma` wins when both hold a ledger. `readRecordedSchema` makes the same choice from `pg_catalog` (`pg_class` joined to `pg_namespace` and `pg_attribute`), counting regular tables and views like introspection does, because `to_regclass` raises an error when the role may not use a schema, which an application's own `prisma` schema can cause. `PRISMA_TABLES_SCHEMAS` in `data/prisma-tables-schema.ts` lists the two names in that order and `choosePrismaTablesSchema` applies it; the ledger queries take one of those two constants and never a name from user input. `data/prisma-tables-schema.ts` is internal: it is not a build entry, so none of it is part of the published API.
 
-Reading `prisma_contract` is a deliberate compatibility fallback, an exception to the rule against them. Prisma ORM renames the schema the first time a command that changes the database runs with ORM 8.0, so a database last changed by an ORM 8 release candidate still has the old name, and Studio would otherwise show it no history. The fallback is removed when Studio stops supporting databases written by ORM 8 release candidates. The contract store's primary key is `core_hash`: a contract's storage hash is its identity (see the Migration System subsystem doc in the prisma-next repository). The columns Studio consumes:
+Reading `prisma_contract` is a deliberate compatibility fallback, an exception to the rule against them. Prisma ORM renames the schema the first time a command that changes the database runs with ORM 8.0, so a database last changed by an ORM 8 release candidate still has the old name, and Studio would otherwise show it no history. The fallback is removed when Studio stops supporting databases written by ORM 8 release candidates. The contract store's primary key is `core_hash`: a contract's storage hash is its identity (see the Migration System subsystem doc in the prisma/orm repository). The columns Studio consumes:
 
 - `ledger.id` — apply order (bigserial)
-- `ledger.space` — contract space (`app` for the application schema)
+- `ledger.space` — contract space (`app` for the application schema, an extension's name for its schema, `_prisma` for the Prisma contract space)
 - `ledger.migration_name`, `ledger.migration_hash` — identity; the name is empty for synthesised `db init`/`db update` applies
 - `ledger.origin_core_hash`, `ledger.destination_core_hash` — the contract-graph edge; both are contract identifiers that resolve into the store by hash equality
 - `ledger.operations` — the executed operation envelopes, including per-step SQL and `operationClass`
 - `ledger.created_at` — apply time
 - `contract.contract_json` — full contract IR, LEFT JOINed twice (once per edge endpoint); null when no contract is stored under that hash
 
-Both endpoint snapshots come straight from the joins — a baseline origin (no stored contract) yields a null before-state and diffs against the empty contract; an unresolved origin hash (out-of-band drift, snapshot-less predecessor) yields null rather than a wrong baseline. No client-side chain reconstruction exists. Rows are read through the standard `Adapter.raw` surface, so every executor (direct TCP, BFF, PGlite) works unchanged. Databases bootstrapped before the `contract` table existed are queried without the joins (detection below) — the list still renders, with empty diffs.
+The ledger queries leave out rows whose `space` is `_prisma`. Those are the migrations of the Prisma contract space, which keeps Prisma's own tables: they are not the project's migrations, and their contracts are never stored. Rows of the application and of extensions are listed.
+
+Both endpoint snapshots come straight from the joins. No client-side chain reconstruction exists. Rows are read through the standard `Adapter.raw` surface, so every executor (direct TCP, BFF, PGlite) works unchanged. Databases bootstrapped before the `contract` table existed are queried without the joins (detection below); the list still renders, and every migration shows the missing-contract line described below.
+
+`parseLedgerRows` in `data/migrations.ts` normalises each row:
+
+- **Origin.** A migration with no origin is a baseline. The ledger records that as SQL null, `''` (`db init`, `db update`), `'empty'` (`db migrate`) or `'sha256:empty'` (builds before Prisma ORM 8.0.0-rc.1, as in the demo fixture). All four become `fromHash: null`; any other value is an origin hash.
+- **Contracts.** A stored contract is readable when it is an object with `domain.namespaces`, the structure the diff engine reads models and enums from. `isReadableContract` in `data/migration-contracts.ts` is the one definition: `parseLedgerRows` uses it to decide availability, and `parseContractSnapshot` uses it before reading models. An unreadable document (not JSON, not an object, or without that structure) becomes `null`, the same as a contract that is not stored. A readable contract with no models stays readable.
 
 ## Detection
 
-`useMigrationsDetection` derives the schema and contract-table presence purely from introspection data (`detectMigrationTables` checks `introspection.schemas[schema].tables["ledger"|"contract"]` and the ledger's columns for `prisma`, then `prisma_contract`); the schema goes into every ledger query, and the contract-table flag picks the joined or join-less one. The Migrations navigation item is gated by `useHasMigrationHistory`, which additionally runs a one-row `EXISTS` probe (not a full ledger fetch — snapshots can be megabytes of jsonb): a database with no ledger table in either schema, or with an empty ledger, hides the item. Stale `view=migrations` URLs against such a database show the view's empty state rather than breaking navigation.
+`useMigrationsDetection` derives the schema and contract-table presence purely from introspection data (`detectMigrationTables` checks `introspection.schemas[schema].tables["ledger"|"contract"]` and the ledger's columns for `prisma`, then `prisma_contract`); the schema goes into every ledger query, and the contract-table flag picks the joined or join-less one. The Migrations navigation item is gated by `useHasMigrationHistory`, which additionally runs a one-row `EXISTS` probe (not a full ledger fetch — snapshots can be megabytes of jsonb): a database with no ledger table in either schema, or whose ledger holds no rows outside the `_prisma` space, hides the item. Stale `view=migrations` URLs against such a database show the view's empty state rather than breaking navigation.
 
-## Missing Contract Data
+## Missing Contracts
 
-When the ledger has rows but none of them joins to a contract snapshot (the `contract` table is missing or empty — a database written by a prisma-next predating the 1:1 table), there is nothing to diff: the view keeps the migration list and the SQL panel (both are pure ledger data), hides the All models toggle and Schema button, and replaces the canvas with an upgrade notice pointing at the latest Prisma Next. A single non-null snapshot anywhere renders the normal canvas with whatever data exists.
+Prisma ORM stores each applied migration's destination contract only when the project's `db.ledgerContracts` setting allows it, and never for the `_prisma` space. The setting lives in the project's config, not in the database, so a database cannot say why a contract is missing: storing was off, or the contract could not be read. Studio therefore applies one rule to every migration, decided by `canShowSchemaChange` in `data/migration-contracts.ts`, an internal module:
 
-## Snapshot Coverage
+- A migration's schema change is shown when its destination contract is available and either it is a baseline (an all-added diff) or its origin contract is available too.
+- Otherwise the view keeps the migration in the list with its SQL panel (both are pure ledger data), shows no diff chips, hides the All models toggle and Schema button, and replaces the canvas with one neutral line: "This migration's contract is not available, so its schema change cannot be shown." The line gives no reason and no advice, because Studio cannot know the reason.
 
-Prisma Next writes only each apply's destination contract into the store, yet both endpoints of every edge resolve: every non-baseline origin hash was some predecessor apply's destination hash, so its contract is already stored, and content addressing means a contract revisited by a rollback cycle exists exactly once. The hash join is the correctness guard — there is nothing for Studio to verify or reconstruct client-side.
+The view never diffs against an empty contract in place of a missing one, so a missing destination is never drawn as every model removed, and a missing origin never as every model added. The rule is decided per migration, so one migration without contracts does not hide the diffs of others. The view passes `null` for both sides when the rule says no, and `SchemaDiff` shows the `missingSnapshotsMessage` it is given, hides the Schema button and closes an open Schema panel, while the SQL panel stays available. `SchemaDiffCanvas` has no message of its own for that case, because `SchemaDiff` never renders it with both sides `null`.
+
+Content addressing means a contract revisited by a rollback cycle is stored once, and a non-baseline origin is normally some earlier migration's destination, so with storing on both endpoints resolve.
 
 ## Diff Engine
 
@@ -98,9 +108,7 @@ height so the canvas can measure its viewport.
 
 `@prisma/studio-core/data/migrations` exports `readRecordedSchema(executor)`.
 The reader requires a PostgreSQL executor.
-It probes both schemas for the tables in one `to_regclass` query, picks the schema by the same rule as the Migrations view, and reads the newest `app` ledger destination with its
-stored contract in a bounded query. Missing tables, an empty ledger, and a
-missing current snapshot have distinct statuses. The reader never substitutes
+It probes both schemas for the tables in one `pg_catalog` query, picks the schema by the same rule as the Migrations view, and reads the newest `app` ledger destination with its stored contract in a bounded query. It never reads an extension's or `_prisma`'s migration. It reads the ledger before it looks at the contract table, so the statuses are: `no-ledger` (no Prisma ledger), `empty` (no `app` migration, even when the contract table is missing), `no-contract-store` (an `app` migration but no contract table), `missing-snapshot` (the newest `app` migration's destination contract is missing or unreadable, by the readability rule above) and `available`. The reader never substitutes
 an older snapshot and does not introspect or mutate the live schema. The host
 must authorize the database before supplying an executor and authorize both
 databases when comparing branches.
@@ -117,4 +125,4 @@ After `pnpm build`, `node demo/schema-app/server.mjs` serves a sandboxed host at
 
 ## Demo Seeding
 
-`seed-migrations.ts` replays a fixture captured from the prisma-next `migrations-showcase` example (`demo/ppg-dev/fixtures/prisma-contract-migrations.json`): it recreates the `prisma` schema (signatures, ledger, and the hash-keyed contract store), upserts each migration's after-state under its destination hash (`ON CONFLICT DO NOTHING` — the fixture's `contract_json_before` values are intentionally not written; origins resolve as predecessors' destinations), fills `signatures` from the fixture's `marker` rows (the fixture was captured from a release candidate), restores the ledger rows, and re-executes every operation's SQL in ledger order so the live schema matches the migration history exactly. A few showcase rows are inserted so the resulting tables are browsable.
+`seed-migrations.ts` replays a fixture captured from the `migrations-showcase` example in the prisma/orm repository (`demo/ppg-dev/fixtures/prisma-contract-migrations.json`): it recreates the `prisma` schema (signatures, ledger, and the hash-keyed contract store), upserts each migration's after-state under its destination hash (`ON CONFLICT DO NOTHING` — the fixture's `contract_json_before` values are intentionally not written; origins resolve as predecessors' destinations), fills `signatures` from the fixture's `marker` rows (the fixture was captured from a release candidate), restores the ledger rows, and re-executes every operation's SQL in ledger order so the live schema matches the migration history exactly. A few showcase rows are inserted so the resulting tables are browsable.
