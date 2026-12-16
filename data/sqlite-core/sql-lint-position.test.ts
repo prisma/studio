@@ -32,6 +32,11 @@ const CASES: Array<[name: string, sql: string, marked: string]> = [
     "select '😀' as x\nfrom task\nwhere",
     "select '😀' as x\nfrom task\nwhere«»",
   ],
+  [
+    "end of input after a trailing comment",
+    "select * from -- note",
+    "select * from -- note«»",
+  ],
   // Cases that already landed correctly.
   [
     "two emoji before an unknown column",

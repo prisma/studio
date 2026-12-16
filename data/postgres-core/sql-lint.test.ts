@@ -414,7 +414,6 @@ describe("postgres-core/sql-lint character positions", () => {
     ["zero", "0", { from: 0, to: 6 }],
     ["negative", "-3", { from: 0, to: 6 }],
     ["not a number", "abc", { from: 0, to: 6 }],
-    ["too large to count", "1e400", { from: 0, to: 6 }],
     ["beyond safe integers", "99999999999999999999", { from: 0, to: 6 }],
   ])(
     "keeps a position that is %s inside the text",

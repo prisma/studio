@@ -32,6 +32,13 @@ const CASES: Array<[name: string, sql: string, marked: string]> = [
     "select *\nfrom task\nwhere",
     "select *\nfrom task\nwhere«»",
   ],
+  [
+    // A trailing comment is part of the statement, and Postgres reports end
+    // of input after it.
+    "end of input after a trailing comment",
+    "select * from -- note",
+    "select * from -- note«»",
+  ],
   // Characters outside the BMP before the error.
   [
     "two emoji before an unknown column",
