@@ -37,6 +37,13 @@ const CASES: Array<[name: string, sql: string, marked: string]> = [
     "select * from -- note",
     "select * from -- note«»",
   ],
+  ["end of input after UNION", "select 1 union", "select 1 union«»"],
+  // A name that reads "incomplete input" is not an unfinished statement.
+  [
+    "a bracket-quoted name that reads incomplete input",
+    "select 1 union [incomplete input]",
+    "select 1 union «[incomplete input]»",
+  ],
   // Cases that already landed correctly.
   [
     "two emoji before an unknown column",

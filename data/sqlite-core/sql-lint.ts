@@ -134,8 +134,9 @@ function inferRangeFromMessage(
   message: string,
 ): { from: number; to: number } | null {
   // An unfinished statement, such as `select * from`. SQLite gives no
-  // position, so mark where the statement stops.
-  if (/\bincomplete input\b/i.test(message)) {
+  // position, so mark where the statement stops. Match the whole message, so
+  // a name that reads "incomplete input" in another error does not count.
+  if (/^(?:[A-Z_]+:\s*)?incomplete input$/i.test(message.trim())) {
     return getEndOfSqlRange(sql);
   }
 
