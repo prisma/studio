@@ -344,7 +344,15 @@ leftover work outside the timing, so it never slows the next run.
 ### Run time and disk (Mac mini M1, 16 GB, PostgreSQL 17.12)
 
 - Scale 0.01: seeding about 9 s; the server's folder peaks at about 340 MB.
-- Scale 1: see the PR for the recorded numbers.
+- Scale 1, three runs:
+  - seeding takes about 1 minute (56 to 79 s);
+  - a whole run takes 11 to 13 minutes (674 to 760 s). Most of that is
+    the two searches: Studio gives up after 5 s, but the server spends 25
+    to 50 s on each one, and the harness waits for it between runs;
+  - the server's folder peaked at about 4.8 GB, and the TPC-H CSV export
+    takes about 780 MB more while the data is generated.
+- First run: `pnpm bench:install` downloads about 400 MB into
+  `bench/node_modules`.
 
 ### Other databases later
 
