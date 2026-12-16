@@ -93,35 +93,58 @@ async function openFreshSqlView(
   return nextPage;
 }
 
-/** Replaces the editor text with `text`, typed, and reads the completions. */
+/** Reads the options of the open, up-to-date completion list. */
+async function readCompletions(sqlPage: Page): Promise<CompletionOption[]> {
+  // While a new query is pending, CodeMirror keeps the previous list open and
+  // marks it disabled, so a disabled list may belong to text already replaced.
+  return await sqlPage.evaluate(() =>
+    [
+      ...document.querySelectorAll(
+        ".cm-tooltip-autocomplete:not(.cm-tooltip-autocomplete-disabled) li",
+      ),
+    ].map((option) => {
+      const icon = option.querySelector(".cm-completionIcon");
+      const type =
+        [...(icon?.classList ?? [])]
+          .find((name) => name.startsWith("cm-completionIcon-"))
+          ?.slice("cm-completionIcon-".length) ?? "";
+
+      return {
+        icon: icon ? getComputedStyle(icon, "::after").content : "",
+        label: option.querySelector(".cm-completionLabel")?.textContent ?? "",
+        type,
+      };
+    }),
+  );
+}
+
+/**
+ * Replaces the editor text with `text`, typed, and reads the completions once
+ * the list offers `expected` (label and kind), so a list left over from
+ * earlier text is never read.
+ */
 async function completionsFor(
   sqlPage: Page,
   text: string,
+  expected: Pick<CompletionOption, "label" | "type">,
 ): Promise<CompletionOption[]> {
   await sqlPage.locator(".cm-content").click();
   await sqlPage.keyboard.press("Escape");
   await sqlPage.keyboard.press("ControlOrMeta+a");
   await sqlPage.keyboard.press("Backspace");
   await sqlPage.keyboard.type(text);
-  await sqlPage.locator(".cm-tooltip-autocomplete li").first().waitFor();
 
-  return await sqlPage.evaluate(() =>
-    [...document.querySelectorAll(".cm-tooltip-autocomplete li")].map(
-      (option) => {
-        const icon = option.querySelector(".cm-completionIcon");
-        const type =
-          [...(icon?.classList ?? [])]
-            .find((name) => name.startsWith("cm-completionIcon-"))
-            ?.slice("cm-completionIcon-".length) ?? "";
-
-        return {
-          icon: icon ? getComputedStyle(icon, "::after").content : "",
-          label: option.querySelector(".cm-completionLabel")?.textContent ?? "",
-          type,
-        };
-      },
-    ),
-  );
+  let options: CompletionOption[] = [];
+  await expect
+    .poll(async () => {
+      options = await readCompletions(sqlPage);
+      return options.some(
+        (option) =>
+          option.label === expected.label && option.type === expected.type,
+      );
+    })
+    .toBe(true);
+  return options;
 }
 
 describe.each(DATABASES)("SQL completion icons on $name", (database) => {
@@ -142,10 +165,12 @@ describe.each(DATABASES)("SQL completion icons on $name", (database) => {
   describe.each(["light", "dark"] as const)("in %s mode", (colorScheme) => {
     it("shows keyword completions with the keyword icon, not the key", async () => {
       const sqlPage = await openFreshSqlView(url, colorScheme);
-      const options = await completionsFor(sqlPage, "de");
+      const options = await completionsFor(sqlPage, "de", {
+        label: "default",
+        type: "keyword",
+      });
       const keywords = options.filter((option) => option.type === "keyword");
 
-      expect(keywords.map((option) => option.label)).toContain("default");
       expect(
         options.filter((option) => option.icon.includes(KEY_ICON)),
       ).toEqual([]);
@@ -160,6 +185,7 @@ describe.each(DATABASES)("SQL completion icons on $name", (database) => {
       const tables = await completionsFor(
         sqlPage,
         `select * from ${database.table.slice(0, 4)}`,
+        { label: database.table, type: "type" },
       );
       expect(tables.find((option) => option.label === database.table)).toEqual({
         icon: TABLE_ICON,
@@ -171,6 +197,7 @@ describe.each(DATABASES)("SQL completion icons on $name", (database) => {
       const columns = await completionsFor(
         sqlPage,
         `select ${database.table}.`,
+        { label: database.column, type: "property" },
       );
       expect(
         columns.find((option) => option.label === database.column),
