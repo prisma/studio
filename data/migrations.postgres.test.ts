@@ -13,6 +13,11 @@ import {
   type PrismaTablesSchema,
 } from "./prisma-tables-schema";
 
+const OLD_CONTRACT = { domain: { namespaces: { public: { models: {} } } } };
+const CURRENT_CONTRACT = {
+  domain: { namespaces: { public: { models: { User: {} } } } },
+};
+
 async function createPrismaTables(
   db: PGlite,
   schema: PrismaTablesSchema,
@@ -21,8 +26,8 @@ async function createPrismaTables(
   await db.exec(`create schema "${schema}";
     create table "${schema}".ledger (id bigint primary key, space text, migration_name text, migration_hash text, origin_core_hash text, destination_core_hash text, operations jsonb, created_at timestamptz);
     create table "${schema}".contract (core_hash text primary key, contract_json jsonb);
-    insert into "${schema}".contract values ('old', '{"domain":{"models":{}}}');
-    insert into "${schema}".ledger (id, space, destination_core_hash, created_at) values (1, 'app', 'old', now()), (2, 'app', '${currentCoreHash}', now()), (3, 'auth', 'old', now());`);
+    insert into "${schema}".contract values ('old', '${JSON.stringify(OLD_CONTRACT)}');
+    insert into "${schema}".ledger (id, space, destination_core_hash, created_at) values (1, 'app', 'old', now()), (2, 'app', '${currentCoreHash}', now()), (3, 'auth', 'old', now()), (4, '_prisma', 'prisma-own', now());`);
 }
 
 describe.each(PRISMA_TABLES_SCHEMAS)(
@@ -39,15 +44,63 @@ describe.each(PRISMA_TABLES_SCHEMAS)(
         ]);
         await db.query(`insert into "${schema}".contract values ($1, $2)`, [
           "current",
-          { domain: { models: { User: {} } } },
+          CURRENT_CONTRACT,
         ]);
         expect(await readRecordedSchema(executor)).toMatchObject([
           null,
           {
             status: "available",
             coreHash: "current",
-            contract: { domain: { models: { User: {} } } },
+            contract: CURRENT_CONTRACT,
           },
+        ]);
+      } finally {
+        await db.close();
+      }
+    });
+
+    it("leaves out the Prisma contract space's migrations, and finds no history when only they are recorded", async () => {
+      const db = new PGlite();
+      try {
+        await createPrismaTables(db, schema, "current");
+        for (const sql of [
+          ledgerQuery(schema),
+          ledgerQueryWithoutContract(schema),
+        ]) {
+          const { rows } = await db.query<{ space: string }>(sql);
+          expect(rows.map((row) => row.space)).toEqual(["app", "app", "auth"]);
+        }
+        await db.exec(
+          `delete from "${schema}".ledger where space <> '_prisma'`,
+        );
+        expect((await db.query(ledgerProbeQuery(schema))).rows).toEqual([
+          { has_rows: false },
+        ]);
+        expect(
+          await readRecordedSchema(createPGLiteExecutor(db)),
+        ).toMatchObject([null, { status: "empty" }]);
+      } finally {
+        await db.close();
+      }
+    });
+
+    it("reports an empty ledger without a contract table until an app migration is recorded", async () => {
+      const db = new PGlite();
+      try {
+        await db.exec(`create schema "${schema}";
+          create table "${schema}".ledger (id bigint primary key, space text, migration_name text, migration_hash text, origin_core_hash text, destination_core_hash text, operations jsonb, created_at timestamptz);
+          insert into "${schema}".ledger (id, space, destination_core_hash, created_at) values (1, '_prisma', 'prisma-own', now()), (2, 'auth', 'ext', now());`);
+        const executor = createPGLiteExecutor(db);
+        expect(await readRecordedSchema(executor)).toMatchObject([
+          null,
+          { status: "empty" },
+        ]);
+        await db.exec(
+          `insert into "${schema}".ledger (id, space, destination_core_hash, created_at) values (3, 'app', 'current', now())`,
+        );
+        expect(await readRecordedSchema(executor)).toMatchObject([
+          null,
+          { status: "no-contract-store", coreHash: "current" },
         ]);
       } finally {
         await db.close();
@@ -67,7 +120,7 @@ describe.each(PRISMA_TABLES_SCHEMAS)(
         );
         expect(probe.rows).toEqual([{ has_rows: true }]);
         expect(withContract.rows.map((row) => row.contract_json_after)).toEqual(
-          [{ domain: { models: {} } }, null, { domain: { models: {} } }],
+          [OLD_CONTRACT, null, OLD_CONTRACT],
         );
         expect(withoutContract.rows).toHaveLength(3);
       } finally {
@@ -117,7 +170,7 @@ it("reads Prisma's tables from the schema named prisma", async () => {
     await db.exec(`create schema prisma;
       create table prisma.ledger (id bigint primary key, space text, migration_name text, migration_hash text, origin_core_hash text, destination_core_hash text, operations jsonb, created_at timestamptz);
       create table prisma.contract (core_hash text primary key, contract_json jsonb);
-      insert into prisma.contract values ('current', '{"domain":{"models":{}}}');
+      insert into prisma.contract values ('current', '{"domain":{"namespaces":{}}}');
       insert into prisma.ledger (id, space, destination_core_hash, created_at) values (1, 'app', 'current', now());`);
     expect(await readRecordedSchema(createPGLiteExecutor(db))).toMatchObject([
       null,

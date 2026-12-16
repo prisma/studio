@@ -3,7 +3,10 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { StudioMigration } from "../../../../data/migrations";
+import {
+  parseLedgerRows,
+  type StudioMigration,
+} from "../../../../data/migrations";
 import { MigrationsView } from "./MigrationsView";
 
 const { useMigrationsMock, useNavigationMock, setMigrationParamMock } =
@@ -112,6 +115,8 @@ function migration(overrides: Partial<StudioMigration>): StudioMigration {
   };
 }
 
+const mountedViews = new Set<() => void>();
+
 function renderView() {
   const container = document.createElement("div");
   document.body.appendChild(container);
@@ -121,15 +126,58 @@ function renderView() {
     root.render(<MigrationsView />);
   });
 
-  return {
-    container,
-    cleanup: () => {
-      act(() => {
-        root.unmount();
-      });
-      container.remove();
-    },
+  const cleanup = () => {
+    if (!mountedViews.delete(cleanup)) {
+      return;
+    }
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
   };
+  mountedViews.add(cleanup);
+
+  return { container, cleanup };
+}
+
+const CONTRACT_UNAVAILABLE =
+  "This migration's contract is not available, so its schema change cannot be shown.";
+
+function ledgerRow(overrides: Record<string, unknown>): Record<string, unknown> {
+  return {
+    id: 1,
+    space: "app",
+    migration_name: "20260702T2236_init_users",
+    migration_hash: "sha256:mig",
+    origin_core_hash: "sha256:c1",
+    destination_core_hash: "sha256:c2",
+    operations: [
+      {
+        id: "op.create",
+        label: 'Create table "user"',
+        operationClass: "additive",
+        execute: [{ sql: 'CREATE TABLE "user" ()' }],
+      },
+    ],
+    created_at: "2026-07-02T22:36:00Z",
+    contract_json_before: null,
+    contract_json_after: null,
+    ...overrides,
+  };
+}
+
+function showLedger(rows: Record<string, unknown>[]) {
+  useMigrationsMock.mockReturnValue({
+    hasMigrationLedger: true,
+    isLoading: false,
+    isError: false,
+    migrations: parseLedgerRows(rows).reverse(),
+  });
+}
+
+function chipsOf(container: HTMLElement, id: number): string | undefined {
+  return container.querySelector(`[data-testid="migration-list-item-${id}"]`)
+    ?.textContent ?? undefined;
 }
 
 describe("MigrationsView", () => {
@@ -139,7 +187,7 @@ describe("MigrationsView", () => {
       setMigrationParam: setMigrationParamMock,
     });
     useMigrationsMock.mockReturnValue({
-      hasPrismaNextMigrations: true,
+      hasMigrationLedger: true,
       isLoading: false,
       isError: false,
       migrations: [
@@ -161,6 +209,9 @@ describe("MigrationsView", () => {
   });
 
   afterEach(() => {
+    for (const cleanup of [...mountedViews]) {
+      cleanup();
+    }
     vi.clearAllMocks();
     document.body.innerHTML = "";
   });
@@ -270,7 +321,7 @@ describe("MigrationsView", () => {
     );
 
     useMigrationsMock.mockReturnValue({
-      hasPrismaNextMigrations: true,
+      hasMigrationLedger: true,
       isLoading: false,
       isError: false,
       migrations: [
@@ -321,39 +372,131 @@ describe("MigrationsView", () => {
     cleanup();
   });
 
-  it("shows an upgrade notice instead of the canvas when no row carries a contract", () => {
-    useMigrationsMock.mockReturnValue({
-      hasPrismaNextMigrations: true,
-      isLoading: false,
-      isError: false,
-      migrations: [
-        migration({ id: 2, contractBefore: null, contractAfter: null }),
-        migration({ id: 1, contractBefore: null, contractAfter: null }),
-      ],
+  describe("a migration whose schema change cannot be shown", () => {
+    const users = contract({ User: { id: {}, email: {} } });
+    const usersAndProjects = contract({
+      User: { id: {}, email: {} },
+      Project: { id: {}, name: {} },
     });
 
-    const { container, cleanup } = renderView();
+    it.each([
+      {
+        case: "its destination contract is missing",
+        before: users,
+        after: null,
+      },
+      {
+        case: "its origin contract is missing",
+        before: null,
+        after: usersAndProjects,
+      },
+      { case: "both contracts are missing", before: null, after: null },
+      {
+        case: "its destination contract is unreadable",
+        before: users,
+        after: { meta: {}, models: { User: {} } },
+      },
+      {
+        case: "its destination contract is not valid JSON",
+        before: users,
+        after: "{not json",
+      },
+    ])("shows the neutral line and no diff when $case", ({ before, after }) => {
+      showLedger([
+        ledgerRow({
+          contract_json_before: before,
+          contract_json_after: after,
+        }),
+      ]);
 
-    const notice = container.querySelector(
-      '[data-testid="migration-contract-upgrade-notice"]',
-    );
+      const { container } = renderView();
 
-    expect(notice?.textContent).toContain(
-      "update to the latest version of Prisma Next",
-    );
-    expect(container.querySelector('[data-testid="diff-canvas"]')).toBeNull();
-    // Diff-dependent controls hide; the SQL panel still works off ledger data.
-    expect(
-      container.querySelector('[data-testid="migration-show-all-models"]'),
-    ).toBeNull();
-    expect(
-      container.querySelector('[data-testid="migration-panel-schema"]'),
-    ).toBeNull();
-    expect(
-      container.querySelector('[data-testid="migration-panel-sql"]'),
-    ).not.toBeNull();
+      expect(
+        container.querySelector(
+          '[data-testid="migration-contract-upgrade-notice"]',
+        )?.textContent,
+      ).toBe(CONTRACT_UNAVAILABLE);
+      expect(container.querySelector('[data-testid="diff-canvas"]')).toBeNull();
+      expect(chipsOf(container, 1)).not.toMatch(/[+−~]\d/);
+      expect(
+        container.querySelector('[data-testid="migration-show-all-models"]'),
+      ).toBeNull();
+      expect(
+        container.querySelector('[data-testid="migration-panel-schema"]'),
+      ).toBeNull();
+      expect(
+        container.querySelector('[data-testid="migration-panel-sql"]'),
+      ).not.toBeNull();
+    });
 
-    cleanup();
+    it("decides per migration, so a neighbour with both contracts still shows its diff", () => {
+      showLedger([
+        ledgerRow({
+          id: 1,
+          origin_core_hash: "",
+          destination_core_hash: "sha256:c1",
+          contract_json_after: users,
+        }),
+        ledgerRow({
+          id: 2,
+          origin_core_hash: "sha256:c1",
+          destination_core_hash: "sha256:c2",
+          contract_json_before: users,
+          contract_json_after: null,
+        }),
+      ]);
+      useNavigationMock.mockReturnValue({
+        migrationParam: "1",
+        setMigrationParam: setMigrationParamMock,
+      });
+
+      const { container } = renderView();
+
+      expect(
+        container.querySelector('[data-testid="diff-canvas"]'),
+      ).not.toBeNull();
+      expect(chipsOf(container, 1)).toContain("+1 model");
+      expect(chipsOf(container, 2)).not.toMatch(/[+−~]\d/);
+    });
+  });
+
+  it.each([null, "", "empty", "sha256:empty"])(
+    "shows a baseline whose origin is recorded as %j as an all-added diff",
+    (origin) => {
+      showLedger([
+        ledgerRow({
+          origin_core_hash: origin,
+          contract_json_after: contract({ User: { id: {} } }),
+        }),
+      ]);
+
+      const { container } = renderView();
+
+      expect(
+        container.querySelector('[data-testid="diff-canvas"]'),
+      ).not.toBeNull();
+      expect(
+        container.querySelector(
+          '[data-testid="migration-contract-upgrade-notice"]',
+        ),
+      ).toBeNull();
+      expect(chipsOf(container, 1)).toContain("+1 model");
+      expect(container.textContent).toContain("∅");
+    },
+  );
+
+  it("shows the diff of a readable contract with no models", () => {
+    showLedger([
+      ledgerRow({
+        contract_json_before: contract({ User: { id: {} } }),
+        contract_json_after: contract({}),
+      }),
+    ]);
+
+    const { container } = renderView();
+
+    expect(container.querySelector('[data-testid="diff-canvas"]')).not.toBeNull();
+    expect(chipsOf(container, 1)).toContain("−1 model");
   });
 
   it("renders an all-models toggle for the diff canvas", () => {
@@ -425,9 +568,25 @@ describe("MigrationsView", () => {
     cleanup();
   });
 
+  it("says the migration ledger is empty without naming Prisma Next", () => {
+    useMigrationsMock.mockReturnValue({
+      hasMigrationLedger: true,
+      isLoading: false,
+      isError: false,
+      migrations: [],
+    });
+
+    const { container } = renderView();
+
+    expect(container.textContent).toContain(
+      "The migration ledger is empty. Apply a migration with Prisma to see it here.",
+    );
+    expect(container.textContent).not.toMatch(/prisma[ -]next/i);
+  });
+
   it("shows an empty state when no ledger is detected", () => {
     useMigrationsMock.mockReturnValue({
-      hasPrismaNextMigrations: false,
+      hasMigrationLedger: false,
       isLoading: false,
       isError: false,
       migrations: [],
@@ -436,8 +595,9 @@ describe("MigrationsView", () => {
     const { container, cleanup } = renderView();
 
     expect(container.textContent).toContain(
-      "No Prisma Next migration ledger detected",
+      "No migration ledger was found in this database.",
     );
+    expect(container.textContent).not.toMatch(/prisma[ -]next/i);
 
     cleanup();
   });

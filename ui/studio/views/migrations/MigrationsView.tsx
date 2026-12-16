@@ -2,7 +2,10 @@ import dayjs from "dayjs";
 import { TriangleAlert } from "lucide-react";
 import { useMemo } from "react";
 
-import type { StudioMigration } from "../../../../data/migrations";
+import {
+  canShowSchemaChange,
+  type StudioMigration,
+} from "../../../../data/migrations";
 import { Skeleton } from "../../../components/ui/skeleton";
 import { useMigrations } from "../../../hooks/use-migrations";
 import { useNavigation } from "../../../hooks/use-navigation";
@@ -33,10 +36,13 @@ function MigrationListItem(props: {
   const { index, isSelected, migration, onSelect } = props;
   const stats = useMemo(
     () =>
-      summarizeDiff(
-        diffContracts(migration.contractBefore, migration.contractAfter).stats,
-      ),
-    [migration.contractBefore, migration.contractAfter],
+      canShowSchemaChange(migration)
+        ? summarizeDiff(
+            diffContracts(migration.contractBefore, migration.contractAfter)
+              .stats,
+          )
+        : [],
+    [migration],
   );
 
   return (
@@ -102,8 +108,11 @@ function MigrationListItem(props: {
   );
 }
 
+const CONTRACT_UNAVAILABLE_MESSAGE =
+  "This migration's contract is not available, so its schema change cannot be shown.";
+
 export function MigrationsView(_props: ViewProps) {
-  const { hasPrismaNextMigrations, isLoading, isError, migrations } =
+  const { hasMigrationLedger, isLoading, isError, migrations } =
     useMigrations();
   const { migrationParam, setMigrationParam } = useNavigation();
   const [showAllModels, setShowAllModels] = useUiState<boolean>(
@@ -128,9 +137,8 @@ export function MigrationsView(_props: ViewProps) {
     return migrations[0] ?? null;
   }, [migrationParam, migrations]);
 
-  const contractDataMissing =
-    migrations.length > 0 &&
-    migrations.every((migration) => migration.contractAfter == null);
+  const showSchemaChange =
+    selectedMigration !== null && canShowSchemaChange(selectedMigration);
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden bg-background">
@@ -142,9 +150,9 @@ export function MigrationsView(_props: ViewProps) {
         )}
       </StudioHeader>
 
-      {!hasPrismaNextMigrations ? (
+      {!hasMigrationLedger ? (
         <div className="flex flex-1 items-center justify-center px-6 text-center text-sm text-muted-foreground">
-          No Prisma Next migration ledger detected in this database.
+          No migration ledger was found in this database.
         </div>
       ) : isLoading ? (
         <div className="flex flex-1 gap-4 p-4">
@@ -162,8 +170,8 @@ export function MigrationsView(_props: ViewProps) {
         </div>
       ) : migrations.length === 0 ? (
         <div className="flex flex-1 items-center justify-center px-6 text-center text-sm text-muted-foreground">
-          The migration ledger is empty — apply a migration with prisma-next to
-          see it here.
+          The migration ledger is empty. Apply a migration with Prisma to see it
+          here.
         </div>
       ) : (
         <div className="flex min-h-0 flex-1">
@@ -189,10 +197,10 @@ export function MigrationsView(_props: ViewProps) {
               <SchemaDiff
                 scoped={false}
                 before={
-                  contractDataMissing ? null : selectedMigration.contractBefore
+                  showSchemaChange ? selectedMigration.contractBefore : null
                 }
                 after={
-                  contractDataMissing ? null : selectedMigration.contractAfter
+                  showSchemaChange ? selectedMigration.contractAfter : null
                 }
                 title={selectedMigration.displayName}
                 fromLabel={shortHash(selectedMigration.fromHash)}
@@ -203,7 +211,7 @@ export function MigrationsView(_props: ViewProps) {
                 onShowAllModelsChange={setShowAllModels}
                 detailsPanelHeight={detailsPanelHeight}
                 onDetailsPanelHeightChange={setDetailsPanelHeight}
-                missingSnapshotsMessage="Please update to the latest version of Prisma Next to view migrations in Studio"
+                missingSnapshotsMessage={CONTRACT_UNAVAILABLE_MESSAGE}
               />
             )}
           </main>

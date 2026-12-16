@@ -25,11 +25,14 @@ export interface StudioMigration {
   name: string;
   displayName: string;
   hash: string;
+  /** Origin core hash; `null` for a baseline. */
   fromHash: string | null;
   toHash: string;
   appliedAt: Date | null;
   operations: StudioMigrationOperation[];
+  /** The origin's contract; `null` when it is missing or unreadable. */
   contractBefore: unknown;
+  /** The destination's contract; `null` when it is missing or unreadable. */
   contractAfter: unknown;
   isDestructive: boolean;
 }
@@ -48,6 +51,53 @@ function parseJsonish(value: unknown): unknown {
   } catch {
     return null;
   }
+}
+
+/**
+ * The ledger records "no origin" (a baseline) as SQL null, `''` (`db init`,
+ * `db update`), `'empty'` (`db migrate`) or `'sha256:empty'` (builds before
+ * Prisma ORM 8.0.0-rc.1).
+ */
+const BASELINE_ORIGINS = new Set(["", "empty", "sha256:empty"]);
+
+function parseOrigin(value: unknown): string | null {
+  return typeof value === "string" && !BASELINE_ORIGINS.has(value)
+    ? value
+    : null;
+}
+
+/**
+ * A stored contract Studio can read: an object with `domain.namespaces`, the
+ * structure the schema diff reads models and enums from. A readable contract
+ * may have no models.
+ */
+function isReadableContract(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    isRecord(value.domain) &&
+    isRecord(value.domain.namespaces)
+  );
+}
+
+function parseContract(value: unknown): unknown {
+  const parsed = parseJsonish(value);
+  return isReadableContract(parsed) ? parsed : null;
+}
+
+/**
+ * Whether a migration's schema change can be drawn: its destination contract
+ * is available, and so is its origin's unless it is a baseline.
+ */
+export function canShowSchemaChange(
+  migration: Pick<
+    StudioMigration,
+    "fromHash" | "contractBefore" | "contractAfter"
+  >,
+): boolean {
+  return (
+    migration.contractAfter != null &&
+    (migration.fromHash === null || migration.contractBefore != null)
+  );
 }
 
 function toDisplayName(migrationName: string): string {
@@ -140,19 +190,15 @@ export function parseLedgerRows(
       name,
       displayName: toDisplayName(name),
       hash: typeof row.migration_hash === "string" ? row.migration_hash : "",
-      fromHash:
-        typeof row.origin_core_hash === "string" &&
-        row.origin_core_hash.length > 0
-          ? row.origin_core_hash
-          : null,
+      fromHash: parseOrigin(row.origin_core_hash),
       toHash:
         typeof row.destination_core_hash === "string"
           ? row.destination_core_hash
           : "",
       appliedAt: parseAppliedAt(row.created_at),
       operations,
-      contractBefore: parseJsonish(row.contract_json_before) ?? null,
-      contractAfter: parseJsonish(row.contract_json_after) ?? null,
+      contractBefore: parseContract(row.contract_json_before),
+      contractAfter: parseContract(row.contract_json_after),
       isDestructive: operations.some(
         (operation) => operation.operationClass === "destructive",
       ),
@@ -165,6 +211,13 @@ export function parseLedgerRows(
 }
 
 export interface RecordedSchema {
+  /**
+   * - `available`: the newest `app` migration's destination contract is stored and readable.
+   * - `no-ledger`: the database has no Prisma ledger.
+   * - `empty`: the ledger has no `app` migration.
+   * - `no-contract-store`: the ledger has an `app` migration but the database has no contract table.
+   * - `missing-snapshot`: the newest `app` migration's destination contract is missing or unreadable.
+   */
   status:
     | "available"
     | "no-ledger"
@@ -213,11 +266,19 @@ function probedPrismaTables(
   return bySchema;
 }
 
-function currentAppContractQuery(schema: PrismaTablesSchema): string {
-  return `select l."id", l."space", l."destination_core_hash",
+function currentAppContractQuery(
+  schema: PrismaTablesSchema,
+  hasContract: boolean,
+): string {
+  return hasContract
+    ? `select l."id", l."space", l."destination_core_hash",
   l."created_at", c."contract_json" as "contract_json_after"
   from "${schema}"."ledger" l
   left join "${schema}"."contract" c on c."core_hash" = l."destination_core_hash"
+  where l."space" = 'app'
+  order by l."id" desc limit 1`
+    : `select l."id", l."space", l."destination_core_hash", l."created_at"
+  from "${schema}"."ledger" l
   where l."space" = 'app'
   order by l."id" desc limit 1`;
 }
@@ -243,22 +304,26 @@ export async function readRecordedSchema(
     (candidate) => probed.get(candidate)?.ledgerColumns ?? null,
   );
   if (schema === null) return [null, empty];
-  if (probed.get(schema)?.hasContract !== true)
-    return [null, { ...empty, status: "no-contract-store" }];
+  const hasContract = probed.get(schema)?.hasContract === true;
   const [ledgerError, rows] = await executor.execute<Record<string, unknown>>(
-    { sql: currentAppContractQuery(schema), parameters: [] },
+    { sql: currentAppContractQuery(schema, hasContract), parameters: [] },
     options,
   );
   if (ledgerError) return [ledgerError];
   const latest = parseLedgerRows(rows)[0];
   if (!latest) return [null, { ...empty, status: "empty" }];
+  const found = {
+    contract: latest.contractAfter,
+    coreHash: latest.toHash,
+    appliedAt: latest.appliedAt,
+  };
+  if (!hasContract)
+    return [null, { ...found, status: "no-contract-store" }];
   return [
     null,
     {
+      ...found,
       status: latest.contractAfter == null ? "missing-snapshot" : "available",
-      contract: latest.contractAfter,
-      coreHash: latest.toHash,
-      appliedAt: latest.appliedAt,
     },
   ];
 }
