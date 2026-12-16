@@ -6,7 +6,7 @@
  * none of them applied. These tests open a 120-row table, turn infinite
  * scroll on, scroll to the end, and check that the footer shows the switch
  * and the row count without page controls, and that the page controls come
- * back when infinite scroll is turned off.
+ * back when infinite scroll is turned off, with the switch staying in place.
  *
  * They use their own table (`infinite_footer_e2e_<random id>`), created once
  * and dropped at the end, so no other table is touched. Nothing is written to
@@ -187,15 +187,37 @@ describe("the table footer with infinite scroll", () => {
         .boundingBox()
         .then((box) => box?.height);
     const pagedFooterHeight = await footerHeight();
+    const switchBox = await infiniteScrollSwitch().boundingBox();
+    const switchCenter = {
+      x: switchBox!.x + switchBox!.width / 2,
+      y: switchBox!.y + switchBox!.height / 2,
+    };
 
-    await infiniteScrollSwitch().click();
+    await page.mouse.move(switchCenter.x, switchCenter.y - 200, { steps: 5 });
+    await page.mouse.move(switchCenter.x, switchCenter.y, { steps: 5 });
+    await page.mouse.down();
+    await page.mouse.up();
     await expect.poll(() => pageControls().count()).toBe(0);
-    // Dropping the page controls must not change the footer height, or the
-    // grid would jump when the switch is toggled.
+    // Dropping the page controls must leave the switch where it was, so a
+    // second click on the same spot turns infinite scroll off again, and
+    // must not change the height of a one-line footer, or the grid would
+    // jump.
+    await expect(infiniteScrollSwitch().boundingBox()).resolves.toEqual(
+      switchBox,
+    );
     await expect(footerHeight()).resolves.toBe(pagedFooterHeight);
 
-    // Turn it off from the keyboard: the switch must stay reachable.
+    await page.mouse.down();
+    await page.mouse.up();
+    await expect.poll(() => pageControls().count()).toBe(1);
+    await expect(
+      infiniteScrollSwitch().getAttribute("aria-checked"),
+    ).resolves.toBe("false");
+
+    // The switch also works from the keyboard in both directions.
     await infiniteScrollSwitch().focus();
+    await page.keyboard.press("Space");
+    await expect.poll(() => pageControls().count()).toBe(0);
     await page.keyboard.press("Space");
     await expect.poll(() => pageControls().count()).toBe(1);
     await screenshot("infinite-scroll-footer-turned-off");

@@ -188,9 +188,38 @@ export function DataGridPagination(props: DataGridPaginationProps) {
           </div>
         ) : (
           <div className="flex min-h-8 flex-wrap items-center gap-2">
+            <div
+              className={cn(
+                "flex h-7 items-center gap-2 px-1 font-sans text-xs",
+                shouldBlockInteraction && "opacity-70",
+              )}
+            >
+              <Switch
+                id={infiniteScrollControlId}
+                aria-label="Infinite scroll"
+                checked={infiniteScrollEnabled}
+                onMouseDown={handleBlockedMouseDown}
+                onCheckedChange={(checked) => {
+                  if (shouldBlockInteraction) {
+                    handleBlockedInteraction();
+                    return;
+                  }
+
+                  onInfiniteScrollEnabledChange?.(checked === true);
+                }}
+              />
+              <Label
+                className="cursor-pointer font-sans text-xs font-normal text-muted-foreground"
+                htmlFor={infiniteScrollControlId}
+                onMouseDown={handleBlockedMouseDown}
+              >
+                Infinite scroll
+              </Label>
+            </div>
             {/*
               Infinite scroll loads rows by scrolling, so page controls do not
-              apply; the footer keeps only the switch and the row count.
+              apply; the footer keeps only the switch and the row count. The
+              switch comes first so it stays in place when they are dropped.
             */}
             {infiniteScrollEnabled ? null : (
               <div
@@ -294,7 +323,7 @@ export function DataGridPagination(props: DataGridPaginationProps) {
                   <span className="shrink-0">{pageCount}</span>
                 </div>
                 <DropdownMenu
-                  open={isPageSizeMenuOpen}
+                  open={isPageSizeMenuOpen && !shouldDisablePageControls}
                   onOpenChange={(nextOpen) => {
                     if (shouldBlockInteraction) {
                       if (nextOpen) {
@@ -423,34 +452,6 @@ export function DataGridPagination(props: DataGridPaginationProps) {
                 </Button>
               </div>
             )}
-            <div
-              className={cn(
-                "flex h-7 items-center gap-2 px-1 font-sans text-xs",
-                shouldBlockInteraction && "opacity-70",
-              )}
-            >
-              <Switch
-                id={infiniteScrollControlId}
-                aria-label="Infinite scroll"
-                checked={infiniteScrollEnabled}
-                onMouseDown={handleBlockedMouseDown}
-                onCheckedChange={(checked) => {
-                  if (shouldBlockInteraction) {
-                    handleBlockedInteraction();
-                    return;
-                  }
-
-                  onInfiniteScrollEnabledChange?.(checked === true);
-                }}
-              />
-              <Label
-                className="cursor-pointer font-sans text-xs font-normal text-muted-foreground"
-                htmlFor={infiniteScrollControlId}
-                onMouseDown={handleBlockedMouseDown}
-              >
-                Infinite scroll
-              </Label>
-            </div>
           </div>
         )}
         {rowCountLabel == null ? null : (
