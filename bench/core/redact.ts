@@ -13,16 +13,17 @@ const SECRET_WORD =
 const URL_USERINFO = /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/)[^\s/?#"`]*@/gi;
 /**
  * `password=...`, `PGPASSWORD=...`, `GITHUB_TOKEN: ...`. A quoted value runs
- * to its closing quote, past escaped quotes; an unquoted one to the next
- * space, `&`, `;`, `,` or quote.
+ * to its closing quote, past escaped quotes and past a backslash before a
+ * line break (`[\s\S]`, because `.` stops at one); an unquoted one to the
+ * next space, `&`, `;`, `,` or quote.
  */
 const SECRET_ASSIGNMENT = new RegExp(
-  `\\b(\\w*${SECRET_WORD})(\\s*[=:]\\s*)("(?:[^"\\\\]|\\\\.)*"|'(?:[^'\\\\]|\\\\.)*'|[^\\s&;,'"]+)`,
+  `\\b(\\w*${SECRET_WORD})(\\s*[=:]\\s*)("(?:[^"\\\\]|\\\\[\\s\\S])*"|'(?:[^'\\\\]|\\\\[\\s\\S])*'|[^\\s&;,'"]+)`,
   "gi",
 );
 /** `"password": "..."`, `"dbPassword": "..."`, `"db-password": "..."` */
 const JSON_SECRET_FIELD = new RegExp(
-  `("[\\w-]*${SECRET_WORD}"\\s*:\\s*)"(?:[^"\\\\]|\\\\.)*"`,
+  `("[\\w-]*${SECRET_WORD}"\\s*:\\s*)"(?:[^"\\\\]|\\\\[\\s\\S])*"`,
   "gi",
 );
 const BEARER = /\b(bearer)\s+[a-z0-9._~+/-]+=*/gi;

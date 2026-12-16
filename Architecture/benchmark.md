@@ -139,8 +139,8 @@ printed errors:
   password in URLs, assignments whose name ends in a secret word
   (`password=`, `PGPASSWORD=`, `GITHUB_TOKEN:`, `"dbPassword": "..."`) and
   bearer tokens. A quoted assignment value runs to its closing quote, past
-  escaped quotes; an unquoted one ends at the next space, `&`, `;`, `,` or
-  quote. `redactDeep()` also replaces the values of keys such as
+  escaped quotes and line breaks escaped with a backslash; an unquoted one
+  ends at the next space, `&`, `;`, `,` or quote. `redactDeep()` also replaces the values of keys such as
   `password`, `accessToken` or `serviceRoleKey`.
 - Because the known password is matched anywhere, a database the harness did
   not start needs a password of at least 12 characters. A short one, such

@@ -56,6 +56,18 @@ describe("redactSecrets", () => {
     );
   });
 
+  it("removes a quoted value that has a backslash before a line break", () => {
+    expect(redactSecrets('password="abc\\\ndef" tail')).toBe(
+      `password=${REDACTED} tail`,
+    );
+    expect(redactSecrets("token='abc\\\r\ndef' tail")).toBe(
+      `token=${REDACTED} tail`,
+    );
+    expect(redactSecrets('{"password": "abc\\\ndef", "next": 1}')).toBe(
+      `{"password": "${REDACTED}", "next": 1}`,
+    );
+  });
+
   it("removes assignments whose name ends in a secret word", () => {
     expect(
       redactSecrets(
