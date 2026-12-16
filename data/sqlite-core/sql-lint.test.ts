@@ -69,6 +69,35 @@ describe("sqlite-core/sql-lint", () => {
   });
 });
 
+describe("sqlite-core/sql-lint end of input", () => {
+  it.each(["incomplete input", "SQLITE_ERROR: incomplete input"])(
+    "marks %j as a point at the end of the statement",
+    (message) => {
+      const sql = "select * from";
+      const [diagnostic] = createLintDiagnosticsFromSQLiteError({
+        error: new Error(message),
+        positionOffset: 3,
+        sql,
+      });
+
+      expect(diagnostic).toMatchObject({
+        from: 3 + sql.length,
+        to: 3 + sql.length,
+      });
+    },
+  );
+
+  it("does not read a name in another error as end of input", () => {
+    const sql = "select * from x";
+    const [diagnostic] = createLintDiagnosticsFromSQLiteError({
+      error: new Error("no such table: incomplete input"),
+      sql,
+    });
+
+    expect(diagnostic).not.toMatchObject({ from: sql.length, to: sql.length });
+  });
+});
+
 describe("sqlite-core/sql-lint token ranges", () => {
   it("marks the missing table as a whole word, not inside a comment or longer name", () => {
     const sql =

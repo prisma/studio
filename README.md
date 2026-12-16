@@ -330,6 +330,8 @@ type SerializedError = {
 
 type SqlLintDiagnostic = {
   code?: string;
+  // Offsets into the submitted `sql`, in JavaScript string (UTF-16) units.
+  // `from === to` marks a point, such as the end of an unfinished statement.
   from: number;
   message: string;
   severity: "error" | "warning" | "info" | "hint";

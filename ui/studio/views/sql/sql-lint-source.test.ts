@@ -159,4 +159,61 @@ describe("sql-lint-source", () => {
       },
     ]);
   });
+
+  describe("diagnostic ranges", () => {
+    async function lintWith(
+      sql: string,
+      diagnostic: { from: number; to: number },
+    ) {
+      const lintSql = vi.fn<LintSqlRunner>().mockResolvedValue([
+        null,
+        {
+          diagnostics: [
+            { ...diagnostic, message: "oops", severity: "error" as const },
+          ],
+        },
+      ]);
+      const { source } = createSqlLintSource({ lintSql });
+      const [result] = await source(createView(sql) as never);
+
+      return { from: result!.from, to: result!.to };
+    }
+
+    it("keeps a point at the end of the text", async () => {
+      await expect(
+        lintWith("select * from", { from: 13, to: 13 }),
+      ).resolves.toEqual({ from: 13, to: 13 });
+    });
+
+    it("keeps a point between two characters", async () => {
+      await expect(
+        lintWith("select * from; select 1", { from: 13, to: 13 }),
+      ).resolves.toEqual({ from: 13, to: 13 });
+    });
+
+    it("moves a point past the end back to the end", async () => {
+      await expect(lintWith("select", { from: 40, to: 40 })).resolves.toEqual({
+        from: 6,
+        to: 6,
+      });
+    });
+
+    it("keeps a range at least one character wide", async () => {
+      await expect(lintWith("select", { from: 2, to: 1 })).resolves.toEqual({
+        from: 2,
+        to: 3,
+      });
+    });
+
+    it.each([
+      ["not numbers", Number.NaN, Number.NaN, { from: 0, to: 0 }],
+      ["infinite", -Infinity, Infinity, { from: 0, to: 0 }],
+      ["fractional", 1.5, 3.7, { from: 1, to: 3 }],
+    ])(
+      "keeps offsets that are %s inside the text",
+      async (_name, from, to, range) => {
+        await expect(lintWith("select", { from, to })).resolves.toEqual(range);
+      },
+    );
+  });
 });

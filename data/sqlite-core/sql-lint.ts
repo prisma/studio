@@ -8,6 +8,7 @@ import type {
 import type { Executor } from "../executor";
 import {
   findSqlTokenRange,
+  getEndOfSqlRange,
   validateSqlForLint,
 } from "../postgres-core/sql-lint";
 import { asQuery } from "../query";
@@ -132,6 +133,13 @@ function inferRangeFromMessage(
   sql: string,
   message: string,
 ): { from: number; to: number } | null {
+  // An unfinished statement, such as `select * from`. SQLite gives no
+  // position, so mark where the statement stops. Match the whole message, so
+  // a name that reads "incomplete input" in another error does not count.
+  if (/^(?:[A-Z_]+:\s*)?incomplete input$/i.test(message.trim())) {
+    return getEndOfSqlRange(sql);
+  }
+
   const nearMatch = /near\s+["'`]([^"'`]+)["'`]/i.exec(message);
   if (nearMatch?.[1]) {
     return findTokenRange(sql, nearMatch[1]);
