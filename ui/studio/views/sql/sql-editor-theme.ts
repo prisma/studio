@@ -71,6 +71,12 @@ const sqlEditorChrome = EditorView.theme({
     backgroundColor: "var(--accent)",
     color: "var(--accent-foreground)",
   },
+  // CodeMirror's stock keyword icon is a key, which means primary key
+  // everywhere else in Studio. Use a letter like CodeMirror's own icons for
+  // variables (𝑥), constants (𝐶) and types and tables (𝑡).
+  ".cm-completionIcon-keyword": {
+    "&:after": { content: "'𝑘'" },
+  },
   ".cm-matchingBracket": {
     backgroundColor: "var(--accent)",
     outline: "none",
