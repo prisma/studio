@@ -156,9 +156,9 @@ export async function seedTpch(
 
     return Number(row?.count ?? 0);
   } finally {
-    process.off("exit", removeExport);
     duckdb.closeSync();
     instance.closeSync();
     await rm(exportDirectory, { force: true, recursive: true });
+    process.off("exit", removeExport);
   }
 }

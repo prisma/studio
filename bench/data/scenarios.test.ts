@@ -124,6 +124,20 @@ describe("buildScenarios", () => {
     ).toEqual([{ column: "l_orderkey", direction: "desc" }]);
   });
 
+  it("sorts an unindexed column like a first click on its header: ascending", () => {
+    // An unsorted column's header calls toggleSorting(false) on the first
+    // click (ui/studio/grid/DataGridHeader.tsx, handleSortToggle).
+    expect(
+      ["data.sort.unindexed.tpch-lineitem", "data.sort.unindexed.rows5m"].map(
+        (id) =>
+          scenarios.find((scenario) => scenario.id === id)?.request.sortOrder,
+      ),
+    ).toEqual([
+      [{ column: "l_shipdate", direction: "asc" }],
+      [{ column: "created_at", direction: "asc" }],
+    ]);
+  });
+
   it("searches rows5m for the email the seeder gives row 4,242,424", () => {
     expect(
       scenarios.find((scenario) => scenario.id === "data.search.rows5m")

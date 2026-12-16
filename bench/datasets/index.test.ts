@@ -9,6 +9,14 @@ describe("siblingDatabaseName", () => {
     );
   });
 
+  it("refuses a name a connection URL must percent-encode, which postgres.js would not decode", () => {
+    expect(() => siblingDatabaseName("bench+x")).toThrow(
+      'The database name "bench+x" has characters a connection URL must percent-encode',
+    );
+    expect(() => siblingDatabaseName("bench$x")).toThrow(/percent-encode/);
+    expect(siblingDatabaseName("Bench-x.1")).toBe("Bench-x.1_many_tables");
+  });
+
   it("refuses a name PostgreSQL would cut at 63 bytes, which would break the next run", () => {
     const longest = "a".repeat(63 - "_many_tables".length);
 

@@ -231,7 +231,12 @@ so they never slow the other scenarios (Studio introspects the whole
 database). The harness creates and marks it on every run. If it already
 exists from an earlier run, it is dropped and created again, but only when
 it carries the disposable mark. That check runs before anything is written,
-so a refusal leaves both databases as they were.
+so a refusal leaves both databases as they were; so does the check that the
+role can create databases (CREATEDB) and owns an earlier run's
+`_many_tables`, which it must drop. The main database's name
+may be at most 51 bytes and use only letters, digits, `_`, `-` and `.`, so
+the second name fits PostgreSQL's 63-byte limit and needs no escaping in a
+connection URL.
 
 **Why TPC-H.** The standard set needs to be recognised, large, generated
 deterministically at any size and free to redistribute as a generator.
@@ -267,14 +272,17 @@ response body are exactly what Studio sends and receives, minus the
 network. Requests run concurrently on a connection pool, like a host with a
 pool; the repo demo runs one query at a time, so there introspection's two
 parallel queries take turns. Page size is Studio's default, 25 rows; the default order is every
-primary-key column ascending, as in the table view.
+primary-key column ascending, as in the table view. Studio orders number
+columns by `cast(column as numeric)`, which the primary-key index can't
+serve, so `page.first`, `page.deep` and `sort.pk` read and sort the whole
+table, as `sort.unindexed` does: the scenarios measure Studio as it is.
 
 | Scenario | Datasets | User action |
 | --- | --- | --- |
 | `page.first` | all four tables | Open the table |
 | `page.deep` | `tpch-lineitem`, `rows5m` | Jump to the last page |
 | `sort.pk` | `tpch-lineitem`, `rows5m` | Click the first key column's sort button: that column, descending (the header replaces the default order with the clicked column) |
-| `sort.unindexed` | `tpch-lineitem`, `rows5m` | Sort by a column without an index |
+| `sort.unindexed` | `tpch-lineitem`, `rows5m` | Click the sort button of a column without an index (`l_shipdate`, `created_at`): that column, ascending |
 | `filter` | `tpch-lineitem`, `rows5m` | Filter a column without an index |
 | `search` | `tpch-lineitem`, `rows5m` | Search the table for a term |
 | `introspect` | `tables1500` | Load the schema (every Studio start) |
@@ -286,7 +294,9 @@ For each scenario, two timing metrics in ms:
 - `data.<scenario>.<dataset>`: how long Studio waited, from the adapter
   call to its result.
 - `.server`: how long the server spent on the scenario's queries, also
-  after Studio stopped waiting (see below).
+  after Studio stopped waiting (see below). It adds up each query's time,
+  so for `introspect`, whose two queries run at the same time, it can be
+  longer than the wait.
 
 And four deterministic metrics, the same on every run:
 
@@ -296,6 +306,11 @@ And four deterministic metrics, the same on every run:
 - `.buffers`: shared buffers (hit + read) from
   `EXPLAIN (ANALYZE, BUFFERS, SERIALIZE TEXT)` of the last measured run, so
   reading large (TOASTed) values counts too.
+
+Studio's connections and EXPLAIN's use the UTC timezone, whatever the
+server's or the machine's: introspection returns the session's timezone
+name, and timestamps are written in it, so `.bytes` would otherwise depend
+on where the benchmark runs.
 
 `details` keeps the request, every SQL statement with its parameters, the
 plan node types, the EXPLAIN totals and the plans. EXPLAIN runs once more

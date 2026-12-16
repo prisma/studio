@@ -59,6 +59,7 @@ export async function seedDatasets(
     // Check the second database before writing anything, so a refusal
     // leaves both databases as they were.
     await assertDisposableIfPresent(main, manyTablesUrl, manyTablesName);
+    await assertCanRecreate(main, manyTablesName);
 
     await main.unsafe("drop schema if exists tpch cascade");
     await main.unsafe(
@@ -118,6 +119,14 @@ export function siblingDatabaseName(mainName: string): string {
     );
   }
 
+  // The second database is reached through a URL, and postgres.js takes the
+  // database name from the URL's path without decoding it.
+  if (encodeURIComponent(mainName) !== mainName) {
+    throw new Error(
+      `The database name "${mainName}" has characters a connection URL must percent-encode, so the harness could not connect to "<name>${SIBLING_SUFFIX}". Use letters, digits, "_", "-" and ".".`,
+    );
+  }
+
   return name;
 }
 
@@ -151,6 +160,33 @@ async function recreateSiblingDatabase(
 
   await main.unsafe(`create database ${quoteIdentifier(name)}`);
   await markDatabaseDisposable(main, name);
+}
+
+/**
+ * Checks that the role can drop an existing `name` and create it again, so
+ * a missing privilege stops the run before seeding rather than after it.
+ */
+async function assertCanRecreate(main: Sql, name: string): Promise<void> {
+  const [row] = await main<
+    { canCreate: boolean; ownsExisting: boolean | null; role: string }[]
+  >`
+    select
+      current_user as role,
+      (select rolcreatedb or rolsuper from pg_roles where rolname = current_user) as "canCreate",
+      (select pg_has_role(current_user, datdba, 'MEMBER') from pg_database where datname = ${name}) as "ownsExisting"
+  `;
+
+  if (row!.ownsExisting === false) {
+    throw new Error(
+      `The role "${row!.role}" does not own "${name}", left by an earlier run, so seeding cannot drop it. Drop it as its owner, or seed as that role.`,
+    );
+  }
+
+  if (!row!.canCreate) {
+    throw new Error(
+      `The role "${row!.role}" cannot create databases, and seeding needs to create "${name}" for the 1,500 tables. Give it CREATEDB (alter role ${row!.role} createdb) or use a role that has it.`,
+    );
+  }
 }
 
 /**

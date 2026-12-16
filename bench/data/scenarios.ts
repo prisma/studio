@@ -68,7 +68,7 @@ export function buildScenarios(args: {
       dataset: "tpch-lineitem",
       table: lineitem.table,
       rows: lineitem.rows,
-      unindexedSort: { column: "l_shipdate", direction: "desc" },
+      unindexedSort: { column: "l_shipdate", direction: "asc" },
       filter: { column: "l_shipmode", value: "AIR" },
       searchTerm: "furiously",
     }),
@@ -76,7 +76,7 @@ export function buildScenarios(args: {
       dataset: "rows5m",
       table: rows5m.table,
       rows: rows5m.rows,
-      unindexedSort: { column: "created_at", direction: "desc" },
+      unindexedSort: { column: "created_at", direction: "asc" },
       filter: { column: "status", value: "pending" },
       // One existing row, near the end of the table.
       searchTerm: rows5mEmail(Math.round(rows5m.rows * 0.8484848)),
@@ -154,7 +154,7 @@ function tableScenarios(config: TableScenarioConfig): QueryScenario[] {
     queryScenario(
       dataset,
       "sort.unindexed",
-      `Sort by ${unindexedSort.column} ${unindexedSort.direction}, which has no index`,
+      `Click the sort button of ${unindexedSort.column}, which has no index: ascending`,
       { table, pageIndex: 0, sortOrder: [unindexedSort] },
     ),
     queryScenario(

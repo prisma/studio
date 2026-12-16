@@ -30,6 +30,13 @@ export interface ScenarioTarget {
 }
 
 /**
+ * Studio's sessions and EXPLAIN's run in UTC, whatever the server's or the
+ * machine's timezone: Studio's introspection returns the session's timezone
+ * name, so `.bytes` would differ between a UTC CI runner and a laptop.
+ */
+const SESSION_OPTIONS = { connection: { TimeZone: "UTC" } };
+
+/**
  * The query benchmark needs PostgreSQL 17 or later for `EXPLAIN (SERIALIZE)`,
  * which counts the buffers read while sending large values. One major
  * version also keeps `.buffers` comparable between machines.
@@ -50,7 +57,7 @@ export function assertSupportedPostgres(version: string): void {
  * executor.
  */
 export function createScenarioTarget(connectionString: string): ScenarioTarget {
-  const serverSql = createBenchSqlClient(connectionString);
+  const serverSql = createBenchSqlClient(connectionString, SESSION_OPTIONS);
   const bff = createInProcessBff(createPostgresJSExecutor(serverSql));
 
   return {
@@ -179,7 +186,10 @@ async function explainRequests(
   connectionString: string,
   requests: readonly RecordedRequest[],
 ): Promise<ExplainResult> {
-  const sql = createBenchSqlClient(connectionString, { max: 1 });
+  const sql = createBenchSqlClient(connectionString, {
+    ...SESSION_OPTIONS,
+    max: 1,
+  });
 
   try {
     const plans: ExplainOutput[] = [];

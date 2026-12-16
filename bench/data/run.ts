@@ -41,8 +41,8 @@ Options:
   --scale <n>    Dataset size. 1 = full (default), 0.01 = CI.
   --warmup <n>   Untimed runs before measuring each scenario (default 1).
   --runs <n>     Measured runs per scenario (default 5).
-  --only <text>  Only time scenarios whose metric id contains <text>. Every
-                 dataset is still seeded.
+  --only <text>  Only time scenarios whose id (data.<scenario>.<dataset>)
+                 contains <text>. Every dataset is still seeded.
   --out <dir>    Folder for the results file (default bench-results).
   --help         Show this help.
 

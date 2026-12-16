@@ -36,8 +36,10 @@ export function rows5mEmail(id: number): string {
 
 /**
  * `public.rows_5m`: an app-style table with a bigint identity primary key.
- * No secondary indexes, so filters and non-key sorts scan the table, as
- * they do on most real tables Studio users open.
+ * No secondary indexes, so filters scan the table, as they do on most real
+ * tables Studio users open. Studio orders number columns by
+ * `cast(column as numeric)`, so no sort here uses the primary-key index,
+ * not even the default key order.
  */
 export async function seedRowsTable(sql: Sql, rows: number): Promise<void> {
   const words = `(array[${WORDS.map((word) => `'${word}'`).join(", ")}])`;

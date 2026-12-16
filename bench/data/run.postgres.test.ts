@@ -143,6 +143,61 @@ describe.skipIf(
     ).toEqual(metric("data.page.first.largevalues.buffers").samples);
   });
 
+  it("measures the same bytes when the database's timezone isn't UTC", async () => {
+    // Introspection returns the session's timezone name, and PostgreSQL
+    // writes timestamptz values in the session's zone.
+    const setTimezone = (zone: string | undefined) =>
+      withClient(database.connectionString, async (sql) => {
+        for (const name of [
+          dataset("rows5m").databaseName,
+          dataset("tables1500").databaseName,
+        ]) {
+          await sql.unsafe(
+            zone
+              ? `alter database "${name}" set timezone to '${zone}'`
+              : `alter database "${name}" reset timezone`,
+          );
+        }
+      });
+    const bytes = (metrics: BenchMetric[]) =>
+      metrics
+        .filter((item) => item.id.endsWith(".bytes"))
+        .map((item) => [item.id, item.samples]);
+
+    await setTimezone("Asia/Kolkata");
+
+    try {
+      const again = [
+        ...(await runScenarios(
+          datasets,
+          { warmupRuns: 0, measuredRuns: 1, only: "data.page.first.rows5m" },
+          () => {},
+        )),
+        ...(await runScenarios(
+          datasets,
+          {
+            warmupRuns: 0,
+            measuredRuns: 1,
+            only: "data.introspect.tables1500",
+          },
+          () => {},
+        )),
+      ];
+
+      expect(bytes(again)).toEqual(
+        bytes(
+          metrics.filter(
+            (item) =>
+              item.id === "data.page.first.rows5m.bytes" ||
+              item.id === "data.introspect.tables1500.bytes",
+          ),
+        ),
+      );
+    } finally {
+      await setTimezone(undefined);
+    }
+  }, 120_000);
+
   it("seeds the same data again, replacing its own 1,500-table database", async () => {
     const siblingOid = () =>
       withClient(

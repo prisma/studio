@@ -11,6 +11,8 @@ import { isBenchDependencyInstalled } from "../core/bench-dependencies";
 const RUN_SCRIPT = fileURLToPath(new URL("./run.ts", import.meta.url));
 const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const hasBun = spawnSync("bun", ["--version"]).status === 0;
+// Windows has no process groups or SIGINT for process.kill(-pid).
+const canSendCtrlC = hasBun && process.platform !== "win32";
 
 /**
  * Ctrl-C in the terminal: `pnpm bench:data` runs `bun bench/data/run.ts`,
@@ -18,7 +20,7 @@ const hasBun = spawnSync("bun", ["--version"]).status === 0;
  * included. Nothing the run created may be left in the temporary folder.
  */
 describe.skipIf(
-  !hasBun ||
+  !canSendCtrlC ||
     !isBenchDependencyInstalled("embedded-postgres") ||
     !isBenchDependencyInstalled("@duckdb/node-api"),
 )("pressing Ctrl-C during pnpm bench:data", () => {
