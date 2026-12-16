@@ -90,6 +90,78 @@ describe("DataGridHeaderCell", () => {
     container.remove();
   });
 
+  describe("type label casing (PRS-1501)", () => {
+    let cleanup: (() => void) | undefined;
+
+    afterEach(() => {
+      cleanup?.();
+      cleanup = undefined;
+    });
+
+    /** Renders a header and returns its type label; `afterEach` unmounts it. */
+    function renderTypeLabel(datatype: Partial<Column["datatype"]>) {
+      const container = document.createElement("div");
+      document.body.appendChild(container);
+      const root = createRoot(container);
+
+      cleanup = () => {
+        act(() => {
+          root.unmount();
+        });
+        container.remove();
+      };
+
+      act(() => {
+        root.render(
+          <DataGridHeaderCell
+            column={{ datatype, name: "status" } as Column}
+          />,
+        );
+      });
+
+      return container.querySelector<HTMLElement>("[data-column-type-label]");
+    }
+
+    it("keeps the original casing of a user-defined PostgreSQL enum type", () => {
+      const label = renderTypeLabel({
+        group: "enum",
+        isNative: false,
+        name: "OrderStatus",
+        options: ["PENDING", "SHIPPED"],
+        schema: "public",
+      });
+
+      expect(label?.textContent).toBe("OrderStatus");
+      // happy-dom ignores `text-transform`; the e2e test checks what a real
+      // browser shows. Here: nothing lowercases the name on screen.
+      expect(label?.className).not.toContain("lowercase");
+    });
+
+    it("keeps the original casing of a user-defined PostgreSQL enum array type", () => {
+      const label = renderTypeLabel({
+        group: "enum",
+        isArray: true,
+        isNative: false,
+        name: "OrderStatus[]",
+        options: ["PENDING", "SHIPPED"],
+        schema: "public",
+      });
+
+      expect(label?.textContent).toBe("OrderStatus[]");
+      expect(label?.className).not.toContain("lowercase");
+    });
+
+    it("still lowercases native types, as every dialect's header does", () => {
+      const label = renderTypeLabel({
+        isNative: true,
+        name: "DateTime",
+        schema: "main",
+      });
+
+      expect(label?.className).toContain("lowercase");
+    });
+  });
+
   it("wraps tooltip icons in trigger spans instead of rendering raw svg triggers", () => {
     const container = document.createElement("div");
     document.body.appendChild(container);
@@ -145,7 +217,8 @@ describe("DataGridHeaderCell", () => {
           <DataGridHeaderCell
             column={
               {
-                datatype: { schema: "main", ...datatype },
+                // The SQLite adapter marks every type native.
+                datatype: { isNative: true, schema: "main", ...datatype },
                 name: "col",
               } as Column
             }
