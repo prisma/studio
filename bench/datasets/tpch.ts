@@ -136,8 +136,9 @@ export async function seedTpch(
       const file = path.join(exportDirectory, `${table.name}.csv`);
 
       await sql.unsafe(`create table tpch.${table.name} (${table.columns})`);
+      // A string literal doubles its apostrophes; TMPDIR may contain one.
       await duckdb.run(
-        `copy ${table.name} to '${file}' (format csv, header false)`,
+        `copy ${table.name} to '${file.replaceAll("'", "''")}' (format csv, header false)`,
       );
       const writable = await sql
         .unsafe(`copy tpch.${table.name} from stdin (format csv)`)

@@ -1,3 +1,7 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+
 import type { Sql } from "postgres";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -13,6 +17,7 @@ import {
   openBenchDatabase,
 } from "../core/postgres";
 import { seedDatasets } from "./index";
+import { seedTpch } from "./tpch";
 
 /**
  * The 1,500 tables live in a second database that seeding drops and creates
@@ -211,6 +216,41 @@ describe.skipIf(!isBenchDependencyInstalled("embedded-postgres"))(
           from pg_database where datname = 'creator_bench_many_tables'
         `,
       ).toEqual([{ owner: "creator" }]);
+    }, 120_000);
+  },
+);
+
+describe.skipIf(
+  !isBenchDependencyInstalled("embedded-postgres") ||
+    !isBenchDependencyInstalled("@duckdb/node-api"),
+)(
+  "seeding TPC-H from a temporary folder with an apostrophe in its path",
+  () => {
+    let database: BenchDatabase;
+    let sql: Sql;
+    let tmp: string;
+    const savedTmpdir = process.env.TMPDIR;
+
+    beforeAll(async () => {
+      database = await openBenchDatabase({ env: {} });
+      sql = createBenchSqlClient(database.connectionString, { max: 1 });
+      tmp = await mkdtemp(path.join(os.tmpdir(), "studio-bench-it's-"));
+    }, 120_000);
+
+    afterAll(async () => {
+      process.env.TMPDIR = savedTmpdir;
+      await sql?.end({ timeout: 5 });
+      await database?.close();
+      await rm(tmp, { force: true, recursive: true });
+    });
+
+    it("exports and loads every table", async () => {
+      // The CSV export goes in os.tmpdir(), which follows TMPDIR.
+      process.env.TMPDIR = tmp;
+
+      const lineitemRows = await seedTpch(sql, 0.01, () => {});
+
+      expect(lineitemRows).toBeGreaterThan(0);
     }, 120_000);
   },
 );

@@ -14,6 +14,45 @@ const hasBun = spawnSync("bun", ["--version"]).status === 0;
 // Windows has no process groups or SIGINT for process.kill(-pid).
 const canSendCtrlC = hasBun && process.platform !== "win32";
 
+/** Whether any process in process group `pgid` is still running. */
+function isGroupRunning(pgid: number): boolean {
+  try {
+    process.kill(-pgid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Stops process group `pgid` as Ctrl-C does, so the run can clean up after
+ * itself, and kills it if it is still running after that.
+ */
+async function stopGroup(pgid: number): Promise<void> {
+  const steps = [
+    { signal: "SIGINT", waitMs: 30_000 },
+    { signal: "SIGKILL", waitMs: 10_000 },
+  ] as const;
+
+  for (const { signal, waitMs } of steps) {
+    if (!isGroupRunning(pgid)) {
+      return;
+    }
+
+    try {
+      process.kill(-pgid, signal);
+    } catch {
+      return;
+    }
+
+    const deadline = Date.now() + waitMs;
+
+    while (isGroupRunning(pgid) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
+}
+
 /**
  * Ctrl-C in the terminal: `pnpm bench:data` runs `bun bench/data/run.ts`,
  * and the terminal sends SIGINT to its whole process group, PostgreSQL
@@ -25,12 +64,19 @@ describe.skipIf(
     !isBenchDependencyInstalled("@duckdb/node-api"),
 )("pressing Ctrl-C during pnpm bench:data", () => {
   const folders: string[] = [];
+  const groups: number[] = [];
 
   afterEach(async () => {
+    // A test that times out leaves its run going in its own process group,
+    // so stop the group before deleting the folders it works in.
+    for (const pgid of groups.splice(0)) {
+      await stopGroup(pgid);
+    }
+
     for (const folder of folders.splice(0)) {
       await rm(folder, { force: true, recursive: true });
     }
-  });
+  }, 60_000);
 
   async function interruptRun(trigger: RegExp) {
     const tmp = await mkdtemp(path.join(os.tmpdir(), "studio-bench-ctrl-c-"));
@@ -50,6 +96,7 @@ describe.skipIf(
       env,
       stdio: ["ignore", "pipe", "pipe"],
     });
+    groups.push(child.pid!);
     let output = "";
     let interrupted = false;
     const onOutput = (chunk: Buffer) => {
