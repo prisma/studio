@@ -22,6 +22,8 @@ import {
 
 const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const hasBun = spawnSync("bun", ["--version"]).status === 0;
+/** Ctrl-C reaches a process group, which only POSIX systems have. */
+const canSendCtrlC = hasBun && process.platform !== "win32";
 
 /**
  * Runs against a real PostgreSQL server that the harness starts from the
@@ -149,12 +151,38 @@ describe.skipIf(!isBenchDependencyInstalled("embedded-postgres"))(
           env: { ...process.env, TMPDIR: tmp, TEMP: tmp, TMP: tmp },
           stdio: ["ignore", "pipe", "pipe"],
         });
+        let output = "";
+        let interrupted = false;
+        child.stderr.on("data", (chunk: Buffer) => {
+          output += chunk.toString();
+        });
         child.stdout.on("data", (chunk: Buffer) => {
-          if (chunk.toString().includes("ready")) {
+          output += chunk.toString();
+
+          if (!interrupted && output.includes("ready")) {
+            interrupted = true;
             process.kill(-child.pid!, "SIGINT");
           }
         });
-        await new Promise((resolve) => child.on("exit", resolve));
+        const exit = await new Promise<{
+          code: number | null;
+          signal: string | null;
+        }>((resolve, reject) => {
+          child.on("error", reject);
+          child.on("exit", (code, signal) => resolve({ code, signal }));
+        });
+
+        // Without this, a server that never started would leave no folder
+        // either, and the test would pass without pressing Ctrl-C.
+        if (!interrupted) {
+          throw new Error(`The process exited before it was ready:\n${output}`);
+        }
+
+        if (exit.code !== 130 || exit.signal !== null) {
+          throw new Error(
+            `The process ended with ${JSON.stringify(exit)}, not exit code 130 after Ctrl-C:\n${output}`,
+          );
+        }
 
         return (await readdir(tmp)).filter((name) =>
           name.startsWith("studio-bench-pg-"),
@@ -164,7 +192,7 @@ describe.skipIf(!isBenchDependencyInstalled("embedded-postgres"))(
       }
     }
 
-    it.skipIf(!hasBun)(
+    it.skipIf(!canSendCtrlC)(
       "deletes its folder when Ctrl-C ends the process before close()",
       async () => {
         expect(
@@ -176,7 +204,7 @@ describe.skipIf(!isBenchDependencyInstalled("embedded-postgres"))(
       60_000,
     );
 
-    it.skipIf(!hasBun)(
+    it.skipIf(!canSendCtrlC)(
       "deletes its folder when Ctrl-C arrives and a handler calls close(), as the runner does",
       async () => {
         expect(
