@@ -25,6 +25,14 @@ const hasBun = spawnSync("bun", ["--version"]).status === 0;
 /** Ctrl-C reaches a process group, which only POSIX systems have. */
 const canSendCtrlC = hasBun && process.platform !== "win32";
 
+/** Whether System V shared memory segment `id` exists (`ipcs -m`, POSIX). */
+function sharedMemorySegmentExists(id: string): boolean {
+  // Both macOS and Linux print the segment id in the second column.
+  return spawnSync("ipcs", ["-m"], { encoding: "utf8" })
+    .stdout.split("\n")
+    .some((line) => line.trim().split(/\s+/)[1] === id);
+}
+
 /**
  * Runs against a real PostgreSQL server that the harness starts from the
  * embedded-postgres binaries, so the guard is checked against real catalog
@@ -121,11 +129,13 @@ describe.skipIf(!isBenchDependencyInstalled("embedded-postgres"))(
         log: (line) => lines.push(line),
       });
       const folder = /server in (.+)$/.exec(lines[0] ?? "")?.[1] ?? "";
-      const postmasterPid = Number(
-        readFileSync(path.join(folder, "data", "postmaster.pid"), "utf8").split(
-          "\n",
-        )[0],
-      );
+      const postmasterLines = readFileSync(
+        path.join(folder, "data", "postmaster.pid"),
+        "utf8",
+      ).split("\n");
+      const postmasterPid = Number(postmasterLines[0]);
+      // Line 7 holds the shared memory key and id.
+      const segmentId = postmasterLines[6]?.trim().split(/\s+/)[1] ?? "";
 
       // Like a crash: the server is gone before the harness stops it.
       process.kill(postmasterPid, "SIGKILL");
@@ -134,8 +144,21 @@ describe.skipIf(!isBenchDependencyInstalled("embedded-postgres"))(
         { timeout: 10_000 },
       );
 
-      await database.close();
-      expect(existsSync(folder)).toBe(false);
+      try {
+        await database.close();
+        expect(existsSync(folder)).toBe(false);
+      } finally {
+        // A killed server can't remove its System V shared memory segment,
+        // and macOS allows only 32, so every run of this test would use one
+        // up. Remove it, as the server does when it stops normally.
+        if (process.platform !== "win32" && segmentId) {
+          spawnSync("ipcrm", ["-m", segmentId]);
+        }
+      }
+
+      if (process.platform !== "win32") {
+        expect(sharedMemorySegmentExists(segmentId)).toBe(false);
+      }
     }, 30_000);
 
     // A terminal sends SIGINT to the whole process group. embedded-postgres's
