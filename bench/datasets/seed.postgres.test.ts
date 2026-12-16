@@ -61,85 +61,125 @@ describe.skipIf(!isBenchDependencyInstalled("embedded-postgres"))(
 );
 
 /**
- * The 1,500 tables need `create database`. A role without CREATEDB used to
+ * The 1,500 tables need `create database`, and an earlier run's
+ * `<name>_many_tables` must be dropped. A role that may do neither used to
  * find out only after the main database was seeded, minutes in at scale 1.
  */
 describe.skipIf(!isBenchDependencyInstalled("embedded-postgres"))(
-  "seeding as a role that cannot create databases",
+  "seeding as a role that is not a superuser",
   () => {
     let database: BenchDatabase;
     let admin: Sql;
-    let limited: Sql;
-    let limitedUrl: string;
+    const clients: Sql[] = [];
+
+    /** A client for `databaseName`, logged in as `role`. */
+    function connectAs(role: string, databaseName: string) {
+      const url = new URL(
+        connectionStringForDatabase(database.connectionString, databaseName),
+      );
+      url.username = role;
+      url.password = "bench";
+      const sql = createBenchSqlClient(url.toString(), { max: 1 });
+      clients.push(sql);
+      return { sql, target: { ...database, connectionString: url.toString() } };
+    }
+
+    /** A table seeding would drop, so a refusal must leave it in place. */
+    async function addKeptTable(sql: Sql) {
+      await sql.unsafe("create table public.rows_5m (kept int)");
+      await sql.unsafe("insert into public.rows_5m values (1)");
+    }
 
     beforeAll(async () => {
       database = await openBenchDatabase({ env: {} });
       admin = createBenchSqlClient(database.connectionString, { max: 1 });
-      await admin.unsafe("create role no_createdb login password 'bench'");
-      await admin.unsafe("create database limited_bench owner no_createdb");
-      await markDatabaseDisposable(admin, "limited_bench");
-      await admin.unsafe("alter role no_createdb createdb");
-      await admin.unsafe("create database other_bench owner no_createdb");
-      await markDatabaseDisposable(admin, "other_bench");
-      await admin.unsafe("create database other_bench_many_tables");
-      await markDatabaseDisposable(admin, "other_bench_many_tables");
-      await admin.unsafe("alter role no_createdb nocreatedb");
 
-      const url = new URL(
-        connectionStringForDatabase(database.connectionString, "limited_bench"),
-      );
-      url.username = "no_createdb";
-      url.password = "bench";
-      limitedUrl = url.toString();
-      limited = createBenchSqlClient(limitedUrl, { max: 1 });
+      const statements = [
+        "create role no_createdb login password 'bench'",
+        "create database limited_bench owner no_createdb",
+        "create role not_owner login createdb password 'bench'",
+        "create database other_bench owner not_owner",
+        "create database other_bench_many_tables",
+        // A member of the owner without its privileges (NOINHERIT) may not
+        // drop the owner's database.
+        "create role site_owner nologin",
+        "create role member_only login createdb noinherit password 'bench'",
+        "grant site_owner to member_only",
+        "create database member_bench owner member_only",
+        "create database member_bench_many_tables owner site_owner",
+        // The setup the docs give for your own server.
+        "create role creator login createdb password 'bench'",
+        "create database creator_bench owner creator",
+      ];
+
+      for (const statement of statements) {
+        await admin.unsafe(statement);
+      }
+
+      for (const name of [
+        "limited_bench",
+        "other_bench",
+        "other_bench_many_tables",
+        "member_bench",
+        "member_bench_many_tables",
+        "creator_bench",
+      ]) {
+        await markDatabaseDisposable(admin, name);
+      }
     }, 120_000);
 
     afterAll(async () => {
-      await limited?.end({ timeout: 5 });
+      for (const sql of clients.splice(0)) {
+        await sql.end({ timeout: 5 });
+      }
       await admin?.end({ timeout: 5 });
       await database?.close();
     });
 
     it("refuses before writing anything when the role lacks CREATEDB", async () => {
-      await expect(
-        seedDatasets(
-          { ...database, connectionString: limitedUrl, secrets: ["bench"] },
-          { scale: 0.01 },
-        ),
-      ).rejects.toThrow(
-        'The role "no_createdb" cannot create databases, and seeding needs to create "limited_bench_many_tables" for the 1,500 tables. Give it CREATEDB (alter role no_createdb createdb) or use a role that has it.',
+      const { sql, target } = connectAs("no_createdb", "limited_bench");
+      await addKeptTable(sql);
+
+      await expect(seedDatasets(target, { scale: 0.01 })).rejects.toThrow(
+        'The role "no_createdb" cannot create databases, and seeding needs to create "limited_bench_many_tables" for the 1,500 tables. Give it CREATEDB (alter role "no_createdb" createdb) or use a role that has it.',
       );
-      expect(
-        await limited`select nspname from pg_namespace where nspname = 'tpch'`,
-      ).toEqual([]);
+      expect(await sql`select kept from public.rows_5m`).toEqual([{ kept: 1 }]);
     }, 120_000);
 
-    it("refuses before writing anything when an earlier run's database has another owner", async () => {
-      await admin.unsafe("alter role no_createdb createdb");
-      const url = new URL(limitedUrl);
-      url.pathname = "/other_bench";
-      const other = createBenchSqlClient(url.toString(), { max: 1 });
+    it("refuses before writing anything when another role owns <name>_many_tables", async () => {
+      const { sql, target } = connectAs("not_owner", "other_bench");
+      await addKeptTable(sql);
 
-      try {
-        await expect(
-          seedDatasets(
-            {
-              ...database,
-              connectionString: url.toString(),
-              secrets: ["bench"],
-            },
-            { scale: 0.01 },
-          ),
-        ).rejects.toThrow(
-          'The role "no_createdb" does not own "other_bench_many_tables", left by an earlier run, so seeding cannot drop it. Drop it as its owner, or seed as that role.',
-        );
-        expect(
-          await other`select nspname from pg_namespace where nspname = 'tpch'`,
-        ).toEqual([]);
-      } finally {
-        await other.end({ timeout: 5 });
-        await admin.unsafe("alter role no_createdb nocreatedb");
-      }
+      await expect(seedDatasets(target, { scale: 0.01 })).rejects.toThrow(
+        'The role "not_owner" does not own "other_bench_many_tables", so seeding cannot drop and re-create it. Drop it as its owner, or seed as a role that owns it.',
+      );
+      expect(await sql`select kept from public.rows_5m`).toEqual([{ kept: 1 }]);
+    }, 120_000);
+
+    it("refuses before writing anything when the role is only a NOINHERIT member of the owner", async () => {
+      const { sql, target } = connectAs("member_only", "member_bench");
+      await addKeptTable(sql);
+
+      await expect(seedDatasets(target, { scale: 0.01 })).rejects.toThrow(
+        'The role "member_only" does not own "member_bench_many_tables", so seeding cannot drop and re-create it.',
+      );
+      expect(await sql`select kept from public.rows_5m`).toEqual([{ kept: 1 }]);
+    }, 120_000);
+
+    it("seeds as a role with CREATEDB that owns its database, as the docs set it up", async () => {
+      const { target } = connectAs("creator", "creator_bench");
+
+      const datasets = await seedDatasets(target, { scale: 0.01 });
+
+      expect(datasets.map((dataset) => dataset.databaseName)).toContain(
+        "creator_bench_many_tables",
+      );
+      expect(
+        await admin`
+          select pg_get_userbyid(datdba) as owner
+          from pg_database where datname = 'creator_bench_many_tables'
+        `,
+      ).toEqual([{ owner: "creator" }]);
     }, 120_000);
   },
 );

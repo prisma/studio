@@ -182,7 +182,7 @@ PostgreSQL server. Code: `bench/datasets` (seeding) and `bench/data`
 ```sh
 pnpm bench:data                  # full size, embedded PostgreSQL 17
 pnpm bench:data --scale 0.01     # CI size
-pnpm bench:data --only rows5m    # only time metric ids containing "rows5m"
+pnpm bench:data --only rows5m    # only time scenario ids containing "rows5m"
 ```
 
 To run on your own PostgreSQL server instead of the throwaway one, for
@@ -232,11 +232,12 @@ database). The harness creates and marks it on every run. If it already
 exists from an earlier run, it is dropped and created again, but only when
 it carries the disposable mark. That check runs before anything is written,
 so a refusal leaves both databases as they were; so does the check that the
-role can create databases (CREATEDB) and owns an earlier run's
-`_many_tables`, which it must drop. The main database's name
-may be at most 51 bytes and use only letters, digits, `_`, `-` and `.`, so
-the second name fits PostgreSQL's 63-byte limit and needs no escaping in a
-connection URL.
+role can create databases (CREATEDB) and owns an existing `_many_tables`
+(directly or through a role it inherits from), which it must drop. The main database's name
+may be at most 51 bytes, so the second name fits PostgreSQL's 63-byte
+limit, and may not contain characters a URL must percent-encode, because
+postgres.js does not decode the database name in a connection URL. ASCII
+letters, digits, `_`, `-` and `.` are safe.
 
 **Why TPC-H.** The standard set needs to be recognised, large, generated
 deterministically at any size and free to redistribute as a generator.
@@ -307,10 +308,21 @@ And four deterministic metrics, the same on every run:
   `EXPLAIN (ANALYZE, BUFFERS, SERIALIZE TEXT)` of the last measured run, so
   reading large (TOASTed) values counts too.
 
-Studio's connections and EXPLAIN's use the UTC timezone, whatever the
-server's or the machine's: introspection returns the session's timezone
-name, and timestamps are written in it, so `.bytes` would otherwise depend
-on where the benchmark runs.
+Two things outside the data reach the response body, and so `.bytes`:
+
+- The session's timezone name, which introspection returns. Studio's
+  connections and EXPLAIN's use UTC, whatever the server's or the
+  machine's timezone, so this does not depend on where the benchmark runs.
+  A `TimeZone` or `timezone` parameter in `STUDIO_BENCH_DATABASE_URL`
+  replaces UTC (postgres.js sends the URL's parameters last); one set with
+  `options=-c timezone=...` does not.
+- The database's name, which introspection also returns. Compare
+  `introspect` results from databases with the same name: the embedded
+  server and the CI job both use `studio_bench`, so the 1,500 tables are in
+  `studio_bench_many_tables`.
+
+Timestamps don't count here: they reach the JSON body as UTC strings in
+any session timezone.
 
 `details` keeps the request, every SQL statement with its parameters, the
 plan node types, the EXPLAIN totals and the plans. EXPLAIN runs once more

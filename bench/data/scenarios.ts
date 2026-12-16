@@ -46,7 +46,8 @@ interface TableScenarioConfig {
   dataset: DatasetName;
   table: Table;
   rows: number;
-  unindexedSort: SortOrderItem;
+  /** A column without an index; the scenario clicks its header once. */
+  unindexedColumn: string;
   filter: { column: string; value: string };
   searchTerm: string;
 }
@@ -68,7 +69,7 @@ export function buildScenarios(args: {
       dataset: "tpch-lineitem",
       table: lineitem.table,
       rows: lineitem.rows,
-      unindexedSort: { column: "l_shipdate", direction: "asc" },
+      unindexedColumn: "l_shipdate",
       filter: { column: "l_shipmode", value: "AIR" },
       searchTerm: "furiously",
     }),
@@ -76,7 +77,7 @@ export function buildScenarios(args: {
       dataset: "rows5m",
       table: rows5m.table,
       rows: rows5m.rows,
-      unindexedSort: { column: "created_at", direction: "asc" },
+      unindexedColumn: "created_at",
       filter: { column: "status", value: "pending" },
       // One existing row, near the end of the table.
       searchTerm: rows5mEmail(Math.round(rows5m.rows * 0.8484848)),
@@ -102,7 +103,7 @@ export function buildScenarios(args: {
 }
 
 function tableScenarios(config: TableScenarioConfig): QueryScenario[] {
-  const { dataset, filter, rows, searchTerm, table, unindexedSort } = config;
+  const { dataset, filter, rows, searchTerm, table, unindexedColumn } = config;
   const primaryKeyOrder = getPrimaryKeyDefaultSorting(table);
   const lastPageIndex = Math.max(0, Math.ceil(rows / STUDIO_PAGE_SIZE) - 1);
   const filterGroup: FilterGroup = {
@@ -154,8 +155,14 @@ function tableScenarios(config: TableScenarioConfig): QueryScenario[] {
     queryScenario(
       dataset,
       "sort.unindexed",
-      `Click the sort button of ${unindexedSort.column}, which has no index: ascending`,
-      { table, pageIndex: 0, sortOrder: [unindexedSort] },
+      `Click the sort button of ${unindexedColumn}, which has no index: ascending`,
+      {
+        table,
+        pageIndex: 0,
+        // The first click on an unsorted header sorts ascending
+        // (ui/studio/grid/DataGridHeader.tsx, handleSortToggle).
+        sortOrder: [{ column: unindexedColumn, direction: "asc" }],
+      },
     ),
     queryScenario(
       dataset,

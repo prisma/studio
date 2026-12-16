@@ -114,8 +114,13 @@ export async function seedTpch(
   );
   // Ctrl-C ends the run with process.exit() (see run.ts), which skips
   // `finally`; this still removes the export (≈780 MB at SF 1).
-  const removeExport = () =>
-    rmSync(exportDirectory, { force: true, recursive: true });
+  const removeExport = () => {
+    try {
+      rmSync(exportDirectory, { force: true, recursive: true });
+    } catch {
+      // The process is exiting; there is nobody left to report to.
+    }
+  };
   process.once("exit", removeExport);
 
   try {

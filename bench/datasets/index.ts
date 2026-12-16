@@ -123,7 +123,7 @@ export function siblingDatabaseName(mainName: string): string {
   // database name from the URL's path without decoding it.
   if (encodeURIComponent(mainName) !== mainName) {
     throw new Error(
-      `The database name "${mainName}" has characters a connection URL must percent-encode, so the harness could not connect to "<name>${SIBLING_SUFFIX}". Use letters, digits, "_", "-" and ".".`,
+      `The database name "${mainName}" has characters a connection URL must percent-encode, so the harness could not connect to "<name>${SIBLING_SUFFIX}". ASCII letters, digits, "_", "-" and "." are safe.`,
     );
   }
 
@@ -173,18 +173,18 @@ async function assertCanRecreate(main: Sql, name: string): Promise<void> {
     select
       current_user as role,
       (select rolcreatedb or rolsuper from pg_roles where rolname = current_user) as "canCreate",
-      (select pg_has_role(current_user, datdba, 'MEMBER') from pg_database where datname = ${name}) as "ownsExisting"
+      (select pg_has_role(current_user, datdba, 'USAGE') from pg_database where datname = ${name}) as "ownsExisting"
   `;
 
   if (row!.ownsExisting === false) {
     throw new Error(
-      `The role "${row!.role}" does not own "${name}", left by an earlier run, so seeding cannot drop it. Drop it as its owner, or seed as that role.`,
+      `The role "${row!.role}" does not own "${name}", so seeding cannot drop and re-create it. Drop it as its owner, or seed as a role that owns it.`,
     );
   }
 
   if (!row!.canCreate) {
     throw new Error(
-      `The role "${row!.role}" cannot create databases, and seeding needs to create "${name}" for the 1,500 tables. Give it CREATEDB (alter role ${row!.role} createdb) or use a role that has it.`,
+      `The role "${row!.role}" cannot create databases, and seeding needs to create "${name}" for the 1,500 tables. Give it CREATEDB (alter role ${quoteIdentifier(row!.role)} createdb) or use a role that has it.`,
     );
   }
 }
