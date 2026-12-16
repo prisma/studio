@@ -98,9 +98,10 @@ function renderEnumInput(args: {
   return container;
 }
 
+/** The value's button, found by its text (whatever its role). */
 function option(container: HTMLElement, label: string): HTMLButtonElement {
   const button = [
-    ...container.querySelectorAll<HTMLButtonElement>('[role="radio"]'),
+    ...container.querySelectorAll<HTMLButtonElement>("button"),
   ].find((element) => element.textContent?.trim() === label);
 
   if (!button) {
@@ -120,13 +121,15 @@ async function press(key: string) {
     document.activeElement?.dispatchEvent(
       new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key }),
     );
-    // The roving focus moves focus on the next tick.
+    // Let any focus move settle.
     await new Promise((resolve) => setTimeout(resolve, 0));
   });
 }
 
 describe("EnumInput keyboard", () => {
-  describe.each(["postgres", "mysql"] as const)("%s", (dialect) => {
+  describe("PostgreSQL enum", () => {
+    const dialect = "postgres";
+
     it("moves focus onto the current value when the options get focus", () => {
       const container = renderEnumInput({
         column: createEnumColumn({ dialect, nullable: false }),
@@ -213,6 +216,27 @@ describe("EnumInput keyboard", () => {
       expect(onSubmit).toHaveBeenCalledWith("draft");
     });
 
+    it("clicking the picked value again keeps it picked", async () => {
+      const onSubmit = vi.fn();
+      const container = renderEnumInput({
+        column: createEnumColumn({ dialect, nullable: false }),
+        onSubmit,
+        value: "open",
+      });
+
+      act(() => {
+        option(container, "open").click();
+      });
+
+      expect(option(container, "open").getAttribute("aria-checked")).toBe(
+        "true",
+      );
+
+      await press("Enter");
+
+      expect(onSubmit).not.toHaveBeenCalled();
+    });
+
     it("Escape submits nothing after the arrow keys moved", async () => {
       const onSubmit = vi.fn();
       const container = renderEnumInput({
@@ -289,6 +313,27 @@ describe("EnumInput keyboard", () => {
       await press("Enter");
 
       expect(onSubmit).toHaveBeenCalledWith(undefined);
+    });
+  });
+
+  // EnumInput never reads the column's type, so this only shows that a
+  // column shaped like a MySQL `enum` reaches the same behaviour.
+  describe("MySQL enum column", () => {
+    it("arrow keys move to a value and Enter submits it", async () => {
+      const onSubmit = vi.fn();
+      const container = renderEnumInput({
+        column: createEnumColumn({ dialect: "mysql", nullable: false }),
+        onSubmit,
+        value: "open",
+      });
+
+      act(() => {
+        option(container, "open").focus();
+      });
+      await press("ArrowDown");
+      await press("Enter");
+
+      expect(onSubmit).toHaveBeenCalledWith("paid");
     });
   });
 });

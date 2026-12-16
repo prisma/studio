@@ -593,11 +593,11 @@ PostgreSQL user-defined enum arrays also persist through that same staged-edit f
 SQLite columns with date-like declared types (`date`, `datetime`, `timestamp`) are edited as text and stored as-is despite their NUMERIC affinity, matching how SQLite itself stores date strings.
 Numeric editing never writes `NaN`: input is only coerced to a number when it actually parses as one, and non-numeric text is passed through so SQLite NUMERIC-affinity columns keep it as text while stricter databases reject it with a clear error.
 
-
 ## Picking Enum Values From The Keyboard
 
-Enum cells (PostgreSQL enum types and MySQL `enum` columns) can be edited without the mouse. When the editor opens, focus is on the cell's current value; the arrow keys (and `Home`/`End`) move between the values, wrapping at either end, including `(NULL)` and the insert row's `(default value)` choice, and pick the value they land on.
+Enum cells (PostgreSQL enum types and MySQL `enum` columns) can be edited without the mouse. When the editor opens, focus is on the cell's current value (or on the first choice when none matches it, as in an untouched insert-row cell of a nullable column without a default); the arrow keys (and `Home`/`End`) move between the values, wrapping at either end, including `(NULL)` and the insert row's `(default value)` choice, and pick the value they land on.
 `Enter` stages the picked value and returns focus to the grid, `Tab` stages it and moves on to the next cell, and `Escape` closes the editor without changing anything, the same as in every other cell editor.
+
 ## Multi-Line Text Editing
 
 Notes, descriptions, addresses and other text keep every line break when you edit them. Text columns (such as `text` and `varchar`) open in a box that grows with its content up to about a dozen lines, or less in a short window, and then scrolls, so long values are readable before you change them.
