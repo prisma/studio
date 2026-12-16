@@ -127,11 +127,7 @@ export function createLintDiagnosticsFromPostgresError(args: {
   const { error, sql } = args;
   const positionOffset = Math.max(0, args.positionOffset ?? 0);
   const queryPrefixLength = Math.max(0, args.queryPrefixLength ?? 0);
-  const fallbackRange = getDiagnosticRange({
-    sql,
-    position: undefined,
-    sqlLength: sql.length,
-  });
+  const fallbackRange = getDiagnosticRange({ position: undefined, sql });
 
   if (!(error instanceof Error)) {
     return [
@@ -154,7 +150,6 @@ export function createLintDiagnosticsFromPostgresError(args: {
       queryPrefixLength,
     ),
     sql,
-    sqlLength: sql.length,
   });
 
   const message =
@@ -452,11 +447,14 @@ function getDiagnosticRange(args: {
   message?: string;
   position: number | undefined;
   sql: string;
-  sqlLength: number;
 }): { from: number; to: number } {
-  const { message, position, sql, sqlLength } = args;
+  const { message, position, sql } = args;
+  const index =
+    position == null
+      ? undefined
+      : getSqlIndexFromCharacterPosition(sql, position);
 
-  if (position == null && message) {
+  if (index == null && message) {
     const inferredRange = inferRangeFromMessage(sql, message);
 
     if (inferredRange) {
@@ -464,17 +462,69 @@ function getDiagnosticRange(args: {
     }
   }
 
-  const maxFrom = Math.max(sqlLength - 1, 0);
-  const from = Math.min(
-    maxFrom,
-    Math.max(0, (Number.isFinite(position) ? (position as number) : 1) - 1),
-  );
+  const from = index ?? 0;
 
-  if (sqlLength === 0) {
-    return { from: 0, to: 0 };
+  // Past the last character, for example "syntax error at end of input".
+  if (from >= sql.length) {
+    return getEndOfSqlRange(sql);
   }
 
   return { from, to: from + getTokenLengthAt(sql, from) };
+}
+
+/**
+ * Converts a 1-based character position, as Postgres reports it, into a
+ * UTF-16 index into `sql`.
+ *
+ * Postgres counts characters, while JavaScript indexes UTF-16 code units, in
+ * which a character outside the Basic Multilingual Plane (most emoji) takes
+ * two. A lone surrogate counts as one character, as it reaches Postgres as
+ * U+FFFD. A position past the last character, such as the `length + 1` that
+ * Postgres reports for "syntax error at end of input", maps to `sql.length`.
+ * Returns `undefined` when `position` is not a positive integer.
+ *
+ * Use this (or the `from` of the diagnostic it produced) wherever a Postgres
+ * error position is shown, so every place agrees with the editor's marker.
+ */
+export function getSqlIndexFromCharacterPosition(
+  sql: string,
+  position: number,
+): number | undefined {
+  if (!Number.isSafeInteger(position) || position < 1) {
+    return undefined;
+  }
+
+  let index = 0;
+
+  for (let character = 1; character < position; character += 1) {
+    if (index >= sql.length) {
+      break;
+    }
+
+    index += isSurrogatePairAt(sql, index) ? 2 : 1;
+  }
+
+  return index;
+}
+
+/**
+ * Zero-width range at the end of `sql`. The editor draws it as a point marker
+ * after the last character, where an unfinished statement stops.
+ */
+export function getEndOfSqlRange(sql: string): { from: number; to: number } {
+  return { from: sql.length, to: sql.length };
+}
+
+function isSurrogatePairAt(sql: string, index: number): boolean {
+  const high = sql.charCodeAt(index);
+
+  if (high < 0xd800 || high > 0xdbff) {
+    return false;
+  }
+
+  const low = sql.charCodeAt(index + 1);
+
+  return low >= 0xdc00 && low <= 0xdfff;
 }
 
 const IDENTIFIER_PART = String.raw`(?:"(?:[^"]|"")*"|[A-Za-z0-9_$]+)`;

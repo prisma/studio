@@ -90,23 +90,34 @@ function clampDiagnostic(
   diagnostic: AdapterSqlLintDiagnostic,
   sqlLength: number,
 ): Diagnostic {
-  if (sqlLength <= 0) {
+  const from = clamp(toPosition(diagnostic.from), 0, sqlLength);
+  const to = toPosition(diagnostic.to);
+
+  // A zero-width diagnostic is a point, such as "syntax error at end of
+  // input". CodeMirror draws it as a marker between two characters.
+  if (to === toPosition(diagnostic.from)) {
     return {
       ...diagnostic,
-      from: 0,
-      to: 0,
+      from,
+      to: from,
     };
   }
 
-  const maxFrom = Math.max(sqlLength - 1, 0);
-  const from = clamp(diagnostic.from, 0, maxFrom);
-  const to = clamp(Math.max(diagnostic.to, from + 1), from + 1, sqlLength);
+  // Keep a range at least one character wide so it stays visible.
+  const rangeFrom = Math.min(from, Math.max(sqlLength - 1, 0));
 
   return {
     ...diagnostic,
-    from,
-    to,
+    from: rangeFrom,
+    to: Math.min(sqlLength, Math.max(to, rangeFrom + 1)),
   };
+}
+
+/** A diagnostic offset as a whole number; anything else counts as 0. */
+function toPosition(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value)
+    ? Math.trunc(value)
+    : 0;
 }
 
 function clamp(value: number, min: number, max: number): number {
