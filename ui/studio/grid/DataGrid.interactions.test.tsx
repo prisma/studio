@@ -2389,6 +2389,14 @@ describe("DataGrid interactions", () => {
     expect(getCell(1, "id").className).toContain(
       "group-even:!bg-table-row-selected-even",
     );
+    // The pinned selector cell's `!important` hover tint would beat the
+    // selected tint while the pointer is over the row.
+    expect(getCell(1, "__ps_select").className).not.toContain(
+      "group-hover:!bg-muted",
+    );
+    expect(getCell(0, "__ps_select").className).toContain(
+      "group-hover:!bg-muted",
+    );
 
     cleanup();
   });
