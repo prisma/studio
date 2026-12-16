@@ -111,7 +111,11 @@ describe.each([
       await readRecordedSchema({ execute: execute as Executor["execute"] }),
     ).toMatchObject([
       null,
-      { status: "missing-snapshot", coreHash: "sha256:current", contract: null },
+      {
+        status: "missing-snapshot",
+        coreHash: "sha256:current",
+        contract: null,
+      },
     ]);
   });
 });

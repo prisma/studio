@@ -317,8 +317,7 @@ export async function readRecordedSchema(
     coreHash: latest.toHash,
     appliedAt: latest.appliedAt,
   };
-  if (!hasContract)
-    return [null, { ...found, status: "no-contract-store" }];
+  if (!hasContract) return [null, { ...found, status: "no-contract-store" }];
   return [
     null,
     {

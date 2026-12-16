@@ -143,7 +143,9 @@ function renderView() {
 const CONTRACT_UNAVAILABLE =
   "This migration's contract is not available, so its schema change cannot be shown.";
 
-function ledgerRow(overrides: Record<string, unknown>): Record<string, unknown> {
+function ledgerRow(
+  overrides: Record<string, unknown>,
+): Record<string, unknown> {
   return {
     id: 1,
     space: "app",
@@ -176,8 +178,10 @@ function showLedger(rows: Record<string, unknown>[]) {
 }
 
 function chipsOf(container: HTMLElement, id: number): string | undefined {
-  return container.querySelector(`[data-testid="migration-list-item-${id}"]`)
-    ?.textContent ?? undefined;
+  return (
+    container.querySelector(`[data-testid="migration-list-item-${id}"]`)
+      ?.textContent ?? undefined
+  );
 }
 
 describe("MigrationsView", () => {
@@ -495,7 +499,9 @@ describe("MigrationsView", () => {
 
     const { container } = renderView();
 
-    expect(container.querySelector('[data-testid="diff-canvas"]')).not.toBeNull();
+    expect(
+      container.querySelector('[data-testid="diff-canvas"]'),
+    ).not.toBeNull();
     expect(chipsOf(container, 1)).toContain("−1 model");
   });
 

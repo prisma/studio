@@ -109,12 +109,7 @@ export function useMigrations() {
 
   const query = useQuery({
     enabled: schema !== null,
-    queryKey: [
-      "migrations",
-      schema,
-      "contract-table",
-      hasContractTable,
-    ],
+    queryKey: ["migrations", schema, "contract-table", hasContractTable],
     queryFn: async ({ signal }) => {
       if (schema === null) {
         return [];

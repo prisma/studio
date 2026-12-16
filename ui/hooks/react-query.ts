@@ -11,12 +11,7 @@ type MutationKey =
 type QueryKey =
   | [] // all
   | ["introspection"]
-  | [
-      "migrations",
-      PrismaTablesSchema | null,
-      "contract-table",
-      boolean,
-    ]
+  | ["migrations", PrismaTablesSchema | null, "contract-table", boolean]
   | ["migrations-probe", PrismaTablesSchema | null]
   | ["stream-details", string]
   | ["stream-routing-keys", string, "stream", string, "prefix", string]
