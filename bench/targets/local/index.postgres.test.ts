@@ -1,3 +1,4 @@
+import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
@@ -21,11 +22,13 @@ const canRun =
   isBenchDependencyInstalled("embedded-postgres") &&
   existsSync(chromium.executablePath());
 
+// Its own table, dropped afterwards: with STUDIO_BENCH_DATABASE_URL the
+// database outlives the run.
 const table: TableRef = {
   database: "main",
   markerColumn: "name",
   schema: "public",
-  table: "target_check",
+  table: `target_check_${randomBytes(6).toString("hex")}`,
 };
 
 /**
@@ -46,9 +49,13 @@ describe.skipIf(!canRun)("local target on PostgreSQL", () => {
     const sql: Sql = createBenchSqlClient(database.connectionString, {
       max: 1,
     });
-    await sql`create table target_check (id int primary key, name text)`;
-    await sql`insert into target_check values (1, 'first'), (2, 'second')`;
-    await sql.end();
+
+    try {
+      await sql`create table ${sql(table.table)} (id int primary key, name text)`;
+      await sql`insert into ${sql(table.table)} values (1, 'first'), (2, 'second')`;
+    } finally {
+      await sql.end({ timeout: 5 });
+    }
 
     target = createLocalTarget({
       databaseLabel: database.label,
@@ -65,7 +72,18 @@ describe.skipIf(!canRun)("local target on PostgreSQL", () => {
   afterAll(async () => {
     await browser?.close();
     await session?.stop();
-    await database?.close();
+
+    if (database) {
+      const sql = createBenchSqlClient(database.connectionString, { max: 1 });
+
+      try {
+        await sql`drop table if exists ${sql(table.table)}`;
+      } finally {
+        await sql.end({ timeout: 5 });
+      }
+
+      await database.close();
+    }
   });
 
   it("serves the minified production build of Studio", async () => {
@@ -124,10 +142,13 @@ describe.skipIf(!canRun)("local target on PostgreSQL", () => {
 
   it("cancels the query in PostgreSQL when Chromium abandons its request", async () => {
     const admin = createBenchSqlClient(database.connectionString, { max: 1 });
+    // Marks this test's query, so the checks count only that one.
+    const marker = `studio-bench-target-test-${randomUUID()}`;
     const activeSleeps = async () => {
       const [row] = await admin<{ count: number }[]>`
         select count(*)::int as count from pg_stat_activity
-        where state = 'active' and query like 'select pg_sleep(%'`;
+        where state = 'active' and pid <> pg_backend_pid()
+          and query like ${`%${marker}%`}`;
       return row?.count ?? 0;
     };
     const waitFor = async (condition: () => Promise<boolean>, ms: number) => {
@@ -139,12 +160,31 @@ describe.skipIf(!canRun)("local target on PostgreSQL", () => {
       return false;
     };
     const context = await session.newContext(browser);
+    // Another session sleeping on the same server, as on a shared
+    // STUDIO_BENCH_DATABASE_URL server. The checks must not count it.
+    const bystanderSql = `select pg_sleep(120) /* studio-bench-bystander-${randomUUID()} */`;
+    const bystander = createBenchSqlClient(database.connectionString, {
+      max: 1,
+    });
+    const bystanderSleep = bystander.unsafe(bystanderSql);
+    bystanderSleep.catch(() => undefined);
 
     try {
+      expect(
+        await waitFor(
+          async () =>
+            (
+              await admin<{ count: number }[]>`
+                select count(*)::int as count from pg_stat_activity
+                where state = 'active' and query = ${bystanderSql}`
+            )[0]?.count === 1,
+          5_000,
+        ),
+      ).toBe(true);
       const page = await context.newPage();
       await session.driver.gotoDatabase(page, "main");
       // The page's own token and fetch, as Studio sends its requests.
-      await page.evaluate(() => {
+      await page.evaluate((sql) => {
         const token =
           document
             .querySelector('meta[name="studio-bench-token"]')
@@ -155,7 +195,7 @@ describe.skipIf(!canRun)("local target on PostgreSQL", () => {
         void fetch("/api/query?db=main", {
           body: JSON.stringify({
             procedure: "query",
-            query: { parameters: [], sql: "select pg_sleep(30)" },
+            query: { parameters: [], sql },
           }),
           headers: {
             "Content-Type": "application/json",
@@ -164,7 +204,7 @@ describe.skipIf(!canRun)("local target on PostgreSQL", () => {
           method: "POST",
           signal: controller.signal,
         }).catch(() => undefined);
-      });
+      }, `select pg_sleep(30) /* ${marker} */`);
       expect(
         await waitFor(async () => (await activeSleeps()) === 1, 5_000),
       ).toBe(true);
@@ -179,6 +219,8 @@ describe.skipIf(!canRun)("local target on PostgreSQL", () => {
       ).toBe(true);
     } finally {
       await context.close();
+      bystanderSleep.cancel();
+      await bystander.end({ timeout: 5 });
       await admin.end({ timeout: 5 });
     }
   }, 60_000);

@@ -448,6 +448,10 @@ scenarios drive the app only through the target's `TargetSession` and
      (PRS-1738), so the host runs at most 9 requests at a time on a pool of
      10 per database and queues the rest. A queued request the browser
      abandons never runs.
+   - In an abandoned `transaction` request, Studio's executor lets the
+     running statement finish and only skips the ones after it (PRS-1804).
+     Studio sends transactions only to save edits, which the benchmark
+     scenarios never do.
    - It listens on 127.0.0.1 only. A BFF request needs the per-run token
      header from the page, a JSON content type, a `Host` header naming the
      host and a body of at most 1 MB. Anything else gets a 4xx, and a query

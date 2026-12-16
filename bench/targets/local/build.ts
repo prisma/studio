@@ -381,15 +381,23 @@ function redirectToDist(redirects: Map<string, string>): Plugin {
   };
 }
 
-/** Fails if any Studio source file ended up in the bundle. */
+/**
+ * Fails if any Studio source file ended up in the bundle. `paths` is the
+ * platform's `node:path`; tests pass `win32` to check Windows paths.
+ */
 export function assertBuiltFromDist(
   metafile: Metafile,
   repoRoot: string,
+  paths: { relative: typeof relative; resolve: typeof resolve } = {
+    relative,
+    resolve,
+  },
 ): void {
   const sourceInputs = Object.keys(metafile.inputs).filter((input) => {
-    const path = relative(repoRoot, resolve(repoRoot, input));
+    const path = paths.relative(repoRoot, paths.resolve(repoRoot, input));
 
-    return /^(ui|data|lib)\//.test(path);
+    // relative() returns backslashes on Windows.
+    return /^(ui|data|lib)[\\/]/.test(path);
   });
 
   if (sourceInputs.length > 0) {

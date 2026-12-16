@@ -1,4 +1,6 @@
-import type { Sql } from "postgres";
+import { randomUUID } from "node:crypto";
+
+import type { PendingQuery, Row, Sql } from "postgres";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { serializeError } from "../../../data/bff/index";
@@ -24,6 +26,8 @@ describe.skipIf(!isBenchDependencyInstalled("embedded-postgres"))(
     let database: BenchDatabase;
     let client: Sql;
     let admin: Sql;
+    let bystander: Sql;
+    let bystanderSleep: PendingQuery<Row[]>;
     let host: RunningHost;
 
     const runQuery = (
@@ -44,10 +48,15 @@ describe.skipIf(!isBenchDependencyInstalled("embedded-postgres"))(
         signal,
       });
 
+    // Marks this file's queries, so the checks count only those.
+    const marker = `studio-bench-host-test-${randomUUID()}`;
+    const sleep = (seconds: number) =>
+      `select pg_sleep(${seconds}) /* ${marker} */`;
     const activeSleeps = async () => {
       const [row] = await admin<{ count: number }[]>`
       select count(*)::int as count from pg_stat_activity
-      where state = 'active' and query like 'select pg_sleep(%'`;
+      where state = 'active' and pid <> pg_backend_pid()
+        and query like ${`%${marker}%`}`;
       return row?.count ?? 0;
     };
 
@@ -67,6 +76,23 @@ describe.skipIf(!isBenchDependencyInstalled("embedded-postgres"))(
       database = await openBenchDatabase();
       client = createBenchSqlClient(database.connectionString, { max: 4 });
       admin = createBenchSqlClient(database.connectionString, { max: 1 });
+      // Another session sleeping on the same server, as on a shared
+      // STUDIO_BENCH_DATABASE_URL server. The checks below must not count it.
+      const bystanderSql = `select pg_sleep(120) /* studio-bench-bystander-${randomUUID()} */`;
+      bystander = createBenchSqlClient(database.connectionString, { max: 1 });
+      bystanderSleep = bystander.unsafe(bystanderSql);
+      bystanderSleep.catch(() => undefined);
+      expect(
+        await waitFor(
+          async () =>
+            (
+              await admin<{ count: number }[]>`
+                select count(*)::int as count from pg_stat_activity
+                where state = 'active' and query = ${bystanderSql}`
+            )[0]?.count === 1,
+          5_000,
+        ),
+      ).toBe(true);
       host = await startHost({
         assets: new Map(),
         executors: new Map([["main", createPostgresJSExecutor(client)]]),
@@ -80,15 +106,15 @@ describe.skipIf(!isBenchDependencyInstalled("embedded-postgres"))(
     afterAll(async () => {
       await host?.close();
       await client?.end({ timeout: 5 });
+      bystanderSleep?.cancel();
+      await bystander?.end({ timeout: 5 });
       await admin?.end({ timeout: 5 });
       await database?.close();
     });
 
     it("answers a quick query while a slow one is still running", async () => {
       const slow = new AbortController();
-      const slowRequest = runQuery("select pg_sleep(5)", slow.signal).catch(
-        () => null,
-      );
+      const slowRequest = runQuery(sleep(5), slow.signal).catch(() => null);
       expect(
         await waitFor(async () => (await activeSleeps()) === 1, 5_000),
       ).toBe(true);
@@ -111,7 +137,7 @@ describe.skipIf(!isBenchDependencyInstalled("embedded-postgres"))(
         await waitFor(async () => (await activeSleeps()) === 0, 5_000),
       ).toBe(true);
       const controller = new AbortController();
-      const request = runQuery("select pg_sleep(30)", controller.signal).catch(
+      const request = runQuery(sleep(30), controller.signal).catch(
         () => "abandoned",
       );
       expect(
@@ -147,7 +173,7 @@ describe.skipIf(!isBenchDependencyInstalled("embedded-postgres"))(
       try {
         const controllers = [0, 1, 2].map(() => new AbortController());
         const requests = controllers.map((controller) =>
-          runQuery("select pg_sleep(30)", controller.signal, smallHost).catch(
+          runQuery(sleep(30), controller.signal, smallHost).catch(
             () => "abandoned",
           ),
         );

@@ -7,7 +7,7 @@ import { EventEmitter } from "node:events";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, resolve, sep, win32 } from "node:path";
 import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 
@@ -57,6 +57,29 @@ describe("assertBuiltFromDist", () => {
       ).toThrow(`includes Studio source files instead of dist/: ${input}`);
     },
   );
+
+  it.each(["ui/studio/Studio.tsx", "data/bff/bff-client.ts", "lib/utils.ts"])(
+    "refuses the source file %s on Windows too",
+    (input) => {
+      expect(() =>
+        assertBuiltFromDist(
+          metafile(["dist/ui/index.js", input]),
+          "C:\\repo",
+          win32,
+        ),
+      ).toThrow(`includes Studio source files instead of dist/: ${input}`);
+    },
+  );
+
+  it("accepts dist/ on Windows", () => {
+    expect(() =>
+      assertBuiltFromDist(
+        metafile(["dist/ui/index.js", "node_modules/react/index.js"]),
+        "C:\\repo",
+        win32,
+      ),
+    ).not.toThrow();
+  });
 });
 
 describe("getDistRedirects", () => {
@@ -83,7 +106,7 @@ describe("getDistRedirects", () => {
     expect(entries.filter(([source]) => !sourceExists(source))).toEqual([]);
     expect(
       entries.filter(
-        ([, target]) => !target.startsWith(resolve(repoRoot, "dist") + "/"),
+        ([, target]) => !target.startsWith(resolve(repoRoot, "dist") + sep),
       ),
     ).toEqual([]);
   });
