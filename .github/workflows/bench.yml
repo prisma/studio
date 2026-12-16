@@ -70,11 +70,13 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      # The benchmark runs under Bun: it imports Studio's adapter source.
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: 1.4.5
+      # The benchmark runs under Bun: it imports Studio's adapter source. Bun
+      # comes from npm at a fixed version (npm never changes a published
+      # version), because the repository's allow-list has no Bun action.
+      - name: Install Bun
+        run: |
+          npm install --global --no-fund --no-audit bun@1.4.5
+          bun --version
 
       # The benchmark's heavy dependencies (DuckDB, embedded-postgres) live in
       # bench/package.json, outside the default `pnpm install`.
