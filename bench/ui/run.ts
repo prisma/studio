@@ -24,7 +24,7 @@ import { chromium } from "playwright";
 
 import { captureEnvironment, captureStudioInfo } from "../core/environment";
 import type { BenchMetric, BenchResults } from "../core/format";
-import { DATABASE_URL_ENV, openBenchDatabase } from "../core/postgres";
+import { openBenchDatabase } from "../core/postgres";
 import { redactSecrets } from "../core/redact";
 import { RESULTS_DIRECTORY, writeResults } from "../core/write-results";
 import { createLocalTarget } from "../targets/local/index";
@@ -167,10 +167,8 @@ async function main(): Promise<number> {
 
   const log = createBenchLog(secrets);
   const startedAt = new Date().toISOString();
-  const db = await openBenchDatabase({
-    connectionString: process.env[DATABASE_URL_ENV],
-    log,
-  });
+  // Reads STUDIO_BENCH_DATABASE_URL, or starts a throwaway server.
+  const db = await openBenchDatabase({ log });
   secrets.push(...db.secrets);
 
   try {

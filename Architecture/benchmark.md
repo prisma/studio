@@ -21,6 +21,7 @@ files.
 | `bench/data` | The query benchmark: scenarios, measuring, EXPLAIN and the `pnpm bench:data` runner. |
 | `bench/package.json` | A private package for the heavy dependencies (see below). Never published. |
 | `bench/targets` | Where Studio runs during a browser benchmark: the target interface and the local production-build target (see Benchmark targets). |
+| `bench/ui` | The browser benchmark, `pnpm bench:ui`: the in-page probe, the scenarios, the UI budgets and the runner (see Browser benchmark). |
 
 Suites add their own folders next to `bench/core` and their own sections
 below.
@@ -505,3 +506,94 @@ There is no Console or Supabase target yet. To add one:
    and add them to the run's secrets so they are redacted (see Secrets).
 4. Seed the target's database with the benchmark's datasets. It must be
    marked disposable (see Database guard).
+5. Scenarios that need something the target lacks declare it in
+   `requires`, and the runner skips them on that target.
+6. Let `bench/ui/run.ts` choose the target, with a `--target` flag once
+   there is a second one.
+
+## Browser benchmark (`pnpm bench:ui`)
+
+The browser benchmark measures how quickly Studio's UI responds to what
+people do on large databases: opening a table, turning pages, clicking
+rows, moving with the arrow keys, scrolling, opening a page of large
+values, and the sidebar and schema visualizer with 1,500 tables. It
+measures the production build that users get, on real PostgreSQL.
+
+```bash
+pnpm bench:install && pnpm bench:ui --scale 0.01 --only open.cold
+```
+
+### How a run works
+
+1. **Build and serve** through the local target (see Benchmark targets).
+2. **Seed.** `bench/datasets` seeds the same datasets as the query
+   benchmark, in the main database and the 1,500-table database.
+   `bench/ui/datasets.ts` names the tables the scenarios open.
+3. **Measure.** Each scenario runs in headless Chromium at 1440×900. Every
+   run gets a fresh browser context, so nothing is cached between runs.
+   Warmup runs (default 1) are discarded before the measured runs
+   (default 5).
+
+### What is measured (`bench/ui/probe.ts`)
+
+| Metric | How |
+| --- | --- |
+| `max-long-task`, `tbt` | A Long Tasks API observer in the page. Total blocking time is the sum of each task's time over 50 ms, as in Lighthouse. |
+| Input latency (`row-click`, `arrow-keys`, scroll `step-latency`) | From the input event's `timeStamp` to the first frame painted after it (`requestAnimationFrame`, then a `MessageChannel` message). Input is real: the pointer moves to its target in steps, and keys and the wheel go through Playwright. |
+| `main-thread` | Chrome DevTools Protocol (CDP) `Performance.getMetrics`: the change in `TaskDuration` over the measured window. |
+| `data-requests`, `data-bytes`, `asset-bytes` | CDP `Network` events. |
+| `dom-nodes` | The page's element count at the end of the window. |
+| `load.script` | A Chrome trace: main-thread time spent compiling and evaluating JavaScript during load. |
+| `bundle.*` | The esbuild metafile: raw, gzip and brotli bytes of the JavaScript loaded at startup, plus the CSS, lazily loaded chunks, and the size of the published `dist/ui/index.js`. |
+
+Every UI metric is lower-is-better. Counts and bytes are `deterministic`;
+the rest are `timing`. A scenario that fails is recorded on its main
+metric with `error` set and a single 0 sample, because the format requires
+at least one sample. Readers check `error` first.
+
+### Why Playwright and CDP rather than Lighthouse user flows
+
+- Lighthouse's Core Web Vitals summarise a whole page or time span. The
+  questions here are per interaction, for example "the longest task during
+  one row click" or "the p95 of eight arrow-key moves", and those need the
+  per-event numbers.
+- User flows drive Chrome through Puppeteer. The scenarios would lose
+  Playwright's real input (pointer moves with steps, the wheel), which the
+  repo's e2e tests already rely on.
+- By default, Lighthouse simulates a mid-range phone on a slow network.
+  Studio is a desktop data tool, so the benchmark reports observed times
+  without throttling.
+- Event Timing (behind INP) rounds durations to 8 ms, which is too coarse
+  for 10–50 ms interactions.
+- Lighthouse adds a heavy dependency and several seconds of audit work per
+  step. The benchmark keeps the Web Vitals definitions that matter (long
+  tasks over 50 ms, total blocking time, input to next paint) and measures
+  them directly.
+
+### Scenarios
+
+| Id | What |
+| --- | --- |
+| `bundle` | JavaScript and CSS sizes of the production build |
+| `load.script` | Script compile and evaluate time on load |
+| `open.cold` | Open Studio on the 5M-row table until the first rows are painted |
+| `page.next.r25`, `page.next.r500` | Page 1 → 2 → 1 on the 71-column table |
+| `grid.arrow-keys.r25/r100/r500` | Eight ArrowDown and eight ArrowRight moves |
+| `grid.row-click.r25/r100/r500` | Six row clicks |
+| `grid.scroll-x.r500`, `grid.scroll-y.r500` | 20 wheel steps of 300 px |
+| `open.large-values` | Open a page of large text and JSON values from the sidebar |
+| `sidebar.many-tables` | First sidebar table links with 1,500 tables |
+| `schema.many-tables` | The schema visualizer with 1,500 tables |
+
+### Budgets (`bench/ui/budgets.ts`)
+
+| Metrics | Statistic | Budget | Why |
+| --- | --- | --- | --- |
+| every `*.max-long-task` | median | 50 ms | No main-thread task over 50 ms (`Architecture/wide-grid-performance.md`) |
+| row clicks, arrow keys, scroll steps | p95 | 100 ms | RAIL: respond to input within 100 ms |
+| page turns, large values, schema visualizer | median | 1 s | RAIL: keep a navigation within 1 s |
+| cold open, sidebar | median | 1 s | Show first content within 1 s |
+
+A metric over its budget is flagged in the summary and in
+`details.budget`. The run never fails on a budget; it exits with 1 only
+when a scenario fails.
