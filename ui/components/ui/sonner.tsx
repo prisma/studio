@@ -1,29 +1,39 @@
-import { Toaster as Sonner } from "sonner";
+import type { CSSProperties } from "react";
+import { Toaster as Sonner, type ToasterProps } from "sonner";
 
-// import { useTheme } from "@/ui/studio/util/theme-provider";
-
-type ToasterProps = React.ComponentProps<typeof Sonner>;
-
+/**
+ * Pass `theme` ("light" or "dark") from Studio's resolved theme mode; Sonner
+ * uses it for the parts not covered by the tokens below, such as the
+ * description text. The `.ps` wrapper puts the toaster inside a Studio root,
+ * as the other portalled components do, so the tokens and the `dark` class
+ * reach it; `display: contents` keeps the wrapper out of the host page's
+ * layout (inline, because Studio's utilities only match inside a `.ps`).
+ *
+ * Sonner's own focus rings are translucent black, which vanishes on a dark
+ * card, so focus uses Studio's `--ring` token instead. The `!` is needed
+ * because Sonner's unlayered styles beat Tailwind's layered utilities.
+ */
 const Toaster = ({ ...props }: ToasterProps) => {
-  // const { theme = "system" } = useTheme();
-
   return (
-    <Sonner
-      // theme={theme as ToasterProps["theme"]}
-      className="toaster group"
-      toastOptions={{
-        classNames: {
-          toast:
-            "group toast group-[.toaster]:bg-background group-[.toaster]:text-foreground group-[.toaster]:border-border group-[.toaster]:shadow-lg",
-          description: "group-[.toast]:text-muted-foreground",
-          actionButton:
-            "group-[.toast]:bg-primary group-[.toast]:text-primary-foreground",
-          cancelButton:
-            "group-[.toast]:bg-muted group-[.toast]:text-muted-foreground",
-        },
-      }}
-      {...props}
-    />
+    <div className="ps" style={{ display: "contents" }}>
+      <Sonner
+        className="toaster group"
+        toastOptions={{
+          classNames: {
+            toast: "focus-visible:ring-2! focus-visible:ring-ring!",
+            actionButton: "focus-visible:ring-2! focus-visible:ring-ring!",
+          },
+        }}
+        style={
+          {
+            "--normal-bg": "var(--popover)",
+            "--normal-text": "var(--popover-foreground)",
+            "--normal-border": "var(--border)",
+          } as CSSProperties
+        }
+        {...props}
+      />
+    </div>
   );
 };
 
