@@ -108,8 +108,10 @@ describe("createInProcessBff", () => {
 
     finishServer();
     await whenIdle;
+    // What the server returned, as for any request, so the deterministic
+    // metrics don't depend on whether Studio was still waiting.
     expect(bff.takeRequests()).toMatchObject([
-      { sql: query.sql, abandoned: true, rows: 0, responseBytes: 0 },
+      { sql: query.sql, abandoned: true, rows: 1, responseBytes: 17 },
     ]);
   });
 });

@@ -6,6 +6,7 @@ import type { Table } from "../../data/adapter";
 import { captureEnvironment, captureStudioInfo } from "../core/environment";
 import type { BenchMetric, BenchResults } from "../core/format";
 import {
+  type BenchDatabase,
   DATABASE_URL_ENV,
   MIN_PASSWORD_LENGTH,
   openBenchDatabase,
@@ -19,8 +20,12 @@ import {
   type SeededDataset,
   toDatasetInfo,
 } from "../datasets";
-import { createScenarioTarget, measureScenario } from "./measure";
-import { buildScenarios } from "./scenarios";
+import {
+  assertSupportedPostgres,
+  createScenarioTarget,
+  measureScenario,
+} from "./measure";
+import { buildScenarios, SCENARIO_IDS } from "./scenarios";
 
 const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
 
@@ -36,14 +41,16 @@ Options:
   --scale <n>    Dataset size. 1 = full (default), 0.01 = CI.
   --warmup <n>   Untimed runs before measuring each scenario (default 1).
   --runs <n>     Measured runs per scenario (default 5).
-  --only <text>  Only run scenarios whose metric id contains <text>.
+  --only <text>  Only time scenarios whose metric id contains <text>. Every
+                 dataset is still seeded.
   --out <dir>    Folder for the results file (default bench-results).
   --help         Show this help.
 
 Without ${DATABASE_URL_ENV}, a throwaway PostgreSQL server is started and
 deleted afterwards. With it, that database is used, but only if it is marked:
   COMMENT ON DATABASE <name> IS 'prisma-studio-bench: disposable';
-and its password is at least ${MIN_PASSWORD_LENGTH} characters long.
+and its password is at least ${MIN_PASSWORD_LENGTH} characters long. The server
+must run PostgreSQL 17 or later.
 `;
 
 interface RunOptions {
@@ -70,6 +77,15 @@ export function parseRunOptions(argv: string[]): RunOptions | "help" {
 
   if (values.help) {
     return "help";
+  }
+
+  if (
+    values.only !== undefined &&
+    !SCENARIO_IDS.some((id) => id.includes(values.only!))
+  ) {
+    throw new Error(
+      `No scenario id contains "${values.only}". The scenarios are:\n  ${SCENARIO_IDS.join("\n  ")}`,
+    );
   }
 
   return {
@@ -110,16 +126,35 @@ async function main(): Promise<void> {
 
   const log = (line: string) => console.log(redactSecrets(line, secrets));
   const startedAt = new Date().toISOString();
-  const database = await openBenchDatabase({ log });
-  secrets.push(...database.secrets);
+  // Ctrl-C at any point, also while the server starts, stops the server and
+  // deletes its folder before exiting.
+  const opening = openBenchDatabase({ log });
   const closeOnSignal = () => {
-    void database.close().finally(() => process.exit(130));
+    void opening
+      .then(
+        (database) => database.close(),
+        () => undefined,
+      )
+      .finally(() => process.exit(130));
   };
   process.once("SIGINT", closeOnSignal);
   process.once("SIGTERM", closeOnSignal);
 
+  let database: BenchDatabase;
+
+  try {
+    database = await opening;
+  } catch (error) {
+    process.off("SIGINT", closeOnSignal);
+    process.off("SIGTERM", closeOnSignal);
+    throw error;
+  }
+
+  secrets.push(...database.secrets);
+
   try {
     log(`Database: ${database.label}`);
+    assertSupportedPostgres(database.postgresVersion);
     const seedStartedAt = performance.now();
     const datasets = await seedDatasets(database, {
       scale: options.scale,
@@ -158,9 +193,10 @@ async function main(): Promise<void> {
   }
 }
 
-async function runScenarios(
+/** Times every scenario (or those `options.only` picks) on seeded datasets. */
+export async function runScenarios(
   datasets: readonly SeededDataset[],
-  options: RunOptions,
+  options: Pick<RunOptions, "warmupRuns" | "measuredRuns" | "only">,
   log: (line: string) => void,
 ): Promise<BenchMetric[]> {
   const dataset = (name: SeededDataset["name"]) =>

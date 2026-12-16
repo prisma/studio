@@ -57,6 +57,7 @@ describe("parseRunOptions", () => {
     [["--runs", "2.5"], /--runs must be a whole number/],
     [["--warmup=-1"], /--warmup must be a whole number from 0 to 1000/],
     [["--scale", "100"], /--scale must be a number/],
+    [["--only", "rows5n"], /No scenario id contains "rows5n"/],
     [["--database", "postgres://x"], /Unknown option '--database'/],
     [["postgres://user:secret@host/db"], /Unexpected argument/],
   ])("rejects %j", (argv, message) => {

@@ -27,6 +27,11 @@ export interface DatasetPlan {
   source: string;
 }
 
+/**
+ * Below 0.01, TPC-H's generator (DuckDB's dbgen) repeats `partsupp` keys,
+ * so its primary key can't be created.
+ */
+export const MIN_SCALE = 0.01;
 export const MAX_SCALE = 10;
 export const MANY_TABLES_COUNT = 1_500;
 export const MANY_TABLES_ROWS_PER_TABLE = 10;
@@ -42,9 +47,9 @@ export function parseScale(value: string | undefined): number {
 
   const scale = Number(value);
 
-  if (!Number.isFinite(scale) || scale <= 0 || scale > MAX_SCALE) {
+  if (!Number.isFinite(scale) || scale < MIN_SCALE || scale > MAX_SCALE) {
     throw new Error(
-      `--scale must be a number above 0 and at most ${MAX_SCALE}, for example 1 (full) or 0.01 (CI).`,
+      `--scale must be a number from ${MIN_SCALE} to ${MAX_SCALE}, for example 1 (full) or 0.01 (CI).`,
     );
   }
 

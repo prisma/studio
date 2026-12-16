@@ -50,7 +50,7 @@ export async function seedDatasets(
   try {
     await assertDisposableDatabase(main);
     const mainName = await getDatabaseName(main);
-    const manyTablesName = `${mainName}_many_tables`;
+    const manyTablesName = siblingDatabaseName(mainName);
     const manyTablesUrl = connectionStringForDatabase(
       database.connectionString,
       manyTablesName,
@@ -102,6 +102,23 @@ export async function seedDatasets(
   } finally {
     await main.end({ timeout: 5 });
   }
+}
+
+const SIBLING_SUFFIX = "_many_tables";
+/** PostgreSQL cuts longer identifiers, which would break the next run's lookup. */
+const MAX_IDENTIFIER_BYTES = 63;
+
+/** The database the 1,500 tables go in: `<main>_many_tables`. */
+export function siblingDatabaseName(mainName: string): string {
+  const name = `${mainName}${SIBLING_SUFFIX}`;
+
+  if (Buffer.byteLength(name, "utf8") > MAX_IDENTIFIER_BYTES) {
+    throw new Error(
+      `The database name is too long: the 1,500 tables go in "<name>${SIBLING_SUFFIX}", so the name may be at most ${MAX_IDENTIFIER_BYTES - SIBLING_SUFFIX.length} bytes.`,
+    );
+  }
+
+  return name;
 }
 
 /** The `datasets` entries of a results file. */

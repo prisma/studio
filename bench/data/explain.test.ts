@@ -13,13 +13,43 @@ const pageQueryPlan: ExplainOutput = {
     "Temp Written Blocks": 7,
     Plans: [
       {
+        // PostgreSQL reports each node's buffers including its children's,
+        // so these are already part of the top node's counts.
         "Node Type": "Nested Loop",
+        "Shared Hit Blocks": 30_000,
+        "Shared Read Blocks": 12_000,
         Plans: [
-          { "Node Type": "Aggregate", Plans: [{ "Node Type": "Seq Scan" }] },
+          {
+            "Node Type": "Aggregate",
+            "Shared Hit Blocks": 20_000,
+            "Shared Read Blocks": 6_000,
+            Plans: [
+              {
+                "Node Type": "Seq Scan",
+                "Shared Hit Blocks": 20_000,
+                "Shared Read Blocks": 6_000,
+              },
+            ],
+          },
           {
             "Node Type": "Sort",
+            "Shared Hit Blocks": 10_000,
+            "Shared Read Blocks": 6_000,
+            "Temp Read Blocks": 5,
+            "Temp Written Blocks": 7,
             Plans: [
-              { "Node Type": "Gather", Plans: [{ "Node Type": "Seq Scan" }] },
+              {
+                "Node Type": "Gather",
+                "Shared Hit Blocks": 10_000,
+                "Shared Read Blocks": 6_000,
+                Plans: [
+                  {
+                    "Node Type": "Seq Scan",
+                    "Shared Hit Blocks": 10_000,
+                    "Shared Read Blocks": 6_000,
+                  },
+                ],
+              },
             ],
           },
         ],

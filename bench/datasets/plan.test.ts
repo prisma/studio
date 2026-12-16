@@ -15,6 +15,12 @@ describe("parseScale", () => {
   it.each(["0", "-1", "11", "abc", ""])("rejects %j", (value) => {
     expect(() => parseScale(value)).toThrow(/--scale must be a number/);
   });
+
+  it("rejects scales below 0.01, where TPC-H's generator repeats partsupp keys", () => {
+    expect(() => parseScale("0.001")).toThrow(
+      "--scale must be a number from 0.01 to 10, for example 1 (full) or 0.01 (CI).",
+    );
+  });
 });
 
 describe("getDatasetPlans", () => {

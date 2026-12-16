@@ -1,4 +1,3 @@
-import type { Sql } from "postgres";
 import { describe, expect, it } from "vitest";
 
 import type { Adapter } from "../../data/adapter";
@@ -38,24 +37,28 @@ describe("measureScenario", () => {
         return error ? error.name : null;
       },
     };
-    const explainSql = (() => {
-      throw new Error("no EXPLAIN in this test");
-    }) as unknown as Sql;
 
-    const [timing] = await measureScenario(
+    const metrics = await measureScenario(
       scenario,
       {
         adapter: {} as Adapter,
         bff,
-        explainSql,
-        explainSerialize: false,
+        connectionString: "postgres://127.0.0.1:1/unused",
         close: () => Promise.resolve(),
       },
       { warmupRuns: 1, measuredRuns: 3 },
     );
+    const [timing] = metrics;
 
     expect(server.mostAtOnce).toBe(1);
     expect(timing!.error).toBe("TimeoutError");
     expect(Math.max(...timing!.samples)).toBeLessThan(120);
+    // The server's own time stays measurable after Studio gives up, so a
+    // slower query still shows up.
+    const serverTime = metrics.find(
+      (metric) => metric.id === "data.search.rows5m.server",
+    );
+    expect(serverTime).toMatchObject({ kind: "timing", unit: "ms" });
+    expect(Math.min(...serverTime!.samples)).toBeGreaterThanOrEqual(140);
   });
 });

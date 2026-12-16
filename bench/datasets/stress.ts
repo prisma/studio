@@ -29,6 +29,11 @@ const WORDS = [
   "account",
 ];
 
+/** The email the seeder gives row `id` of `public.rows_5m`. */
+export function rows5mEmail(id: number): string {
+  return `user${id}@example.com`;
+}
+
 /**
  * `public.rows_5m`: an app-style table with a bigint identity primary key.
  * No secondary indexes, so filters and non-key sorts scan the table, as
@@ -55,7 +60,7 @@ export async function seedRowsTable(sql: Sql, rows: number): Promise<void> {
       (id, email, name, status, score, amount, is_active, created_at, notes)
     select
       i,
-      'user' || i || '@example.com',
+      ${rows5mEmailSql("i")},
       'User ' || i,
       (array['active', 'inactive', 'pending', 'banned', 'deleted'])[1 + i % 5],
       ${hash("i", 1_000_000)},
@@ -73,6 +78,12 @@ export async function seedRowsTable(sql: Sql, rows: number): Promise<void> {
   await sql.unsafe(
     `select setval(pg_get_serial_sequence('public.rows_5m', 'id'), ${rows})`,
   );
+}
+
+/** `rows5mEmail()` in SQL, so the seeder and the search scenario agree. */
+function rows5mEmailSql(id: string): string {
+  const [before, after] = rows5mEmail(0).split("0");
+  return `'${before}' || ${id} || '${after}'`;
 }
 
 const WIDE_COLUMN_TYPES: Array<{ type: string; value: (j: number) => string }> =

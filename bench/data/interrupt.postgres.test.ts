@@ -1,0 +1,92 @@
+import { spawn, spawnSync } from "node:child_process";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { afterEach, describe, expect, it } from "vitest";
+
+import { isBenchDependencyInstalled } from "../core/bench-dependencies";
+
+const RUN_SCRIPT = fileURLToPath(new URL("./run.ts", import.meta.url));
+const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
+const hasBun = spawnSync("bun", ["--version"]).status === 0;
+
+/**
+ * Ctrl-C in the terminal: `pnpm bench:data` runs `bun bench/data/run.ts`,
+ * and the terminal sends SIGINT to its whole process group, PostgreSQL
+ * included. Nothing the run created may be left in the temporary folder.
+ */
+describe.skipIf(
+  !hasBun ||
+    !isBenchDependencyInstalled("embedded-postgres") ||
+    !isBenchDependencyInstalled("@duckdb/node-api"),
+)("pressing Ctrl-C during pnpm bench:data", () => {
+  const folders: string[] = [];
+
+  afterEach(async () => {
+    for (const folder of folders.splice(0)) {
+      await rm(folder, { force: true, recursive: true });
+    }
+  });
+
+  async function interruptRun(trigger: RegExp) {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), "studio-bench-ctrl-c-"));
+    const out = await mkdtemp(path.join(os.tmpdir(), "studio-bench-ctrl-c-"));
+    folders.push(tmp, out);
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      TMPDIR: tmp,
+      TEMP: tmp,
+      TMP: tmp,
+    };
+    delete env.STUDIO_BENCH_DATABASE_URL;
+
+    const child = spawn("bun", [RUN_SCRIPT, "--scale", "0.01", "--out", out], {
+      cwd: REPO_ROOT,
+      detached: true,
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let output = "";
+    let interrupted = false;
+    const onOutput = (chunk: Buffer) => {
+      output += chunk.toString();
+
+      if (!interrupted && trigger.test(output)) {
+        interrupted = true;
+        process.kill(-child.pid!, "SIGINT");
+      }
+    };
+    child.stdout.on("data", onOutput);
+    child.stderr.on("data", onOutput);
+
+    const exit = await new Promise<{
+      code: number | null;
+      signal: string | null;
+    }>((resolve) =>
+      child.on("exit", (code, signal) => resolve({ code, signal })),
+    );
+    const left = (await readdir(tmp)).filter((name) =>
+      name.startsWith("studio-bench-"),
+    );
+
+    return { exit, interrupted, left, output };
+  }
+
+  it("while the server starts: stops it and deletes its folder", async () => {
+    const run = await interruptRun(/Starting a throwaway PostgreSQL server/);
+
+    expect(run.interrupted).toBe(true);
+    expect(run.left).toEqual([]);
+    expect(run.exit).toEqual({ code: 130, signal: null });
+  }, 120_000);
+
+  it("while TPC-H data is generated: also deletes the CSV export", async () => {
+    const run = await interruptRun(/Generating TPC-H data/);
+
+    expect(run.interrupted).toBe(true);
+    expect(run.left).toEqual([]);
+    expect(run.exit).toEqual({ code: 130, signal: null });
+  }, 120_000);
+});

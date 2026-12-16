@@ -182,27 +182,36 @@ PostgreSQL server. Code: `bench/datasets` (seeding) and `bench/data`
 ```sh
 pnpm bench:data                  # full size, embedded PostgreSQL 17
 pnpm bench:data --scale 0.01     # CI size
-pnpm bench:data --only rows5m    # only metric ids containing "rows5m"
+pnpm bench:data --only rows5m    # only time metric ids containing "rows5m"
 ```
 
 To run on your own PostgreSQL server instead of the throwaway one, for
-example a CI service container:
+example a CI service container (PostgreSQL 17 or later):
 
 ```sh
-psql "$ADMIN_URL" -c "create database studio_bench" \
+psql "$ADMIN_URL" -c "create role bench login createdb password '<password>'" \
+  -c "create database studio_bench owner bench" \
   -c "comment on database studio_bench is 'prisma-studio-bench: disposable'"
 STUDIO_BENCH_DATABASE_URL="postgres://bench:<password>@localhost:5432/studio_bench" pnpm bench:data
 ```
 
 The password must be at least 12 characters long: a common one such as
-`postgres` is refused before connecting (see Secrets). The user also needs
+`postgres` is refused before connecting (see Secrets). The user must own the
+database, to create the `tpch` schema and the tables in `public`, and needs
 `CREATEDB` for the separate 1,500-table database. Set the URL in the
-environment only; there is no command-line option for it.
+environment only; there is no command-line option for it. The benchmark
+refuses servers older than PostgreSQL 17, which added `EXPLAIN (SERIALIZE)`.
 
 `pnpm bench` is the same as `pnpm bench:data` for now. Options: `--scale`
-(default 1, at most 10), `--warmup` (default 1), `--runs` (default 5),
+(default 1, from 0.01 to 10), `--warmup` (default 1), `--runs` (default 5),
 `--only <text>`, `--out <dir>` (default `bench-results/`). `--help` lists
-them.
+them. `--only` is checked before anything starts, but it only picks the
+scenarios to time: every dataset is still seeded. Below scale 0.01, TPC-H's
+generator repeats `partsupp` keys. Scales above 1 have not been run; DuckDB
+generates the TPC-H data in memory, so they need memory to match.
+
+Ctrl-C stops the run and deletes the server's folder and the TPC-H CSV
+export, also while the server starts or the data is generated.
 
 ### Datasets
 
@@ -252,17 +261,19 @@ result is a TPC-H result. DuckDB downloads the signed extension once
 Each scenario makes the call the table view makes for a user action, on
 Studio's real adapter: `createPostgresAdapter` over Studio's BFF client
 (`createStudioBFFClient`), connected through an in-process `fetch` to a
-server half that does what Studio's hosts do (`createPostgresJSExecutor`,
+server half that answers like Studio's hosts (`createPostgresJSExecutor`,
 then `JSON.stringify([error, rows])`). So the SQL, its parameters and the
 response body are exactly what Studio sends and receives, minus the
-network. Page size is Studio's default, 25 rows; the default order is every
+network. Requests run concurrently on a connection pool, like a host with a
+pool; the repo demo runs one query at a time, so there introspection's two
+parallel queries take turns. Page size is Studio's default, 25 rows; the default order is every
 primary-key column ascending, as in the table view.
 
 | Scenario | Datasets | User action |
 | --- | --- | --- |
 | `page.first` | all four tables | Open the table |
 | `page.deep` | `tpch-lineitem`, `rows5m` | Jump to the last page |
-| `sort.pk` | `tpch-lineitem`, `rows5m` | Sort by the primary key, descending |
+| `sort.pk` | `tpch-lineitem`, `rows5m` | Click the first key column's sort button: that column, descending (the header replaces the default order with the clicked column) |
 | `sort.unindexed` | `tpch-lineitem`, `rows5m` | Sort by a column without an index |
 | `filter` | `tpch-lineitem`, `rows5m` | Filter a column without an index |
 | `search` | `tpch-lineitem`, `rows5m` | Search the table for a term |
@@ -270,27 +281,37 @@ primary-key column ascending, as in the table view.
 
 ### Metrics
 
-For each scenario: one timing metric, `data.<scenario>.<dataset>` (ms, from
-the adapter call to its result), and four deterministic metrics next to it:
+For each scenario, two timing metrics in ms:
+
+- `data.<scenario>.<dataset>`: how long Studio waited, from the adapter
+  call to its result.
+- `.server`: how long the server spent on the scenario's queries, also
+  after Studio stopped waiting (see below).
+
+And four deterministic metrics, the same on every run:
 
 - `.rows`: rows the database returned.
-- `.bytes`: size of the JSON response body Studio's BFF client receives.
+- `.bytes`: size of the JSON response body the server sent back.
 - `.queries`: SQL statements the scenario sent.
-- `.buffers`: shared buffers (hit + read) from `EXPLAIN (ANALYZE, BUFFERS)`
-  of the last measured run, with `SERIALIZE TEXT` on PostgreSQL 17 and later
-  so reading large (TOASTed) values counts too.
+- `.buffers`: shared buffers (hit + read) from
+  `EXPLAIN (ANALYZE, BUFFERS, SERIALIZE TEXT)` of the last measured run, so
+  reading large (TOASTed) values counts too.
 
 `details` keeps the request, every SQL statement with its parameters, the
 plan node types, the EXPLAIN totals and the plans. EXPLAIN runs once more
-after the measured runs, on its own connection, so it never adds to a
-timing.
+after the measured runs, on a new connection for each scenario: it never
+adds to a timing, and its catalog cache is always cold, so `.buffers` does
+not depend on which scenarios ran before (with `--only`, for example). Plan
+node types are only in `details`, because metrics are numbers.
 
 A scenario that fails is recorded with `error` and the run continues. The
 in-process transport behaves like a browser's `fetch` when Studio aborts a
 request: Studio stops waiting, and the server goes on with the query. So a
 search that Studio gives up on after 5 seconds is recorded with Studio's
-timeout error and about 5,000 ms, which is what a user sees. Its `details`
-give the server's full time (`serverMs`). The harness waits for that
+timeout error and about 5,000 ms, which is what a user sees, while
+`.server` keeps the server's full time, so a slower search still shows.
+The abandoned query is marked `abandoned` in `details`, and `.rows` and
+`.bytes` still count what the server returned. The harness waits for that
 leftover work outside the timing, so it never slows the next run.
 
 ### Run time and disk (Mac mini M1, 16 GB, PostgreSQL 17.12)

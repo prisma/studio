@@ -19,7 +19,7 @@ interface BufferCounts {
 
 export interface ExplainOutput {
   Plan: PlanNode;
-  /** PostgreSQL 17+: turning the result rows into output, detoasting included. */
+  /** Turning the result rows into output, detoasting included. */
   Serialization?: BufferCounts & { Time?: number; "Output Volume"?: number };
   "Planning Time"?: number;
   "Execution Time"?: number;
@@ -41,33 +41,21 @@ export interface ExplainSummary {
   tempWrittenBlocks: number;
   planningTimeMs: number;
   executionTimeMs: number;
-  /** PostgreSQL 17+ only: size of the result as the server sends it, in kB. */
+  /** Size of the result as the server sends it, in kB. */
   serializedKb?: number;
 }
 
-/** Whether the server supports `EXPLAIN (SERIALIZE)`, new in PostgreSQL 17. */
-export async function supportsExplainSerialize(sql: Sql): Promise<boolean> {
-  const [row] = await sql<{ version: string }[]>`
-    select current_setting('server_version_num') as version
-  `;
-  return Number(row?.version) >= 170_000;
-}
-
 /**
- * Runs `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` for a query with its bound
- * parameters, plus `SERIALIZE TEXT` when `serialize` is set (PostgreSQL 17+).
- * This executes the query once more, untimed.
+ * Runs `EXPLAIN (ANALYZE, BUFFERS, SERIALIZE TEXT, FORMAT JSON)` for a query
+ * with its bound parameters. This executes the query once more, untimed.
+ * `SERIALIZE` needs PostgreSQL 17 or later (see `assertSupportedPostgres`).
  */
 export async function explainQuery(
   sql: Sql,
   query: { sql: string; parameters: readonly unknown[] },
-  options: { serialize: boolean },
 ): Promise<ExplainOutput> {
-  const explainOptions = options.serialize
-    ? "analyze, buffers, serialize text, format json"
-    : "analyze, buffers, format json";
   const [row] = await sql.unsafe<Array<{ "QUERY PLAN": ExplainOutput[] }>>(
-    `explain (${explainOptions}) ${query.sql}`,
+    `explain (analyze, buffers, serialize text, format json) ${query.sql}`,
     query.parameters as never,
   );
   const output = row?.["QUERY PLAN"][0];

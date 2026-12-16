@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { Adapter, Column, Table } from "../../data/adapter";
+import { rows5mEmail } from "../datasets/stress";
 import {
   buildScenarios,
   getPrimaryKeyDefaultSorting,
+  SCENARIO_IDS,
   STUDIO_PAGE_SIZE,
 } from "./scenarios";
 
@@ -75,6 +77,10 @@ describe("getPrimaryKeyDefaultSorting", () => {
 });
 
 describe("buildScenarios", () => {
+  it("builds exactly the scenarios SCENARIO_IDS lists, which --only is checked against", () => {
+    expect(scenarios.map((scenario) => scenario.id)).toEqual(SCENARIO_IDS);
+  });
+
   it("builds every scenario with a metric id the results format accepts", () => {
     expect(scenarios.map((scenario) => scenario.id)).toEqual([
       "data.page.first.tpch-lineitem",
@@ -109,21 +115,21 @@ describe("buildScenarios", () => {
     });
   });
 
-  it("sorts every primary-key column descending for the key sort", () => {
+  it("sorts like a click on the first key column's sort button: that column only, descending", () => {
+    // The header replaces the default [l_orderkey asc, l_linenumber asc]
+    // with the clicked column (TanStack's toggleSorting without multi-sort).
     expect(
       scenarios.find((scenario) => scenario.id === "data.sort.pk.tpch-lineitem")
         ?.request.sortOrder,
-    ).toEqual([
-      { column: "l_orderkey", direction: "desc" },
-      { column: "l_linenumber", direction: "desc" },
-    ]);
+    ).toEqual([{ column: "l_orderkey", direction: "desc" }]);
   });
 
-  it("searches rows5m for an email that exists in the seeded table", () => {
+  it("searches rows5m for the email the seeder gives row 4,242,424", () => {
     expect(
       scenarios.find((scenario) => scenario.id === "data.search.rows5m")
         ?.request.fullTableSearchTerm,
-    ).toBe("user4242424@example.com");
+    ).toBe(rows5mEmail(4_242_424));
+    expect(rows5mEmail(4_242_424)).toBe("user4242424@example.com");
   });
 
   it("runs introspection on the database with many tables", () => {

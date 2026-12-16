@@ -1,5 +1,3 @@
-import type { Sql } from "postgres";
-
 import type { Adapter } from "../../data/adapter";
 import { createPostgresAdapter } from "../../data/postgres-core";
 import { createPostgresJSExecutor } from "../../data/postgresjs";
@@ -16,18 +14,34 @@ import {
   explainQuery,
   type ExplainSummary,
   summarizePlans,
-  supportsExplainSerialize,
 } from "./explain";
 import type { QueryScenario } from "./scenarios";
 
 export interface ScenarioTarget {
   adapter: Adapter;
   bff: InProcessBff;
-  /** A separate client for EXPLAIN, so it never shares Studio's connections. */
-  explainSql: Sql;
-  /** `EXPLAIN (SERIALIZE)` support, checked on first use. */
-  explainSerialize?: boolean;
+  /**
+   * Where EXPLAIN connects. It opens a new connection for each scenario, so
+   * it never shares Studio's connections, and its catalog cache is always
+   * cold: `.buffers` then doesn't depend on which scenarios ran before.
+   */
+  connectionString: string;
   close(): Promise<void>;
+}
+
+/**
+ * The query benchmark needs PostgreSQL 17 or later for `EXPLAIN (SERIALIZE)`,
+ * which counts the buffers read while sending large values. One major
+ * version also keeps `.buffers` comparable between machines.
+ */
+export function assertSupportedPostgres(version: string): void {
+  const major = Number.parseInt(version, 10);
+
+  if (!(major >= 17)) {
+    throw new Error(
+      `The query benchmark needs PostgreSQL 17 or later, for EXPLAIN (SERIALIZE); this server runs ${version}.`,
+    );
+  }
 }
 
 /**
@@ -37,16 +51,14 @@ export interface ScenarioTarget {
  */
 export function createScenarioTarget(connectionString: string): ScenarioTarget {
   const serverSql = createBenchSqlClient(connectionString);
-  const explainSql = createBenchSqlClient(connectionString, { max: 1 });
   const bff = createInProcessBff(createPostgresJSExecutor(serverSql));
 
   return {
     adapter: createPostgresAdapter({ executor: bff.executor }),
     bff,
-    explainSql,
+    connectionString,
     close: async () => {
       await serverSql.end({ timeout: 5 });
-      await explainSql.end({ timeout: 5 });
     },
   };
 }
@@ -60,8 +72,10 @@ interface ScenarioRun {
 
 /**
  * Times a scenario (warmup runs, then measured runs) and returns its timing
- * metric plus the deterministic metrics `.rows`, `.bytes`, `.queries` and,
- * from `EXPLAIN (ANALYZE, BUFFERS)` of the last measured run, `.buffers`.
+ * metric (how long Studio waited), `.server` (how long the server worked,
+ * also after Studio gave up), and the deterministic metrics `.rows`,
+ * `.bytes`, `.queries` and, from `EXPLAIN (ANALYZE, BUFFERS)` of the last
+ * measured run, `.buffers`.
  */
 export async function measureScenario(
   scenario: QueryScenario,
@@ -83,12 +97,7 @@ export async function measureScenario(
 
   const error = values.find((run) => run.error !== null)?.error ?? undefined;
   const lastRequests = values.at(-1)?.requests ?? [];
-  target.explainSerialize ??= await supportsExplainSerialize(target.explainSql);
-  const explain = await explainRequests(
-    target.explainSql,
-    lastRequests,
-    target.explainSerialize,
-  );
+  const explain = await explainRequests(target.connectionString, lastRequests);
 
   const metric = (
     suffix: string | null,
@@ -136,6 +145,12 @@ export async function measureScenario(
       },
     }),
     metric(
+      "server",
+      "ms",
+      sum((request) => request.serverMs),
+      { kind: "timing" },
+    ),
+    metric(
       "rows",
       "count",
       sum((request) => request.rows),
@@ -161,15 +176,16 @@ type ExplainResult =
   | { ok: false; error: string };
 
 async function explainRequests(
-  sql: Sql,
+  connectionString: string,
   requests: readonly RecordedRequest[],
-  serialize: boolean,
 ): Promise<ExplainResult> {
+  const sql = createBenchSqlClient(connectionString, { max: 1 });
+
   try {
     const plans: ExplainOutput[] = [];
 
     for (const request of requests) {
-      plans.push(await explainQuery(sql, request, { serialize }));
+      plans.push(await explainQuery(sql, request));
     }
 
     return { ok: true, plans, summary: summarizePlans(plans) };
@@ -178,5 +194,7 @@ async function explainRequests(
       ok: false,
       error: error instanceof Error ? error.message : String(error),
     };
+  } finally {
+    await sql.end({ timeout: 5 });
   }
 }

@@ -1,4 +1,4 @@
-import { createReadStream } from "node:fs";
+import { createReadStream, rmSync } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -112,6 +112,11 @@ export async function seedTpch(
   const exportDirectory = await mkdtemp(
     path.join(os.tmpdir(), "studio-bench-tpch-"),
   );
+  // Ctrl-C ends the run with process.exit() (see run.ts), which skips
+  // `finally`; this still removes the export (≈780 MB at SF 1).
+  const removeExport = () =>
+    rmSync(exportDirectory, { force: true, recursive: true });
+  process.once("exit", removeExport);
 
   try {
     await duckdb.run("install tpch");
@@ -151,6 +156,7 @@ export async function seedTpch(
 
     return Number(row?.count ?? 0);
   } finally {
+    process.off("exit", removeExport);
     duckdb.closeSync();
     instance.closeSync();
     await rm(exportDirectory, { force: true, recursive: true });

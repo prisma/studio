@@ -6,9 +6,27 @@ import type {
   Table,
 } from "../../data/adapter";
 import type { DatasetName } from "../datasets/plan";
+import { rows5mEmail } from "../datasets/stress";
 
 /** Studio's default rows per page (`DEFAULT_TABLE_PAGE_SIZE` in ui/studio/context.tsx). */
 export const STUDIO_PAGE_SIZE = 25;
+
+/** Every scenario's metric id, in run order. `--only` is checked against these before seeding. */
+export const SCENARIO_IDS: readonly string[] = [
+  ...["tpch-lineitem", "rows5m"].flatMap((dataset) =>
+    [
+      "page.first",
+      "page.deep",
+      "sort.pk",
+      "sort.unindexed",
+      "filter",
+      "search",
+    ].map((scenario) => `data.${scenario}.${dataset}`),
+  ),
+  "data.page.first.wide71",
+  "data.page.first.largevalues",
+  "data.introspect.tables1500",
+];
 
 export interface QueryScenario {
   /** Stable metric id, `data.<scenario>.<dataset>`. */
@@ -61,7 +79,7 @@ export function buildScenarios(args: {
       unindexedSort: { column: "created_at", direction: "desc" },
       filter: { column: "status", value: "pending" },
       // One existing row, near the end of the table.
-      searchTerm: `user${Math.round(rows5m.rows * 0.8484848)}@example.com`,
+      searchTerm: rows5mEmail(Math.round(rows5m.rows * 0.8484848)),
     }),
     firstPageScenario("wide71", wide71.table),
     firstPageScenario("largevalues", largeValues.table),
@@ -119,14 +137,20 @@ function tableScenarios(config: TableScenarioConfig): QueryScenario[] {
       pageIndex: lastPageIndex,
       sortOrder: primaryKeyOrder,
     }),
-    queryScenario(dataset, "sort.pk", "Sort by the primary key, descending", {
-      table,
-      pageIndex: 0,
-      sortOrder: primaryKeyOrder.map((item) => ({
-        ...item,
-        direction: "desc" as const,
-      })),
-    }),
+    queryScenario(
+      dataset,
+      "sort.pk",
+      "Click the first key column's sort button: that column, descending",
+      {
+        table,
+        pageIndex: 0,
+        // The header replaces the whole default order with the clicked
+        // column (TanStack's toggleSorting without multi-sort).
+        sortOrder: primaryKeyOrder
+          .slice(0, 1)
+          .map((item) => ({ ...item, direction: "desc" as const })),
+      },
+    ),
     queryScenario(
       dataset,
       "sort.unindexed",

@@ -10,14 +10,15 @@ export interface RecordedRequest {
   parameters: readonly unknown[];
   /** Rows the database returned. */
   rows: number;
-  /** UTF-8 size of the JSON response body the browser would receive. */
+  /** UTF-8 size of the JSON response body the server sent back. */
   responseBytes: number;
   /** Time the server spent in the executor, in ms. */
   serverMs: number;
   /**
    * Studio stopped waiting (its abort signal fired) before the server
-   * answered, so the browser received nothing: `rows` and `responseBytes`
-   * are 0 while `serverMs` is the server's full time.
+   * answered, so the browser never read the response. `rows` and
+   * `responseBytes` still describe what the server returned, and `serverMs`
+   * is its full time.
    */
   abandoned?: boolean;
   error?: string;
@@ -35,11 +36,13 @@ export interface InProcessBff {
 /**
  * Connects Studio's own BFF client (`createStudioBFFClient`, what runs in
  * the browser) to a server-side executor through an in-process `fetch`
- * instead of HTTP. The server half does what Studio's hosts do for the
- * `query` procedure (see `demo/ppg-dev/server.ts`): run the query through
+ * instead of HTTP. The server half answers the `query` procedure the way
+ * Studio's hosts do (see `demo/ppg-dev/server.ts`): run the query through
  * the executor and answer with `JSON.stringify([error, rows])`. So every
  * request is serialized, parsed and sized exactly as Studio ships it, minus
- * the network.
+ * the network. Requests run concurrently on the executor's connection pool,
+ * like a host with a pool; the repo demo instead runs one query at a time,
+ * so there introspection's two parallel queries take turns.
  *
  * Like a browser's `fetch`, it rejects with the abort signal's reason as soon
  * as Studio aborts a request (its search gives up after 5 s), while the
@@ -78,8 +81,8 @@ export function createInProcessBff(serverExecutor: Executor): InProcessBff {
         requests.push({
           sql: payload.query.sql,
           parameters: payload.query.parameters,
-          rows: abandoned ? 0 : (rows?.length ?? 0),
-          responseBytes: abandoned ? 0 : Buffer.byteLength(body, "utf8"),
+          rows: rows?.length ?? 0,
+          responseBytes: Buffer.byteLength(body, "utf8"),
           serverMs: performance.now() - startedAt,
           ...(abandoned ? { abandoned } : {}),
           ...(error ? { error: error.message } : {}),
