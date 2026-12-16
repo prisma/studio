@@ -285,8 +285,13 @@ plan node types, the EXPLAIN totals and the plans. EXPLAIN runs once more
 after the measured runs, on its own connection, so it never adds to a
 timing.
 
-A scenario that fails (for example a timeout) is recorded with `error` and
-the run continues.
+A scenario that fails is recorded with `error` and the run continues. The
+in-process transport behaves like a browser's `fetch` when Studio aborts a
+request: Studio stops waiting, and the server goes on with the query. So a
+search that Studio gives up on after 5 seconds is recorded with Studio's
+timeout error and about 5,000 ms, which is what a user sees. Its `details`
+give the server's full time (`serverMs`). The harness waits for that
+leftover work outside the timing, so it never slows the next run.
 
 ### Run time and disk (Mac mini M1, 16 GB, PostgreSQL 17.12)
 

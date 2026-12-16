@@ -52,6 +52,8 @@ export function createScenarioTarget(connectionString: string): ScenarioTarget {
 }
 
 interface ScenarioRun {
+  /** How long Studio waited for the adapter call, in ms. */
+  durationMs: number;
   error: string | null;
   requests: RecordedRequest[];
 }
@@ -66,11 +68,18 @@ export async function measureScenario(
   target: ScenarioTarget,
   options: { warmupRuns: number; measuredRuns: number },
 ): Promise<BenchMetric[]> {
-  const { samples, values } = await measureRuns<ScenarioRun>(async () => {
+  const { values } = await measureRuns<ScenarioRun>(async () => {
     target.bff.takeRequests();
+    const startedAt = performance.now();
     const error = await scenario.run(target.adapter);
-    return { error, requests: target.bff.takeRequests() };
+    const durationMs = performance.now() - startedAt;
+    // When Studio gives up on a request (its search stops after 5 s), the
+    // server goes on with the query. Wait for it outside the timing, so it
+    // never slows the next run.
+    await target.bff.whenIdle();
+    return { durationMs, error, requests: target.bff.takeRequests() };
   }, options);
+  const samples = values.map((run) => run.durationMs);
 
   const error = values.find((run) => run.error !== null)?.error ?? undefined;
   const lastRequests = values.at(-1)?.requests ?? [];
@@ -115,11 +124,12 @@ export async function measureScenario(
         description: scenario.description,
         request: scenario.request,
         queries: lastRequests.map(
-          ({ parameters, responseBytes, rows, sql }) => ({
+          ({ abandoned, parameters, responseBytes, rows, serverMs, sql }) => ({
             sql,
             parameters,
             rows,
             responseBytes,
+            ...(abandoned ? { abandoned, serverMs } : {}),
           }),
         ),
         ...explainDetails,

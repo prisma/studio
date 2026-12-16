@@ -80,4 +80,36 @@ describe("createInProcessBff", () => {
       "select 1",
     ]);
   });
+
+  it("stops waiting when Studio aborts, as a browser fetch does, while the server finishes its query", async () => {
+    let finishServer = () => {};
+    const server: Executor = {
+      execute: () =>
+        new Promise((resolve) => {
+          finishServer = () => resolve([null, [{ id: 1 }]] as never);
+        }),
+    };
+    const bff = createInProcessBff(server);
+    const controller = new AbortController();
+    const pending = bff.executor.execute(query, {
+      abortSignal: controller.signal,
+    });
+
+    controller.abort();
+    const [error] = await pending;
+    expect(error?.name).toBe("AbortError");
+
+    let idle = false;
+    const whenIdle = bff.whenIdle().then(() => {
+      idle = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(idle).toBe(false);
+
+    finishServer();
+    await whenIdle;
+    expect(bff.takeRequests()).toMatchObject([
+      { sql: query.sql, abandoned: true, rows: 0, responseBytes: 0 },
+    ]);
+  });
 });
