@@ -699,13 +699,25 @@ It runs on `pull_request`, never `pull_request_target`, with `permissions: conte
 - **Failed** means the scenario reported an error; its numbers are not compared. **Missing** means the baseline has the metric and this run doesn't. **Incomparable** means the metric's unit or kind changed. **New** means the baseline doesn't have it yet.
 - Warnings above the table say when the comparison is weaker than usual: no baseline yet, or the dataset, target, CPU, PostgreSQL version or number of measured runs differs from the baseline's.
 - On a pull request the job compares with the baseline on the base branch, so a PR that edits `bench/baselines/` still sees its numbers against the old baseline.
-- `pnpm bench:compare` also runs locally (`--baseline bench/baselines --current bench-results`). Against the CI baseline only deterministic metrics mean anything, and only at the CI scale (`--scale 0.01`): local timings come from different hardware, and the summary says so.
+- CI results are compared only with a CI baseline. `bench:compare` refuses to compare a local results file with a CI one, in either direction: local timings come from different hardware, so the comparison would flag noise.
 
 When a timing is flagged, re-run the job once: shared runners vary. If it stays flagged, or anything else needs a look, find the cause before merging.
 
+### Comparing two local runs
+
+To measure a performance change on your own machine, run `pnpm bench:data` before and after it, then compare the two results files:
+
+```bash
+pnpm bench:compare --baseline <before.json> --current <after.json>
+```
+
+`bench:compare` compares two local files only when they come from the same environment: the same OS, CPU (model and count), memory and PostgreSQL version. Otherwise it refuses with the fields that differ. Results files don't record a host name, so two identical machines also pass. The summary is titled "Local benchmark comparison (same machine, not CI)" and names the machine. The rules and tolerances are the same as on CI.
+
+A local file is never a baseline for CI: `pnpm test` fails when a file in `bench/baselines/` has `environment.ci: false`.
+
 ### Updating the baseline
 
-The baseline is one file per suite in `bench/baselines/<suite>.json`, committed to the repository. It always comes from a run of this workflow on GitHub Actions, never from a laptop. `bench:compare` refuses a baseline whose `environment.ci` is `false`, which catches a local results file copied by mistake; the field is self-reported, so it is no proof of where a file came from. Take the baseline from a push run on `main`. The first baseline came from the pull request that added the workflow, because `main` couldn't run it yet.
+The baseline is one file per suite in `bench/baselines/<suite>.json`, committed to the repository. It always comes from a run of this workflow on GitHub Actions, never from a laptop. `pnpm test` fails when a file in `bench/baselines/` has `environment.ci: false`, and `bench:compare` refuses to compare CI results with a local baseline. Both catch a local results file copied by mistake; the field is self-reported, so it is no proof of where a file came from. Take the baseline from a push run on `main`. The first baseline came from the pull request that added the workflow, because `main` couldn't run it yet.
 
 Update it in its own pull request when a change on `main` moved a metric on purpose (a performance fix), when a scenario is added, renamed or removed, when the CI scale or a dataset changes, or when the runner's Ubuntu release or the PostgreSQL image changes:
 

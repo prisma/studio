@@ -16,11 +16,24 @@ import { type Metric, parseResultsFile, type ResultsFile } from "./results.ts";
 const fixtures = fileURLToPath(new URL("./fixtures", import.meta.url));
 const baselineDir = join(fixtures, "baseline");
 const currentDir = join(fixtures, "current");
+const committedBaselines = fileURLToPath(
+  new URL("../baselines", import.meta.url),
+);
 const [baseline] = loadResults(baselineDir) as [ResultsFile];
 const tolerance = { relative: 0.2, absolute: 5 };
 
 function variant(changes: Partial<ResultsFile>): ResultsFile {
   return structuredClone({ ...baseline, ...changes });
+}
+
+/** A copy of the baseline fixture as if it had run on a laptop. */
+function local(
+  changes: Partial<ResultsFile["environment"]> = {},
+  file: ResultsFile = baseline,
+): ResultsFile {
+  const copy = structuredClone(file);
+  copy.environment = { ...copy.environment, ci: false, ...changes };
+  return copy;
 }
 
 function metric(changes: Partial<Metric>): Metric {
@@ -185,15 +198,69 @@ describe("compareRuns", () => {
     expect(result["data.page.first"]).toBe("missing");
   });
 
-  it("refuses a baseline that was not recorded on CI", () => {
-    const laptop = variant({});
-    laptop.environment.ci = false;
-    expect(() => compareRuns([laptop], [baseline])).toThrow(
-      /was not recorded on CI/,
+  it.each([
+    [
+      "a local baseline with CI results",
+      local(),
+      baseline,
+      /recorded locally and the current results on CI/,
+    ],
+    [
+      "CI results as the baseline for a local run",
+      baseline,
+      local(),
+      /recorded on CI and the current results locally/,
+    ],
+  ])("refuses %s", (_, before, after, message) => {
+    expect(() => compareRuns([before], [after])).toThrow(message);
+  });
+
+  it("compares two local runs from the same machine and labels them local", () => {
+    const slower = local({}, loadResults(currentDir)[0]);
+    const comparison = compareRuns([local()], [slower]);
+    expect(comparison.suites[0]?.mode).toBe("local");
+    expect(statuses(comparison)["data.page.first"]).toBe("regression");
+    expect(comparison.suites[0]?.warnings).toEqual([]);
+    const markdown = renderMarkdown(comparison);
+    expect(markdown).toMatch(
+      /^## Local benchmark comparison \(same machine, not CI\)\n/,
+    );
+    expect(markdown).toContain(
+      "Local comparison: both runs come from the same machine (Linux 6.11, AMD EPYC 7763 64-Core Processor x4, 16000 MB, PostgreSQL 17.7), not from CI.",
+    );
+    expect(markdown).not.toContain("This job never fails the pull request.");
+  });
+
+  it.each([
+    ["OS", "OS", { os: "Darwin 27.2.0 arm64" }],
+    ["CPU model", "CPU", { cpuModel: "Apple M1" }],
+    ["CPU count", "CPU", { cpuCount: 8 }],
+    ["memory", "Memory", { memoryMb: 8000 }],
+    ["PostgreSQL version", "PostgreSQL", { postgres: "17.12" }],
+  ])("refuses two local runs whose %s differs", (_, what, changes) => {
+    expect(() => compareRuns([local()], [local(changes)])).toThrow(
+      new RegExp(
+        `both local but come from different environments: ${what} differs`,
+      ),
     );
   });
 
-  it("warns when the setup differs, or the current run is not from CI", () => {
+  it("labels CI comparisons as CI", () => {
+    const comparison = compareRuns([baseline], loadResults(currentDir));
+    expect(comparison.suites[0]?.mode).toBe("ci");
+    expect(renderMarkdown(comparison)).toMatch(
+      /^## Benchmark comparison \(report only\)\n/,
+    );
+  });
+
+  it("finds only CI results among the committed baselines", () => {
+    const local = loadResults(committedBaselines)
+      .filter((file) => !file.environment.ci)
+      .map((file) => `${file.suite} baseline is local`);
+    expect(local).toEqual([]);
+  });
+
+  it("warns when the setup of two CI runs differs", () => {
     const current = variant({
       datasets: [{ name: "example", rows: 1_000 }],
       target: { kind: "console", label: "Console" },
@@ -201,10 +268,8 @@ describe("compareRuns", () => {
     });
     current.environment.cpuModel = "Apple M1";
     current.environment.postgres = "18.1";
-    current.environment.ci = false;
     const [suite] = compareRuns([baseline], [current]).suites;
     expect(suite?.warnings).toEqual([
-      expect.stringMatching(/^The current results were not recorded on CI/),
       "Dataset differs: baseline example (100000 rows), current example (1000 rows).",
       "Target differs: baseline local:PostgreSQL service container, current console:Console.",
       "CPU differs: baseline AMD EPYC 7763 64-Core Processor x4, current Apple M1 x4.",
@@ -260,6 +325,11 @@ describe("parseResultsFile", () => {
       "no environment.ci",
       (f) => delete f.environment.ci,
       /environment.ci must be a boolean/,
+    ],
+    [
+      "no environment.os",
+      (f) => delete f.environment.os,
+      /environment.os must be a string/,
     ],
     [
       "unit seconds",

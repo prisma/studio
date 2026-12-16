@@ -4,6 +4,10 @@
 // Timings are lower-is-better and flagged only when the median moves by more
 // than the larger of a relative tolerance and an absolute floor, so
 // sub-millisecond noise on tiny numbers never flaps.
+//
+// CI results are compared only with a CI baseline. Two local results files are
+// compared only when they come from the same environment (OS, CPU, memory,
+// PostgreSQL), to measure a change before and after on one machine.
 
 import type { Metric, MetricKind, MetricUnit, ResultsFile } from "./results.ts";
 
@@ -76,10 +80,14 @@ export interface RunInfo {
   dataset: string;
   runner: string;
   ci: boolean;
+  /** OS, CPU, memory and PostgreSQL version. */
+  machine: string;
 }
 
 export interface SuiteComparison {
   suite: string;
+  /** "local" when both runs come from the same machine, outside CI. */
+  mode: "ci" | "local";
   baseline: RunInfo | null;
   current: RunInfo;
   warnings: string[];
@@ -105,12 +113,9 @@ export function compareRuns(
   const currentBySuite = latestPerSuite(currents, "current", notes);
 
   for (const [suite, baseline] of baselineBySuite) {
-    if (!baseline.environment.ci) {
-      throw new Error(
-        `The ${suite} baseline (${baseline.studio.commit}, ${baseline.startedAt}) was not recorded on CI. Baselines must come from the bench workflow on GitHub Actions, never from a laptop.`,
-      );
-    }
-    if (!currentBySuite.has(suite)) {
+    const current = currentBySuite.get(suite);
+    if (current) assertComparable(suite, baseline, current);
+    if (!current) {
       notes.push(`Suite "${suite}" has a baseline but did not run.`);
     }
   }
@@ -130,6 +135,26 @@ export function compareRuns(
     notes,
     suites,
   };
+}
+
+function assertComparable(
+  suite: string,
+  baseline: ResultsFile,
+  current: ResultsFile,
+) {
+  const where = (file: ResultsFile) =>
+    file.environment.ci ? "on CI" : "locally";
+  if (baseline.environment.ci !== current.environment.ci) {
+    throw new Error(
+      `The ${suite} baseline was recorded ${where(baseline)} and the current results ${where(current)}. Compare CI results only with a CI baseline, and a local run only with another run on the same machine.`,
+    );
+  }
+  const differences = environmentDifferences(baseline, current);
+  if (!current.environment.ci && differences.length > 0) {
+    throw new Error(
+      `The ${suite} baseline and current results are both local but come from different environments: ${differences.join(" ")} Compare local runs only on the same machine.`,
+    );
+  }
 }
 
 function compareSuite(
@@ -157,6 +182,7 @@ function compareSuite(
 
   return {
     suite: current.suite,
+    mode: current.environment.ci ? "ci" : "local",
     baseline: baseline && runInfo(baseline),
     current: runInfo(current),
     warnings,
@@ -230,20 +256,44 @@ function comparePlans(
   return { baseline: before, current: after, changed };
 }
 
-function describeDifferences(baseline: ResultsFile, current: ResultsFile) {
-  const warnings: string[] = [];
-  const differ = (what: string, before: unknown, after: unknown) => {
-    if (before !== after) {
-      warnings.push(
-        `${what} differs: baseline ${String(before)}, current ${String(after)}.`,
-      );
-    }
-  };
-  if (!current.environment.ci) {
-    warnings.push(
-      "The current results were not recorded on CI, so their timings can't be compared with a CI baseline. Only deterministic metrics are meaningful.",
+function pushDifference(
+  into: string[],
+  what: string,
+  before: unknown,
+  after: unknown,
+) {
+  if (before !== after) {
+    into.push(
+      `${what} differs: baseline ${String(before)}, current ${String(after)}.`,
     );
   }
+}
+
+/** What must match for two local runs to be compared. */
+function environmentDifferences(baseline: ResultsFile, current: ResultsFile) {
+  const differences: string[] = [];
+  const [before, after] = [baseline.environment, current.environment];
+  pushDifference(differences, "OS", before.os, after.os);
+  pushDifference(
+    differences,
+    "CPU",
+    `${before.cpuModel} x${before.cpuCount}`,
+    `${after.cpuModel} x${after.cpuCount}`,
+  );
+  pushDifference(
+    differences,
+    "Memory",
+    `${before.memoryMb} MB`,
+    `${after.memoryMb} MB`,
+  );
+  pushDifference(differences, "PostgreSQL", before.postgres, after.postgres);
+  return differences;
+}
+
+function describeDifferences(baseline: ResultsFile, current: ResultsFile) {
+  const warnings: string[] = [];
+  const differ = (what: string, before: unknown, after: unknown) =>
+    pushDifference(warnings, what, before, after);
   differ("Dataset", datasetLabel(baseline), datasetLabel(current));
   differ(
     "Target",
@@ -291,12 +341,19 @@ function latestPerSuite(
 }
 
 function runInfo(file: ResultsFile): RunInfo {
+  const { environment } = file;
   return {
     commit: file.studio.commit,
     startedAt: file.startedAt,
     dataset: datasetLabel(file),
-    runner: file.environment.runner ?? file.environment.cpuModel,
-    ci: file.environment.ci,
+    runner: environment.runner ?? environment.cpuModel,
+    ci: environment.ci,
+    machine: [
+      environment.os,
+      `${environment.cpuModel} x${environment.cpuCount}`,
+      `${environment.memoryMb} MB`,
+      `PostgreSQL ${environment.postgres ?? "unknown"}`,
+    ].join(", "),
   };
 }
 

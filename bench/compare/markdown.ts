@@ -25,12 +25,15 @@ const LABELS: Record<MetricStatus, string> = {
 
 export function renderMarkdown(comparison: Comparison): string {
   const { counts, tolerance } = comparison;
+  const local = comparison.suites.every((suite) => suite.mode === "local");
   const lines = [
-    "## Benchmark comparison (report only)",
+    local
+      ? "## Local benchmark comparison (same machine, not CI)"
+      : "## Benchmark comparison (report only)",
     "",
     `**${describeCounts(counts, ATTENTION)}**; ${describeCounts(counts, ["improvement", "new", "unchanged"])}.`,
     "",
-    `This job never fails the pull request. Timings are lower-is-better: one is flagged when its median moves by more than ${Number((tolerance.relative * 100).toFixed(2))} % of the baseline and by more than ${tolerance.absolute} ms. A deterministic metric (rows, bytes, counts) is flagged as changed on any difference, in either direction, and a query plan whose node types differ from the baseline's is flagged as a plan change: check that the change was intended.`,
+    `${local ? "Use it to measure a change before and after on one machine; its numbers say nothing about CI." : "This job never fails the pull request."} Timings are lower-is-better: one is flagged when its median moves by more than ${Number((tolerance.relative * 100).toFixed(2))} % of the baseline and by more than ${tolerance.absolute} ms. A deterministic metric (rows, bytes, counts) is flagged as changed on any difference, in either direction, and a query plan whose node types differ from the baseline's is flagged as a plan change: check that the change was intended.`,
   ];
   for (const note of comparison.notes) lines.push("", `> ${escape(note)}`);
   for (const suite of comparison.suites) lines.push("", ...renderSuite(suite));
@@ -43,6 +46,12 @@ function renderSuite(suite: SuiteComparison): string[] {
     "",
     `Baseline: ${describeRun(suite.baseline)}. Current: ${describeRun(suite.current)}.`,
   ];
+  if (suite.mode === "local") {
+    lines.push(
+      "",
+      `Local comparison: both runs come from the same machine (${escape(suite.current.machine)}), not from CI.`,
+    );
+  }
   for (const warning of suite.warnings)
     lines.push("", `> ⚠️ ${escape(warning)}`);
 

@@ -32,8 +32,10 @@ export interface ResultsFile {
   target: { kind: string; label: string };
   studio: { version: string; commit: string };
   environment: {
+    os: string;
     cpuModel: string;
     cpuCount: number;
+    memoryMb: number;
     postgres?: string;
     ci: boolean;
     runner?: string;
@@ -127,8 +129,10 @@ export function parseResultsFile(value: unknown, source: string): ResultsFile {
       commit: string(studio.commit, "studio.commit"),
     },
     environment: {
+      os: string(environment.os, "environment.os"),
       cpuModel: string(environment.cpuModel, "environment.cpuModel"),
       cpuCount: number(environment.cpuCount, "environment.cpuCount"),
+      memoryMb: number(environment.memoryMb, "environment.memoryMb"),
       postgres: optionalString(environment.postgres, "environment.postgres"),
       ci: environment.ci as boolean,
       runner: optionalString(environment.runner, "environment.runner"),
