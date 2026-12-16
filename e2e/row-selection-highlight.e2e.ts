@@ -14,9 +14,10 @@
  *   already shows, which reads as a clear selected state.
  * - Selected vs hovered row: at least 1.15:1, again light mode's existing
  *   level, so the two states can't be mistaken for each other.
- * - Muted cell text (such as NULL) on the selected fill: at least 4.5:1, the
- *   WCAG AA minimum for normal text, so a stronger tint never costs
- *   readability.
+ * - Text in the muted colour (`--muted-foreground`, used for "(empty
+ *   string)" and column defaults) on the selected fill: at least 4.5:1, the
+ *   WCAG AA minimum for normal text, so a stronger tint can't make it
+ *   unreadable.
  *
  * Nothing is written to the database.
  *
@@ -51,6 +52,7 @@ const SELECTED_ROW = 1;
 const PLAIN_ROW = 2;
 const HOVERED_ROW = 3;
 const COLUMN = "name";
+const PINNED_COLUMN = "tier";
 
 let baseUrl = process.env.STUDIO_E2E_URL ?? "";
 let demo: RunningDemo | undefined;
@@ -89,7 +91,10 @@ async function openGrid(scheme: Scheme, view: View): Promise<Page> {
   const page = await context.newPage();
 
   if (view === "table") {
-    await page.goto(`${baseUrl}/#table=organizations&schema=public&view=table`);
+    // `tier` is pinned so the test also covers a pinned data column.
+    await page.goto(
+      `${baseUrl}/#table=organizations&schema=public&view=table&pin=${PINNED_COLUMN}`,
+    );
   } else {
     await page.goto(`${baseUrl}/#view=sql&schema=public`);
     await page.locator(".cm-content").click();
@@ -250,10 +255,21 @@ describe.each<View>(["table", "sql"])("selected row in the %s view", (view) => {
       expect(contrast(selected, hovered)).toBeGreaterThanOrEqual(1.15);
       expect(contrast(mutedText, selected)).toBeGreaterThanOrEqual(4.5);
 
-      // Hovering the selected row keeps its selected fill.
+      // Hovering the selected row keeps its selected fill in every cell,
+      // including pinned ones: the row-selector cell (always pinned) and, in
+      // the table view, a pinned data column.
+      const pinnedCells = [
+        cell(page, SELECTED_ROW, "__ps_select"),
+        ...(view === "table" ? [cell(page, SELECTED_ROW, PINNED_COLUMN)] : []),
+      ];
       await moveTo(page, selectedCell);
       await settled(selectedCell);
       expect(await paintedFill(page, selectedCell)).toEqual(selected);
+
+      for (const pinnedCell of pinnedCells) {
+        await settled(pinnedCell);
+        expect(await paintedFill(page, pinnedCell)).toEqual(selected);
+      }
     });
   });
 });
