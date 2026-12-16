@@ -9,6 +9,7 @@ import {
   TooltipTrigger,
 } from "../../components/ui/tooltip";
 import { formatDatatypeName } from "../../lib/datatype-display";
+import { cn } from "../../lib/utils";
 import { useOptionalStudio } from "../context";
 
 export interface ColumnTypeLabelProps {
@@ -28,7 +29,9 @@ export interface ColumnTypeLabelProps {
  * Composition: standard ShadCN `Tooltip` triggered by a small muted text
  * label, so it stays unobtrusive but discoverable. The readable type string
  * comes from {@link formatDatatypeName}, which maps internal catalog names to
- * common SQL aliases.
+ * common SQL aliases. Native types are shown in lowercase; user-defined types
+ * (PostgreSQL enums such as Prisma's "OrderStatus") keep the casing they were
+ * named with, as they do in the column header and the schema visualizer.
  */
 export function ColumnTypeLabel(
   props: PropsWithChildren<ColumnTypeLabelProps>,
@@ -60,7 +63,12 @@ export function ColumnTypeLabel(
                 className="inline-flex items-center gap-1 rounded-sm outline-none focus-visible:ring-1 focus-visible:ring-ring"
               >
                 <Info size={11} className="text-muted-foreground/70" />
-                <span className="font-mono lowercase">
+                <span
+                  className={cn(
+                    "font-mono",
+                    column.datatype.isNative && "lowercase",
+                  )}
+                >
                   type: {typeName}
                   {isArray ? " (array)" : ""}
                 </span>
