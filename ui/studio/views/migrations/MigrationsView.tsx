@@ -2,10 +2,8 @@ import dayjs from "dayjs";
 import { TriangleAlert } from "lucide-react";
 import { useMemo } from "react";
 
-import {
-  canShowSchemaChange,
-  type StudioMigration,
-} from "../../../../data/migrations";
+import { canShowSchemaChange } from "../../../../data/migration-contracts";
+import type { StudioMigration } from "../../../../data/migrations";
 import { Skeleton } from "../../../components/ui/skeleton";
 import { useMigrations } from "../../../hooks/use-migrations";
 import { useNavigation } from "../../../hooks/use-navigation";
@@ -34,15 +32,13 @@ function MigrationListItem(props: {
   onSelect: () => void;
 }) {
   const { index, isSelected, migration, onSelect } = props;
+  const { fromHash, contractBefore, contractAfter } = migration;
   const stats = useMemo(
     () =>
-      canShowSchemaChange(migration)
-        ? summarizeDiff(
-            diffContracts(migration.contractBefore, migration.contractAfter)
-              .stats,
-          )
+      canShowSchemaChange({ fromHash, contractBefore, contractAfter })
+        ? summarizeDiff(diffContracts(contractBefore, contractAfter).stats)
         : [],
-    [migration],
+    [fromHash, contractBefore, contractAfter],
   );
 
   return (

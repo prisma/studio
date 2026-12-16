@@ -37,6 +37,9 @@ export function choosePrismaTablesSchema(
   );
 }
 
+/** The application's contract space. */
+export const APP_CONTRACT_SPACE = "app";
+
 /**
  * The Prisma contract space's own migrations, which Studio does not list:
  * they are not the project's, and their contracts are never stored.

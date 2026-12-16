@@ -1,5 +1,7 @@
 import type { ExecuteOptions, Executor } from "./executor";
+import { isReadableContract } from "./migration-contracts";
 import {
+  APP_CONTRACT_SPACE,
   choosePrismaTablesSchema,
   PRISMA_LEDGER_COLUMNS,
   PRISMA_TABLES_SCHEMAS,
@@ -66,38 +68,9 @@ function parseOrigin(value: unknown): string | null {
     : null;
 }
 
-/**
- * A stored contract Studio can read: an object with `domain.namespaces`, the
- * structure the schema diff reads models and enums from. A readable contract
- * may have no models.
- */
-function isReadableContract(value: unknown): boolean {
-  return (
-    isRecord(value) &&
-    isRecord(value.domain) &&
-    isRecord(value.domain.namespaces)
-  );
-}
-
 function parseContract(value: unknown): unknown {
   const parsed = parseJsonish(value);
   return isReadableContract(parsed) ? parsed : null;
-}
-
-/**
- * Whether a migration's schema change can be drawn: its destination contract
- * is available, and so is its origin's unless it is a baseline.
- */
-export function canShowSchemaChange(
-  migration: Pick<
-    StudioMigration,
-    "fromHash" | "contractBefore" | "contractAfter"
-  >,
-): boolean {
-  return (
-    migration.contractAfter != null &&
-    (migration.fromHash === null || migration.contractBefore != null)
-  );
 }
 
 function toDisplayName(migrationName: string): string {
@@ -186,7 +159,7 @@ export function parseLedgerRows(
 
     migrations.push({
       id,
-      space: typeof row.space === "string" ? row.space : "app",
+      space: typeof row.space === "string" ? row.space : APP_CONTRACT_SPACE,
       name,
       displayName: toDisplayName(name),
       hash: typeof row.migration_hash === "string" ? row.migration_hash : "",
@@ -275,11 +248,11 @@ function currentAppContractQuery(
   l."created_at", c."contract_json" as "contract_json_after"
   from "${schema}"."ledger" l
   left join "${schema}"."contract" c on c."core_hash" = l."destination_core_hash"
-  where l."space" = 'app'
+  where l."space" = '${APP_CONTRACT_SPACE}'
   order by l."id" desc limit 1`
     : `select l."id", l."space", l."destination_core_hash", l."created_at"
   from "${schema}"."ledger" l
-  where l."space" = 'app'
+  where l."space" = '${APP_CONTRACT_SPACE}'
   order by l."id" desc limit 1`;
 }
 

@@ -9,6 +9,8 @@
  * enums, relations and index changes.
  */
 
+import { isReadableContract } from "../../data/migration-contracts";
+
 export interface SnapshotField {
   name: string;
   column: string | null;
@@ -264,11 +266,11 @@ export function parseContractSnapshot(contract: unknown): ContractSnapshot {
   }
 
   const storageTables = parseStorageTables(contract);
-  const domain = contract.domain;
-
-  if (!isRecord(domain) || !isRecord(domain.namespaces)) {
+  if (!isReadableContract(contract)) {
     return { models, enums };
   }
+
+  const domain = contract.domain;
 
   for (const namespace of Object.values(domain.namespaces)) {
     if (!isRecord(namespace)) {

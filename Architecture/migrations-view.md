@@ -44,7 +44,7 @@ Both endpoint snapshots come straight from the joins. No client-side chain recon
 `parseLedgerRows` in `data/migrations.ts` normalises each row:
 
 - **Origin.** A migration with no origin is a baseline. The ledger records that as SQL null, `''` (`db init`, `db update`), `'empty'` (`db migrate`) or `'sha256:empty'` (builds before Prisma ORM 8.0.0-rc.1, as in the demo fixture). All four become `fromHash: null`; any other value is an origin hash.
-- **Contracts.** A stored contract is readable when it is an object with `domain.namespaces`, the structure the diff engine reads models and enums from. An unreadable document (not JSON, not an object, or without that structure) becomes `null`, the same as a contract that is not stored. A readable contract with no models stays readable.
+- **Contracts.** A stored contract is readable when it is an object with `domain.namespaces`, the structure the diff engine reads models and enums from. `isReadableContract` in `data/migration-contracts.ts` is the one definition: `parseLedgerRows` uses it to decide availability, and `parseContractSnapshot` uses it before reading models. An unreadable document (not JSON, not an object, or without that structure) becomes `null`, the same as a contract that is not stored. A readable contract with no models stays readable.
 
 ## Detection
 
@@ -52,12 +52,12 @@ Both endpoint snapshots come straight from the joins. No client-side chain recon
 
 ## Missing Contracts
 
-Prisma ORM stores each applied migration's destination contract only when the project's `db.ledgerContracts` setting allows it, and never for the `_prisma` space. The setting lives in the project's config, not in the database, so a database cannot say why a contract is missing: storing was off, or the contract could not be read. Studio therefore applies one rule to every migration, decided by `canShowSchemaChange` in `data/migrations.ts`:
+Prisma ORM stores each applied migration's destination contract only when the project's `db.ledgerContracts` setting allows it, and never for the `_prisma` space. The setting lives in the project's config, not in the database, so a database cannot say why a contract is missing: storing was off, or the contract could not be read. Studio therefore applies one rule to every migration, decided by `canShowSchemaChange` in `data/migration-contracts.ts`, an internal module:
 
 - A migration's schema change is shown when its destination contract is available and either it is a baseline (an all-added diff) or its origin contract is available too.
 - Otherwise the view keeps the migration in the list with its SQL panel (both are pure ledger data), shows no diff chips, hides the All models toggle and Schema button, and replaces the canvas with one neutral line: "This migration's contract is not available, so its schema change cannot be shown." The line gives no reason and no advice, because Studio cannot know the reason.
 
-The view never diffs against an empty contract in place of a missing one, so a missing destination is never drawn as every model removed, and a missing origin never as every model added. The rule is decided per migration, so one migration without contracts does not hide the diffs of others. `SchemaDiff` itself is unchanged: the view passes `null` for both sides when the rule says no, and `SchemaDiff` shows the `missingSnapshotsMessage` it is given.
+The view never diffs against an empty contract in place of a missing one, so a missing destination is never drawn as every model removed, and a missing origin never as every model added. The rule is decided per migration, so one migration without contracts does not hide the diffs of others. `SchemaDiff`'s behaviour is unchanged: the view passes `null` for both sides when the rule says no, and `SchemaDiff` shows the `missingSnapshotsMessage` it is given. `SchemaDiffCanvas` has no message of its own for that case, because `SchemaDiff` never renders it with both sides `null`.
 
 Content addressing means a contract revisited by a rollback cycle is stored once, and a non-baseline origin is normally some earlier migration's destination, so with storing on both endpoints resolve.
 

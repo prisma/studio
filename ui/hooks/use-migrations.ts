@@ -60,9 +60,9 @@ export function parseLedgerProbeRows(rows: Record<string, unknown>[]): boolean {
 
 /**
  * True when the connected database has Prisma's migration ledger with at
- * least one migration outside the Prisma contract space. Drives the Migrations navigation item: a
- * database without a ledger table in either schema, or with an empty
- * ledger, shows no menu entry. Resolves to
+ * least one row outside the `_prisma` space. Drives the Migrations
+ * navigation item: a database without a ledger table in either schema, or
+ * whose ledger holds only `_prisma` rows, shows no menu entry. Resolves to
  * `false` while the probe is in flight, so the item appears only once
  * history is confirmed.
  */

@@ -1,11 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { Executor } from "./executor";
-import {
-  canShowSchemaChange,
-  parseLedgerRows,
-  readRecordedSchema,
-} from "./migrations";
+import { canShowSchemaChange } from "./migration-contracts";
+import { parseLedgerRows, readRecordedSchema } from "./migrations";
 import {
   LEGACY_PRISMA_TABLES_SCHEMA,
   PRISMA_LEDGER_COLUMNS,
