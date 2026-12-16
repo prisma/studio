@@ -56,10 +56,11 @@ export async function seedDatasets(
       manyTablesName,
     );
 
-    // Check the second database before writing anything, so a refusal
-    // leaves both databases as they were.
+    // Check the second database, then drop and re-create it, before writing
+    // to the main one, so a refusal leaves the main database as it was.
     await assertDisposableIfPresent(main, manyTablesUrl, manyTablesName);
     await assertCanRecreate(main, manyTablesName);
+    await recreateSiblingDatabase(main, manyTablesUrl, manyTablesName);
 
     await main.unsafe("drop schema if exists tpch cascade");
     await main.unsafe(
@@ -78,7 +79,6 @@ export async function seedDatasets(
       main.unsafe("vacuum (analyze)").then(() => undefined),
     );
 
-    await recreateSiblingDatabase(main, manyTablesUrl, manyTablesName);
     const manyTables = createBenchSqlClient(manyTablesUrl, { max: 1 });
 
     try {
@@ -106,6 +106,8 @@ export async function seedDatasets(
 }
 
 const SIBLING_SUFFIX = "_many_tables";
+/** PostgreSQL's SQLSTATE for a missing privilege. */
+const INSUFFICIENT_PRIVILEGE = "42501";
 /** PostgreSQL cuts longer identifiers, which would break the next run's lookup. */
 const MAX_IDENTIFIER_BYTES = 63;
 
@@ -155,7 +157,20 @@ async function recreateSiblingDatabase(
   name: string,
 ): Promise<void> {
   if (await assertDisposableIfPresent(main, url, name)) {
-    await main.unsafe(`drop database ${quoteIdentifier(name)} with (force)`);
+    try {
+      await main.unsafe(`drop database ${quoteIdentifier(name)} with (force)`);
+    } catch (error) {
+      // WITH (FORCE) ends the other sessions on `name`, and PostgreSQL
+      // refuses to end some, such as a superuser's when this role is not one.
+      if ((error as { code?: string }).code === INSUFFICIENT_PRIVILEGE) {
+        throw new Error(
+          `Seeding could not drop "${name}" to create it again (${(error as Error).message}). Another session is connected to it as a role this one may not disconnect: close that session, or seed as a superuser.`,
+          { cause: error },
+        );
+      }
+
+      throw error;
+    }
   }
 
   await main.unsafe(`create database ${quoteIdentifier(name)}`);

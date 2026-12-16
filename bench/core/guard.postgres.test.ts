@@ -25,7 +25,11 @@ const hasBun = spawnSync("bun", ["--version"]).status === 0;
 /** Ctrl-C reaches a process group, which only POSIX systems have. */
 const canSendCtrlC = hasBun && process.platform !== "win32";
 
-/** Whether System V shared memory segment `id` exists (`ipcs -m`, POSIX). */
+/** PostgreSQL uses System V shared memory on POSIX systems; `ipcs` lists it. */
+const canCheckSharedMemory =
+  process.platform !== "win32" && spawnSync("ipcs", ["-m"]).status === 0;
+
+/** Whether System V shared memory segment `id` exists (`ipcs -m`). */
 function sharedMemorySegmentExists(id: string): boolean {
   // Both macOS and Linux print the segment id in the second column.
   return spawnSync("ipcs", ["-m"], { encoding: "utf8" })
@@ -137,27 +141,34 @@ describe.skipIf(!isBenchDependencyInstalled("embedded-postgres"))(
       // Line 7 holds the shared memory key and id.
       const segmentId = postmasterLines[6]?.trim().split(/\s+/)[1] ?? "";
 
-      // Like a crash: the server is gone before the harness stops it.
-      process.kill(postmasterPid, "SIGKILL");
-      await vi.waitFor(
-        () => expect(() => process.kill(postmasterPid, 0)).toThrow(),
-        { timeout: 10_000 },
-      );
-
       try {
+        // Like a crash: the server is gone before the harness stops it.
+        process.kill(postmasterPid, "SIGKILL");
+        await vi.waitFor(
+          () => expect(() => process.kill(postmasterPid, 0)).toThrow(),
+          { timeout: 10_000 },
+        );
+
         await database.close();
         expect(existsSync(folder)).toBe(false);
       } finally {
         // A killed server can't remove its System V shared memory segment,
         // and macOS allows only 32, so every run of this test would use one
         // up. Remove it, as the server does when it stops normally.
-        if (process.platform !== "win32" && segmentId) {
+        if (canCheckSharedMemory && /^\d+$/.test(segmentId)) {
           spawnSync("ipcrm", ["-m", segmentId]);
         }
       }
 
-      if (process.platform !== "win32") {
-        expect(sharedMemorySegmentExists(segmentId)).toBe(false);
+      if (canCheckSharedMemory) {
+        // Without the id, the check below would pass without checking.
+        expect(segmentId).toMatch(/^\d+$/);
+        // ipcrm only marks a segment that the server's other processes still
+        // have attached; it goes once they have exited.
+        await vi.waitFor(
+          () => expect(sharedMemorySegmentExists(segmentId)).toBe(false),
+          { timeout: 10_000 },
+        );
       }
     }, 30_000);
 

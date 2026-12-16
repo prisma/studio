@@ -107,9 +107,18 @@ describe.skipIf(!isBenchDependencyInstalled("embedded-postgres"))(
         "grant site_owner to member_only",
         "create database member_bench owner member_only",
         "create database member_bench_many_tables owner site_owner",
-        // The setup the docs give for your own server.
+        // A role that owns its database, with an earlier run's
+        // <name>_many_tables owned by a role it inherits from.
         "create role creator login createdb password 'bench'",
+        "grant site_owner to creator",
         "create database creator_bench owner creator",
+        "create database creator_bench_many_tables owner site_owner",
+        // Owns both databases, but DROP DATABASE ... WITH (FORCE) must also
+        // end the other sessions on <name>_many_tables, and a role may not
+        // end a superuser's.
+        "create role busy login createdb password 'bench'",
+        "create database busy_bench owner busy",
+        "create database busy_bench_many_tables owner busy",
       ];
 
       for (const statement of statements) {
@@ -123,6 +132,9 @@ describe.skipIf(!isBenchDependencyInstalled("embedded-postgres"))(
         "member_bench",
         "member_bench_many_tables",
         "creator_bench",
+        "creator_bench_many_tables",
+        "busy_bench",
+        "busy_bench_many_tables",
       ]) {
         await markDatabaseDisposable(admin, name);
       }
@@ -166,7 +178,26 @@ describe.skipIf(!isBenchDependencyInstalled("embedded-postgres"))(
       expect(await sql`select kept from public.rows_5m`).toEqual([{ kept: 1 }]);
     }, 120_000);
 
-    it("seeds as a role with CREATEDB that owns its database, as the docs set it up", async () => {
+    it("refuses before writing anything when it may not end another session on <name>_many_tables", async () => {
+      const { sql, target } = connectAs("busy", "busy_bench");
+      await addKeptTable(sql);
+      const superuserSession = createBenchSqlClient(
+        connectionStringForDatabase(
+          database.connectionString,
+          "busy_bench_many_tables",
+        ),
+        { max: 1 },
+      );
+      clients.push(superuserSession);
+      await superuserSession`select 1`;
+
+      await expect(seedDatasets(target, { scale: 0.01 })).rejects.toThrow(
+        'Seeding could not drop "busy_bench_many_tables" to create it again (permission denied to terminate process). Another session is connected to it as a role this one may not disconnect: close that session, or seed as a superuser.',
+      );
+      expect(await sql`select kept from public.rows_5m`).toEqual([{ kept: 1 }]);
+    }, 120_000);
+
+    it("seeds as a role with CREATEDB that owns its database and inherits the owner of <name>_many_tables", async () => {
       const { target } = connectAs("creator", "creator_bench");
 
       const datasets = await seedDatasets(target, { scale: 0.01 });

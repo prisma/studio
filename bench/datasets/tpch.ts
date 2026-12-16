@@ -118,7 +118,8 @@ export async function seedTpch(
     try {
       rmSync(exportDirectory, { force: true, recursive: true });
     } catch {
-      // The process is exiting; there is nobody left to report to.
+      // Throwing here would skip the exit handlers registered after this
+      // one, such as the one that deletes the server's folder.
     }
   };
   process.once("exit", removeExport);

@@ -230,10 +230,14 @@ The 1,500 tables live in their own database, `<main database>_many_tables`,
 so they never slow the other scenarios (Studio introspects the whole
 database). The harness creates and marks it on every run. If it already
 exists from an earlier run, it is dropped and created again, but only when
-it carries the disposable mark. That check runs before anything is written,
-so a refusal leaves both databases as they were; so does the check that the
-role can create databases (CREATEDB) and owns an existing `_many_tables`
-(directly or through a role it inherits from), which it must drop. The main database's name
+it carries the disposable mark. Seeding checks that mark, and that the role
+can create databases (CREATEDB) and owns an existing `_many_tables`
+(directly or through a role it inherits from), before anything is written,
+so a refusal leaves both databases as they were. It then drops and
+re-creates `_many_tables` before writing to the main database. The drop
+also ends any other session on `_many_tables`, and PostgreSQL refuses to
+end some, such as a superuser's when the seeding role is not one; seeding
+then stops with the main database as it was. The main database's name
 may be at most 51 bytes, so the second name fits PostgreSQL's 63-byte
 limit, and may not contain characters a URL must percent-encode, because
 postgres.js does not decode the database name in a connection URL. ASCII
@@ -308,7 +312,7 @@ And four deterministic metrics, the same on every run:
   `EXPLAIN (ANALYZE, BUFFERS, SERIALIZE TEXT)` of the last measured run, so
   reading large (TOASTed) values counts too.
 
-Two things outside the data reach the response body, and so `.bytes`:
+Three things outside the data reach the response body, and so `.bytes`:
 
 - The session's timezone name, which introspection returns. Studio's
   connections and EXPLAIN's use UTC, whatever the server's or the
@@ -317,12 +321,17 @@ Two things outside the data reach the response body, and so `.bytes`:
   replaces UTC (postgres.js sends the URL's parameters last); one set with
   `options=-c timezone=...` does not.
 - The database's name, which introspection also returns. Compare
-  `introspect` results from databases with the same name: the embedded
-  server and the CI job both use `studio_bench`, so the 1,500 tables are in
+  `introspect` results from databases with the same name. The embedded
+  server always uses `studio_bench`, so the 1,500 tables are in
   `studio_bench_many_tables`.
+- The server's date style, for pages with timestamp columns. With an ISO
+  style, which is what `initdb` sets (in any day order), or `Postgres`, the
+  bytes are the same. A database set to `SQL` or `German` returns
+  fewer bytes for `rows5m` and `wide71`. The harness doesn't set a date
+  style, so compare results only from servers that use one of those.
 
-Timestamps don't count here: they reach the JSON body as UTC strings in
-any session timezone.
+The timezone doesn't change timestamps: they reach the JSON body as UTC
+strings in any session timezone.
 
 `details` keeps the request, every SQL statement with its parameters, the
 plan node types, the EXPLAIN totals and the plans. EXPLAIN runs once more
