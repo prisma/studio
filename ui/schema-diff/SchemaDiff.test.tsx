@@ -174,3 +174,69 @@ it("renders a branch comparison without Studio providers or SQL controls", async
     container.remove();
   }
 });
+
+it("closes an open Schema panel when the next comparison has no contracts, and keeps SQL", async () => {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const contract = {
+    domain: { namespaces: { public: { models: {} } } },
+    storage: { namespaces: {} },
+  };
+  const operations = [
+    {
+      id: "op",
+      label: "Create table",
+      operationClass: "additive",
+      statements: ["CREATE TABLE t ()"],
+    },
+  ];
+  try {
+    await act(async () => {
+      root.render(
+        <SchemaDiff
+          before={contract}
+          after={contract}
+          operations={operations}
+        />,
+      );
+      await Promise.resolve();
+    });
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="migration-panel-schema"]',
+        )
+        ?.click(),
+    );
+    expect(
+      container.querySelector('[data-testid="migration-schema-panel"]'),
+    ).not.toBeNull();
+
+    await act(async () => {
+      root.render(
+        <SchemaDiff before={null} after={null} operations={operations} />,
+      );
+      await Promise.resolve();
+    });
+    expect(
+      container.querySelector('[data-testid="migration-schema-panel"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-testid="migration-details-panel"]'),
+    ).toBeNull();
+
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="migration-panel-sql"]')
+        ?.click(),
+    );
+    expect(
+      container.querySelector('[data-testid="migration-sql-panel"]')
+        ?.textContent,
+    ).toContain("CREATE TABLE t ()");
+  } finally {
+    act(() => root.unmount());
+    container.remove();
+  }
+});
