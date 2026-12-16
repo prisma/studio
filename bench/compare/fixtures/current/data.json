@@ -40,7 +40,12 @@
       "median": 112.9,
       "p95": 115.0,
       "min": 112.0,
-      "max": 115.0
+      "max": 115.0,
+      "details": {
+        "description": "Opens a table and reads its first page.",
+        "planNodeTypes": ["Index Scan", "Limit"],
+        "explain": { "sharedBlocks": 4, "planningTimeMs": 0.1 }
+      }
     },
     {
       "id": "data.page.deep",
@@ -51,7 +56,12 @@
       "median": 47.1,
       "p95": 50.2,
       "min": 46.8,
-      "max": 50.2
+      "max": 50.2,
+      "details": {
+        "description": "Opens page 2,000 of a table.",
+        "planNodeTypes": ["Limit", "Seq Scan"],
+        "explain": { "sharedBlocks": 812, "planningTimeMs": 0.1 }
+      }
     },
     {
       "id": "data.sidebar.introspect",

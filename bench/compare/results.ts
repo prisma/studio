@@ -13,6 +13,11 @@ export interface Metric {
   p95: number;
   /** Set when the scenario failed; its numbers then mean nothing. */
   error?: string;
+  /**
+   * Only the part of `details` the comparison reads: the node types of the
+   * scenario's query plans, sorted and without duplicates.
+   */
+  details?: { planNodeTypes: string[] };
 }
 
 export interface Dataset {
@@ -59,6 +64,10 @@ export function parseResultsFile(value: unknown, source: string): ResultsFile {
     v === undefined ? undefined : string(v, path);
   const optionalNumber = (v: unknown, path: string) =>
     v === undefined ? undefined : number(v, path);
+  const stringSet = (v: unknown, path: string): string[] =>
+    Array.isArray(v) && v.every((item) => typeof item === "string")
+      ? [...new Set(v)].sort()
+      : fail(path, "an array of strings");
 
   const root = object(value, "file");
   if (root.schemaVersion !== 1) fail("schemaVersion", "1");
@@ -86,6 +95,14 @@ export function parseResultsFile(value: unknown, source: string): ResultsFile {
     if (!UNITS.includes(unit)) fail(`${path}.unit`, UNITS.join(" | "));
     const kind = string(metric.kind, `${path}.kind`);
     if (!KINDS.includes(kind)) fail(`${path}.kind`, KINDS.join(" | "));
+    const details =
+      metric.details === undefined
+        ? {}
+        : object(metric.details, `${path}.details`);
+    const planNodeTypes =
+      details.planNodeTypes === undefined
+        ? undefined
+        : stringSet(details.planNodeTypes, `${path}.details.planNodeTypes`);
     return {
       id,
       scenario: string(metric.scenario, `${path}.scenario`),
@@ -94,6 +111,7 @@ export function parseResultsFile(value: unknown, source: string): ResultsFile {
       median: number(metric.median, `${path}.median`),
       p95: number(metric.p95, `${path}.p95`),
       error: optionalString(metric.error, `${path}.error`),
+      ...(planNodeTypes ? { details: { planNodeTypes } } : {}),
     };
   });
 

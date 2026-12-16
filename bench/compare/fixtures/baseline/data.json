@@ -39,7 +39,10 @@
       "median": 12.4,
       "p95": 15.1,
       "min": 12.1,
-      "max": 15.1
+      "max": 15.1,
+      "details": {
+        "planNodeTypes": ["Index Scan", "Limit"]
+      }
     },
     {
       "id": "data.page.deep",
@@ -49,7 +52,10 @@
       "median": 48.0,
       "p95": 55.2,
       "min": 47.2,
-      "max": 55.2
+      "max": 55.2,
+      "details": {
+        "planNodeTypes": ["Limit", "Seq Scan"]
+      }
     },
     {
       "id": "data.sidebar.introspect",

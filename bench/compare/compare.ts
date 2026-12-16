@@ -1,5 +1,6 @@
 // Compares two results files metric by metric. Deterministic metrics (rows,
-// bytes, counts) are flagged as changed on any difference, in either direction.
+// bytes, counts) are flagged as changed on any difference, in either direction,
+// and so is a query plan whose node types differ from the baseline's.
 // Timings are lower-is-better and flagged only when the median moves by more
 // than the larger of a relative tolerance and an absolute floor, so
 // sub-millisecond noise on tiny numbers never flaps.
@@ -27,14 +28,29 @@ export const STATUSES = [
 ] as const;
 export type MetricStatus = (typeof STATUSES)[number];
 
-/** Statuses that need a look before merging. */
-export const ATTENTION: readonly MetricStatus[] = [
+/**
+ * What a comparison counts: each metric's status, plus plan changes, which a
+ * timing metric can have whatever its status.
+ */
+export type CountKey = MetricStatus | "plan-changed";
+const COUNT_KEYS: readonly CountKey[] = [...STATUSES, "plan-changed"];
+
+/** Counts that need a look before merging. */
+export const ATTENTION: readonly CountKey[] = [
   "regression",
   "changed",
+  "plan-changed",
   "failed",
   "missing",
   "incomparable",
 ];
+
+export interface PlanComparison {
+  /** Node types of the baseline's plans, or null when it recorded none. */
+  baseline: string[] | null;
+  current: string[] | null;
+  changed: boolean;
+}
 
 export interface MetricComparison {
   id: string;
@@ -50,6 +66,8 @@ export interface MetricComparison {
   allowed: number | null;
   /** Why the current run of this scenario failed. */
   error?: string;
+  /** Set when either run recorded query plan node types for this metric. */
+  plan?: PlanComparison;
 }
 
 export interface RunInfo {
@@ -65,14 +83,14 @@ export interface SuiteComparison {
   baseline: RunInfo | null;
   current: RunInfo;
   warnings: string[];
-  counts: Record<MetricStatus, number>;
+  counts: Record<CountKey, number>;
   metrics: MetricComparison[];
 }
 
 export interface Comparison {
   schemaVersion: 1;
   tolerance: Tolerance;
-  counts: Record<MetricStatus, number>;
+  counts: Record<CountKey, number>;
   notes: string[];
   suites: SuiteComparison[];
 }
@@ -142,7 +160,12 @@ function compareSuite(
     baseline: baseline && runInfo(baseline),
     current: runInfo(current),
     warnings,
-    counts: sumCounts(metrics.map(({ status }) => ({ [status]: 1 }))),
+    counts: sumCounts(
+      metrics.map(({ status, plan }) => ({
+        [status]: 1,
+        "plan-changed": plan?.changed ? 1 : 0,
+      })),
+    ),
     metrics,
   };
 }
@@ -174,6 +197,8 @@ export function compareMetric(
   if (usable.unit !== current.unit || usable.kind !== current.kind) {
     return { ...result, status: "incomparable" };
   }
+  const plan = comparePlans(usable, current);
+  if (plan) result.plan = plan;
 
   const delta = current.median - usable.median;
   if (current.kind === "deterministic") {
@@ -191,6 +216,18 @@ export function compareMetric(
         ? "improvement"
         : "unchanged";
   return { ...result, status, delta, allowed };
+}
+
+function comparePlans(
+  baseline: Metric,
+  current: Metric,
+): PlanComparison | undefined {
+  const before = baseline.details?.planNodeTypes ?? null;
+  const after = current.details?.planNodeTypes ?? null;
+  if (!before && !after) return undefined;
+  // Both lists are sorted and without duplicates (see parseResultsFile).
+  const changed = JSON.stringify(before) !== JSON.stringify(after);
+  return { baseline: before, current: after, changed };
 }
 
 function describeDifferences(baseline: ResultsFile, current: ResultsFile) {
@@ -275,14 +312,14 @@ function datasetLabel({ datasets }: ResultsFile) {
 }
 
 function sumCounts(
-  parts: Partial<Record<MetricStatus, number>>[],
-): Record<MetricStatus, number> {
-  const counts = Object.fromEntries(STATUSES.map((s) => [s, 0])) as Record<
-    MetricStatus,
+  parts: Partial<Record<CountKey, number>>[],
+): Record<CountKey, number> {
+  const counts = Object.fromEntries(COUNT_KEYS.map((k) => [k, 0])) as Record<
+    CountKey,
     number
   >;
   for (const part of parts) {
-    for (const status of STATUSES) counts[status] += part[status] ?? 0;
+    for (const key of COUNT_KEYS) counts[key] += part[key] ?? 0;
   }
   return counts;
 }

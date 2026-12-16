@@ -3,8 +3,10 @@
 import {
   ATTENTION,
   type Comparison,
+  type CountKey,
   type MetricComparison,
   type MetricStatus,
+  type PlanComparison,
   type RunInfo,
   type SuiteComparison,
 } from "./compare.ts";
@@ -28,7 +30,7 @@ export function renderMarkdown(comparison: Comparison): string {
     "",
     `**${describeCounts(counts, ATTENTION)}**; ${describeCounts(counts, ["improvement", "new", "unchanged"])}.`,
     "",
-    `This job never fails the pull request. Timings are lower-is-better: one is flagged when its median moves by more than ${Number((tolerance.relative * 100).toFixed(2))} % of the baseline and by more than ${tolerance.absolute} ms. A deterministic metric (rows, bytes, counts) is flagged as changed on any difference, in either direction: check that the change was intended.`,
+    `This job never fails the pull request. Timings are lower-is-better: one is flagged when its median moves by more than ${Number((tolerance.relative * 100).toFixed(2))} % of the baseline and by more than ${tolerance.absolute} ms. A deterministic metric (rows, bytes, counts) is flagged as changed on any difference, in either direction, and a query plan whose node types differ from the baseline's is flagged as a plan change: check that the change was intended.`,
   ];
   for (const note of comparison.notes) lines.push("", `> ${escape(note)}`);
   for (const suite of comparison.suites) lines.push("", ...renderSuite(suite));
@@ -49,6 +51,10 @@ function renderSuite(suite: SuiteComparison): string[] {
     (metric) => metric.status !== "unchanged",
   );
   if (suite.baseline && flagged.length > 0) lines.push("", ...table(flagged));
+  const plans = suite.metrics.filter((metric) => metric.plan?.changed);
+  if (plans.length > 0) {
+    lines.push("", "Query plans that changed:", "", ...planTable(plans));
+  }
   lines.push(
     "",
     `<details><summary>All ${suite.metrics.length} metrics</summary>`,
@@ -81,6 +87,43 @@ function table(metrics: MetricComparison[]): string[] {
   ];
 }
 
+function planTable(metrics: MetricComparison[]): string[] {
+  const nodes = (types: string[] | null) =>
+    types === null
+      ? "none recorded"
+      : types.length === 0
+        ? "no plan nodes"
+        : types.map(escape).join(", ");
+  return [
+    "| Metric | Baseline plan | Current plan | Change |",
+    "| --- | --- | --- | --- |",
+    ...metrics.map((m) => {
+      const plan = m.plan as PlanComparison;
+      return [
+        "",
+        `${escape(m.id)}: ${escape(m.scenario)}`,
+        nodes(plan.baseline),
+        nodes(plan.current),
+        planChange(plan),
+        "",
+      ]
+        .join(" | ")
+        .trim();
+    }),
+  ];
+}
+
+function planChange({ baseline, current }: PlanComparison): string {
+  const before = baseline ?? [];
+  const after = current ?? [];
+  const added = after.filter((type) => !before.includes(type));
+  const removed = before.filter((type) => !after.includes(type));
+  return [
+    ...added.map((type) => `+${escape(type)}`),
+    ...removed.map((type) => `−${escape(type)}`),
+  ].join(", ");
+}
+
 function change({ delta, baseline, unit }: MetricComparison): string {
   if (delta === null || baseline === null) return "–";
   const sign = delta > 0 ? "+" : delta < 0 ? "−" : "±";
@@ -110,9 +153,10 @@ function describeRun(run: RunInfo | null): string {
   return `${escape(commit)} on ${escape(run.runner)}${run.ci ? "" : " (not CI)"}, ${escape(run.startedAt)}`;
 }
 
-const NOUNS: Record<MetricStatus, [one: string, many: string]> = {
+const NOUNS: Record<CountKey, [one: string, many: string]> = {
   regression: ["possible regression", "possible regressions"],
   changed: ["deterministic change", "deterministic changes"],
+  "plan-changed": ["plan change", "plan changes"],
   failed: ["failed", "failed"],
   missing: ["missing", "missing"],
   incomparable: ["incomparable", "incomparable"],
@@ -123,13 +167,13 @@ const NOUNS: Record<MetricStatus, [one: string, many: string]> = {
 
 /** For example "1 possible regression, 2 failed". */
 export function describeCounts(
-  counts: Record<MetricStatus, number>,
-  statuses: readonly MetricStatus[],
+  counts: Record<CountKey, number>,
+  keys: readonly CountKey[],
 ): string {
-  return statuses
-    .map((status) => {
-      const [one, many] = NOUNS[status];
-      return `${counts[status]} ${counts[status] === 1 ? one : many}`;
+  return keys
+    .map((key) => {
+      const [one, many] = NOUNS[key];
+      return `${counts[key]} ${counts[key] === 1 ? one : many}`;
     })
     .join(", ");
 }

@@ -11,8 +11,8 @@ import { loadResults, main } from "./main.ts";
 import { format, renderMarkdown } from "./markdown.ts";
 import { type Metric, parseResultsFile, type ResultsFile } from "./results.ts";
 
-// The baseline fixture is slim like a committed baseline (no samples or
-// details); the current fixture is a full results file.
+// The baseline fixture is slim like a committed baseline (no samples, and
+// details keeps only planNodeTypes); the current fixture is a full results file.
 const fixtures = fileURLToPath(new URL("./fixtures", import.meta.url));
 const baselineDir = join(fixtures, "baseline");
 const currentDir = join(fixtures, "current");
@@ -94,6 +94,53 @@ describe("compareMetric", () => {
     const result = compareMetric(metric(a), metric(b), tolerance);
     expect(result.status).toBe("incomparable");
   });
+
+  describe("query plans", () => {
+    const plan = (planNodeTypes: string[], changes: Partial<Metric> = {}) =>
+      metric({ details: { planNodeTypes }, ...changes });
+
+    it("flags different plan node types and keeps the timing's own status", () => {
+      const result = compareMetric(
+        plan(["Index Scan", "Limit"]),
+        plan(["Limit", "Seq Scan"], { median: 200 }),
+        tolerance,
+      );
+      expect(result).toMatchObject({
+        status: "regression",
+        plan: {
+          baseline: ["Index Scan", "Limit"],
+          current: ["Limit", "Seq Scan"],
+          changed: true,
+        },
+      });
+    });
+
+    it("does not flag the same plan node types", () => {
+      const result = compareMetric(plan(["Limit"]), plan(["Limit"]), tolerance);
+      expect(result).toMatchObject({
+        status: "unchanged",
+        plan: { changed: false },
+      });
+    });
+
+    it.each([
+      ["no longer recorded", plan(["Limit"]), metric({})],
+      ["recorded for the first time", metric({}), plan(["Limit"])],
+    ])("flags a plan that is %s", (_, before, after) => {
+      const result = compareMetric(before, after, tolerance);
+      expect(result.plan?.changed).toBe(true);
+    });
+
+    it("compares no plan when neither run recorded one or the scenario failed", () => {
+      expect(compareMetric(metric({}), metric({}), tolerance).plan).toBe(
+        undefined,
+      );
+      const failed = plan(["Seq Scan"], { error: "statement timeout" });
+      expect(
+        compareMetric(plan(["Limit"]), failed, tolerance).plan,
+      ).toBeUndefined();
+    });
+  });
 });
 
 describe("compareRuns", () => {
@@ -107,6 +154,26 @@ describe("compareRuns", () => {
       "data.page.first.bytes": "unchanged",
     });
     expect(comparison.suites[0]?.warnings).toEqual([]);
+    expect(comparison.counts["plan-changed"]).toBe(0);
+    expect(comparison.suites[0]?.metrics[0]?.plan).toEqual({
+      baseline: ["Index Scan", "Limit"],
+      current: ["Index Scan", "Limit"],
+      changed: false,
+    });
+  });
+
+  it("counts plan changes per suite and in total", () => {
+    const current = variant({
+      metrics: baseline.metrics.map((m) =>
+        m.id === "data.page.deep"
+          ? { ...m, details: { planNodeTypes: ["Index Scan", "Limit"] } }
+          : m,
+      ),
+    });
+    const comparison = compareRuns([baseline], [current]);
+    expect(comparison.counts["plan-changed"]).toBe(1);
+    expect(comparison.suites[0]?.counts["plan-changed"]).toBe(1);
+    expect(statuses(comparison)["data.page.deep"]).toBe("unchanged");
   });
 
   it("reports new and missing metrics", () => {
@@ -214,10 +281,29 @@ describe("parseResultsFile", () => {
       (f) => (f.suite = "../data"),
       /suite must be lowercase a-z, 0-9 and single hyphens/,
     ],
+    [
+      "plan node types that are not strings",
+      (f) => (f.metrics[0]!.details = { planNodeTypes: ["Limit", 3] }),
+      /metrics\[0\].details.planNodeTypes must be an array of strings/,
+    ],
   ])("rejects %s", (_, mutate, message) => {
     const file = raw();
     mutate(file);
     expect(() => parseResultsFile(file, "x.json")).toThrow(message);
+  });
+
+  it("keeps only plan node types from details, sorted and without duplicates", () => {
+    const file = raw();
+    file.metrics[0]!.details = {
+      planNodeTypes: ["Limit", "Index Scan", "Limit"],
+      plans: [{ Plan: { "Node Type": "Limit" } }],
+    };
+    expect(parseResultsFile(file, "x.json").metrics[0]?.details).toEqual({
+      planNodeTypes: ["Index Scan", "Limit"],
+    });
+    expect(parseResultsFile(file, "x.json").metrics[2]).not.toHaveProperty(
+      "details",
+    );
   });
 });
 
@@ -237,7 +323,7 @@ describe("renderMarkdown", () => {
       compareRuns([baseline], loadResults(currentDir)),
     );
     expect(markdown).toContain(
-      "**1 possible regression, 0 deterministic changes, 0 failed, 0 missing, 0 incomparable**; 0 improvements, 0 new, 4 unchanged.",
+      "**1 possible regression, 0 deterministic changes, 0 plan changes, 0 failed, 0 missing, 0 incomparable**; 0 improvements, 0 new, 4 unchanged.",
     );
     const flagged = markdown.split("<details>")[0];
     expect(flagged).toContain(
@@ -256,6 +342,27 @@ describe("renderMarkdown", () => {
     const markdown = renderMarkdown(compareRuns([baseline], [current]));
     expect(markdown).toContain(
       "| ≠ changed | data.page.first.rows: First page, 25 rows | 25 | 24 | −1 (−4 %) | 25 |",
+    );
+  });
+
+  it("lists changed query plans before the full table", () => {
+    const current = variant({
+      metrics: baseline.metrics.map((m) =>
+        m.id === "data.page.first"
+          ? { ...m, details: { planNodeTypes: ["Limit", "Seq|Scan"] } }
+          : m.id === "data.page.deep"
+            ? { ...m, details: undefined }
+            : m,
+      ),
+    });
+    const markdown = renderMarkdown(compareRuns([baseline], [current]));
+    const flagged = markdown.split("<details>")[0];
+    expect(markdown).toContain("2 plan changes");
+    expect(flagged).toContain(
+      "| data.page.first: First page, 25 rows | Index Scan, Limit | Limit, Seq\\|Scan | +Seq\\|Scan, −Index Scan |",
+    );
+    expect(flagged).toContain(
+      "| data.page.deep: Page 2,000, 25 rows | Limit, Seq Scan | none recorded | −Limit, −Seq Scan |",
     );
   });
 
@@ -345,6 +452,20 @@ describe("bench:compare", () => {
       "::warning title=Benchmark::1 failed, 1 missing against the baseline. See the job summary.",
     );
     expect(run(args).stdout).not.toContain("::warning");
+  });
+
+  it("warns on GitHub about a changed query plan", () => {
+    dir = mkdtempSync(join(tmpdir(), "bench-compare-"));
+    const file = JSON.parse(
+      readFileSync(join(baselineDir, "data.json"), "utf8"),
+    ) as { metrics: { details?: unknown }[] };
+    file.metrics[0]!.details = { planNodeTypes: ["Limit", "Seq Scan"] };
+    writeFileSync(join(dir, "data.json"), JSON.stringify(file));
+    const args = ["--baseline", baselineDir, "--current", dir];
+
+    expect(run(args, { GITHUB_ACTIONS: "true" }).stdout).toContain(
+      "::warning title=Benchmark::1 plan change against the baseline. See the job summary.",
+    );
   });
 
   it("keeps an error about a results file on one line", () => {

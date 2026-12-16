@@ -136,8 +136,8 @@ jobs:
           esac
 
       # The candidate to commit as the next baseline: the same results without
-      # `samples` and `details` (EXPLAIN text), which the comparison never
-      # reads, so the committed file stays small.
+      # `samples` and with only `details.planNodeTypes` left of `details`
+      # (queries, EXPLAIN output), so the committed file stays small.
       - name: Prepare baseline candidates
         if: ${{ !cancelled() && steps.credentials.outcome == 'success' && hashFiles('bench-results/*.json') != '' }}
         run: |
@@ -148,7 +148,7 @@ jobs:
               echo "::error::$file has an invalid suite name."
               exit 1
             fi
-            jq '.metrics |= map(del(.samples, .details))' "$file" > "bench-comparison/baseline-candidate/$suite.json"
+            jq '.metrics |= map(del(.samples) | if .details.planNodeTypes then .details = {planNodeTypes: .details.planNodeTypes} else del(.details) end)' "$file" > "bench-comparison/baseline-candidate/$suite.json"
           done
 
       # Also runs after a failed benchmark that still wrote results, so failed

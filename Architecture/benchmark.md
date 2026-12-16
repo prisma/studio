@@ -691,10 +691,11 @@ It runs on `pull_request`, never `pull_request_target`, with `permissions: conte
 
 ### Reading the summary
 
-- The first line counts what needs a look: possible regressions, deterministic changes, failed, missing and incomparable metrics. When any of these is non-zero, the job also adds a warning to the pull request's checks.
+- The first line counts what needs a look: possible regressions, deterministic changes, plan changes, failed, missing and incomparable metrics. When any of these is non-zero, the job also adds a warning to the pull request's checks.
 - The table under each suite lists only the flagged metrics: baseline median, current median, the change, and the current p95. The full list is under "All metrics".
 - A **timing** (`kind: "timing"`) is lower-is-better. It is flagged as a regression or an improvement when its median moves by more than 20 % of the baseline median **and** by more than 5 ms. The floor stops sub-millisecond numbers from flapping: 0.4 ms to 4 ms is not flagged. Both numbers are provisional until the tolerances below are measured.
 - A **deterministic** metric (`kind: "deterministic"`: rows, bytes, query counts, buffers) is flagged as **changed** on any difference, in either direction. Fewer bytes can be a fix and fewer rows a bug, so check that the change was intended.
+- A **plan change** means the node types in a scenario's query plans (`details.planNodeTypes`, from `EXPLAIN`) differ from the baseline's, for example a `Seq Scan` where there was an `Index Scan`. It is flagged on any difference and listed under "Query plans that changed", with the node types added and removed. It is counted apart from the timing's own status, so a query can show both a regression and a plan change. A plan that only one of the two runs recorded (for example because `EXPLAIN` failed) also counts as a change.
 - **Failed** means the scenario reported an error; its numbers are not compared. **Missing** means the baseline has the metric and this run doesn't. **Incomparable** means the metric's unit or kind changed. **New** means the baseline doesn't have it yet.
 - Warnings above the table say when the comparison is weaker than usual: no baseline yet, or the dataset, target, CPU, PostgreSQL version or number of measured runs differs from the baseline's.
 - On a pull request the job compares with the baseline on the base branch, so a PR that edits `bench/baselines/` still sees its numbers against the old baseline.
@@ -716,7 +717,7 @@ gh run download <run-id> -R prisma/studio --dir "$(mktemp -d)"
 
 Check that `gh run view` shows `"event": "push"` and `"headBranch": "main"`: a fork can name its artifacts anything, but it can't create a push run in this repository.
 
-Copy `bench-comparison/baseline-candidate/<suite>.json` from the downloaded artifact into `bench/baselines/`. A candidate is the run's results file without `samples` and `details` (EXPLAIN text), so the committed file stays small. That makes it a slim summary rather than a full results file: `bench:compare` reads only the fields both have (the envelope, and each metric's id, scenario, unit, kind, median, p95 and error). Say in the PR which run and commit it came from, so a reviewer can download the same artifact and compare.
+Copy `bench-comparison/baseline-candidate/<suite>.json` from the downloaded artifact into `bench/baselines/`. A candidate is the run's results file without `samples`, and with only `planNodeTypes` left of each metric's `details` (the queries and full `EXPLAIN` output are dropped), so the committed file stays small. That makes it a slim summary rather than a full results file: `bench:compare` reads only the fields both have (the envelope, and each metric's id, scenario, unit, kind, median, p95, error and `details.planNodeTypes`). Say in the PR which run and commit it came from, so a reviewer can download the same artifact and compare.
 
 Why a committed file and not the latest `main` artifact: a committed baseline changes only in a reviewed pull request, so a regression that lands on `main` never becomes the new reference on its own. It needs no `actions: read` permission or API call, works the same for fork PRs, and doesn't expire with artifact retention (90 days). The cost is a manual update after an intended change.
 
