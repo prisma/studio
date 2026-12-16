@@ -136,44 +136,54 @@ describe.skipIf(!isBenchDependencyInstalled("embedded-postgres"))(
       expect(existsSync(folder)).toBe(false);
     }, 30_000);
 
+    // A terminal sends SIGINT to the whole process group. embedded-postgres's
+    // own exit hook then stops its servers and exits the process, whether or
+    // not close() has run or finished.
+    async function foldersLeftAfterCtrlC(script: string): Promise<string[]> {
+      const tmp = await mkdtemp(path.join(os.tmpdir(), "studio-bench-ctrl-c-"));
+
+      try {
+        const child = spawn("bun", ["-e", script], {
+          cwd: REPO_ROOT,
+          detached: true,
+          env: { ...process.env, TMPDIR: tmp, TEMP: tmp, TMP: tmp },
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        child.stdout.on("data", (chunk: Buffer) => {
+          if (chunk.toString().includes("ready")) {
+            process.kill(-child.pid!, "SIGINT");
+          }
+        });
+        await new Promise((resolve) => child.on("exit", resolve));
+
+        return (await readdir(tmp)).filter((name) =>
+          name.startsWith("studio-bench-pg-"),
+        );
+      } finally {
+        await rm(tmp, { force: true, recursive: true });
+      }
+    }
+
     it.skipIf(!hasBun)(
       "deletes its folder when Ctrl-C ends the process before close()",
       async () => {
-        // embedded-postgres stops its servers on SIGINT and exits by itself,
-        // so close() never runs. A terminal sends SIGINT to the whole group.
-        const tmp = await mkdtemp(
-          path.join(os.tmpdir(), "studio-bench-ctrl-c-"),
-        );
+        expect(
+          await foldersLeftAfterCtrlC(
+            'import { openBenchDatabase } from "./bench/core/postgres.ts"; await openBenchDatabase({ env: {} }); console.log("ready"); setInterval(() => {}, 1000);',
+          ),
+        ).toEqual([]);
+      },
+      60_000,
+    );
 
-        try {
-          const child = spawn(
-            "bun",
-            [
-              "-e",
-              'import { openBenchDatabase } from "./bench/core/postgres.ts"; await openBenchDatabase({ env: {} }); console.log("ready"); setInterval(() => {}, 1000);',
-            ],
-            {
-              cwd: REPO_ROOT,
-              detached: true,
-              env: { ...process.env, TMPDIR: tmp, TEMP: tmp, TMP: tmp },
-              stdio: ["ignore", "pipe", "pipe"],
-            },
-          );
-          child.stdout.on("data", (chunk: Buffer) => {
-            if (chunk.toString().includes("ready")) {
-              process.kill(-child.pid!, "SIGINT");
-            }
-          });
-          await new Promise((resolve) => child.on("exit", resolve));
-
-          expect(
-            (await readdir(tmp)).filter((name) =>
-              name.startsWith("studio-bench-pg-"),
-            ),
-          ).toEqual([]);
-        } finally {
-          await rm(tmp, { force: true, recursive: true });
-        }
+    it.skipIf(!hasBun)(
+      "deletes its folder when Ctrl-C arrives and a handler calls close(), as the runner does",
+      async () => {
+        expect(
+          await foldersLeftAfterCtrlC(
+            'import { openBenchDatabase } from "./bench/core/postgres.ts"; const database = await openBenchDatabase({ env: {} }); process.once("SIGINT", () => { void database.close().finally(() => process.exit(130)); }); console.log("ready"); setInterval(() => {}, 1000);',
+          ),
+        ).toEqual([]);
       },
       60_000,
     );

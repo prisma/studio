@@ -107,8 +107,11 @@ COMMENT ON DATABASE studio_bench IS 'prisma-studio-bench: disposable';
   folder, `127.0.0.1` only, no unix socket, a random password and
   `scram-sha-256`. It creates `studio_bench`, marks it and deletes everything
   on `close()`, also when the server has already stopped. On Ctrl-C,
-  embedded-postgres's own exit hook stops the server and exits without
-  `close()`, so the folder is also deleted when the process exits. While initdb runs,
+  embedded-postgres's own exit hook stops the server and exits the process,
+  before or during `close()`, so the folder is also deleted when the process
+  exits. The folder is deleted synchronously, so that exit can't cut a delete
+  short (under Bun 1.4.5, two overlapping recursive deletes can both return
+  and leave the folder). While initdb runs,
   `os.tmpdir()` (`TMPDIR`, and `TEMP`/`TMP` for Windows) points at that
   folder, so initdb's password file stays in it; two servers starting at
   once take turns for that step.

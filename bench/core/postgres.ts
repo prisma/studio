@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
-import { rmSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { existsSync, rmSync } from "node:fs";
+import { mkdtemp } from "node:fs/promises";
 import { createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -136,21 +136,27 @@ async function startEmbeddedDatabase(
   const EmbeddedPostgres = await loadEmbeddedPostgres();
   const dataRoot = await createTemporaryRoot("studio-bench-pg-");
   // On Ctrl-C, embedded-postgres's own exit hook stops the server and exits
-  // the process, so close() never runs. Delete the folder on exit anyway.
-  const removeOnExit = () => rmSync(dataRoot, { force: true, recursive: true });
+  // the process, before close() has run or while it runs. Delete the folder
+  // on exit anyway, until close() has deleted it.
+  const removeOnExit = () => {
+    try {
+      removeFolder(dataRoot);
+    } catch {
+      // The process is exiting: there is nowhere left to report this.
+    }
+  };
   process.once("exit", removeOnExit);
   const password = randomBytes(24).toString("base64url");
   const user = "postgres";
   const serverLog: string[] = [];
   let server: EmbeddedPostgresServer | undefined;
   const close = async () => {
-    process.off("exit", removeOnExit);
-
     if (server && isRunning(server)) {
       await server.stop().catch(() => {});
     }
 
-    await rm(dataRoot, { force: true, recursive: true });
+    removeFolder(dataRoot);
+    process.off("exit", removeOnExit);
   };
 
   try {
@@ -161,7 +167,10 @@ async function startEmbeddedDatabase(
       onError: (message) => serverLog.push(String(message)),
       onLog: (message) => serverLog.push(message),
       password,
-      persistent: false,
+      // Only close() and the exit listener delete the folder. With
+      // `persistent: false`, every stop() also deletes it, and on Ctrl-C the
+      // exit hook's stop() and close()'s run at the same moment.
+      persistent: true,
       port,
       postgresFlags: [
         "-c",
@@ -217,6 +226,24 @@ async function startEmbeddedDatabase(
         `Could not start the throwaway PostgreSQL server: ${getMessage(error)}${tail ? `\nServer log:\n${tail}` : ""}`,
         [password],
       ),
+    );
+  }
+}
+
+/**
+ * Deletes the server's folder synchronously, so no other code can run while
+ * it is half deleted: on Ctrl-C, embedded-postgres's exit hook calls
+ * `process.exit()` as soon as the server has stopped, and the exit listener
+ * would then delete the same tree at the same time as an async `rm`. Under
+ * Bun 1.4.5 two overlapping recursive deletes can both return and leave the
+ * folder, so the result is checked.
+ */
+function removeFolder(folder: string): void {
+  rmSync(folder, { force: true, recursive: true });
+
+  if (existsSync(folder)) {
+    throw new Error(
+      `Could not delete the throwaway server's folder ${folder}.`,
     );
   }
 }
