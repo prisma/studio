@@ -58,11 +58,11 @@ describe("compareMetric", () => {
   });
 
   it.each([
-    [25, 26, "regression"],
-    [25, 24, "improvement"],
+    [25, 26, "changed"],
+    [25, 24, "changed"],
     [25, 25, "unchanged"],
   ])(
-    "deterministic %d -> %d is %s, with no tolerance",
+    "deterministic %d -> %d is %s, in either direction and with no tolerance",
     (before, after, expected) => {
       const kind = "deterministic";
       const result = compareMetric(
@@ -87,12 +87,11 @@ describe("compareMetric", () => {
     });
   });
 
-  it("marks a metric whose unit or kind changed as incomparable", () => {
-    const result = compareMetric(
-      metric({}),
-      metric({ unit: "bytes", kind: "deterministic" }),
-      tolerance,
-    );
+  it.each([
+    ["unit", { unit: "count" }, { unit: "bytes" }],
+    ["kind", { kind: "timing" }, { kind: "deterministic" }],
+  ] as const)("marks a metric whose %s changed as incomparable", (_, a, b) => {
+    const result = compareMetric(metric(a), metric(b), tolerance);
     expect(result.status).toBe("incomparable");
   });
 });
@@ -127,14 +126,24 @@ describe("compareRuns", () => {
     );
   });
 
-  it("warns when the dataset or hardware differ, or the current run is not from CI", () => {
-    const current = variant({ datasets: [{ name: "example", rows: 1_000 }] });
+  it("warns when the setup differs, or the current run is not from CI", () => {
+    const current = variant({
+      datasets: [{ name: "example", rows: 1_000 }],
+      target: { kind: "console", label: "Console" },
+      config: { warmupRuns: 2, measuredRuns: 3 },
+    });
     current.environment.cpuModel = "Apple M1";
+    current.environment.postgres = "18.1";
     current.environment.ci = false;
     const [suite] = compareRuns([baseline], [current]).suites;
-    expect(suite?.warnings.join("\n")).toMatch(
-      /not recorded on CI[\s\S]*Dataset differs: baseline example \(100000 rows\), current example \(1000 rows\)[\s\S]*CPU differs/,
-    );
+    expect(suite?.warnings).toEqual([
+      expect.stringMatching(/^The current results were not recorded on CI/),
+      "Dataset differs: baseline example (100000 rows), current example (1000 rows).",
+      "Target differs: baseline local:PostgreSQL service container, current console:Console.",
+      "CPU differs: baseline AMD EPYC 7763 64-Core Processor x4, current Apple M1 x4.",
+      "PostgreSQL differs: baseline 17.7, current 18.1.",
+      "Measured runs differs: baseline 5, current 3.",
+    ]);
   });
 
   it("treats a suite without a baseline as new and notes a baseline suite that did not run", () => {
@@ -149,14 +158,19 @@ describe("compareRuns", () => {
     ]);
   });
 
-  it("uses the newest file per suite", () => {
-    const older = variant({
-      startedAt: "2026-12-14T00:00:00.000Z",
-      metrics: [],
-    });
-    const comparison = compareRuns([baseline], [baseline, older]);
+  it.each([
+    ["newest first", true],
+    ["oldest first, as a folder sorted by name lists them", false],
+  ])("uses the newest file per suite, %s", (_, newestFirst) => {
+    // Without milliseconds this sorts after the newer time as a string.
+    const older = variant({ startedAt: "2026-12-15T10:00:00Z", metrics: [] });
+    const newer = variant({ startedAt: "2026-12-15T10:00:00.500Z" });
+    const files = newestFirst ? [newer, older] : [older, newer];
+    const comparison = compareRuns([baseline], files);
     expect(comparison.counts.unchanged).toBe(baseline.metrics.length);
-    expect(comparison.notes[0]).toMatch(/Ignored an older current file/);
+    expect(comparison.notes).toEqual([
+      'Ignored an older current file for suite "data" (started 2026-12-15T10:00:00Z).',
+    ]);
   });
 });
 
@@ -164,6 +178,7 @@ describe("parseResultsFile", () => {
   const raw = () =>
     JSON.parse(readFileSync(join(baselineDir, "data.json"), "utf8")) as {
       schemaVersion: number;
+      suite: string;
       environment: Record<string, unknown>;
       metrics: Record<string, unknown>[];
     };
@@ -194,6 +209,11 @@ describe("parseResultsFile", () => {
       (f) => (f.metrics[1]!.id = f.metrics[0]!.id),
       /duplicate "data.page.first"/,
     ],
+    [
+      "a suite that is a path",
+      (f) => (f.suite = "../data"),
+      /suite must be lowercase a-z, 0-9 and single hyphens/,
+    ],
   ])("rejects %s", (_, mutate, message) => {
     const file = raw();
     mutate(file);
@@ -217,7 +237,7 @@ describe("renderMarkdown", () => {
       compareRuns([baseline], loadResults(currentDir)),
     );
     expect(markdown).toContain(
-      "**1 possible regression**, 0 failed, 0 improvements, 4 unchanged, 0 new, 0 missing, 0 incomparable.",
+      "**1 possible regression, 0 deterministic changes, 0 failed, 0 missing, 0 incomparable**; 0 improvements, 0 new, 4 unchanged.",
     );
     const flagged = markdown.split("<details>")[0];
     expect(flagged).toContain(
@@ -225,6 +245,27 @@ describe("renderMarkdown", () => {
     );
     expect(flagged).not.toContain("data.page.deep");
     expect(markdown).toContain("| 18.2 kB | 18.2 kB | ±0 B (±0 %) |");
+  });
+
+  it("labels a deterministic change as changed, not as better or worse", () => {
+    const current = variant({
+      metrics: baseline.metrics.map((m) =>
+        m.id === "data.page.first.rows" ? { ...m, median: 24 } : m,
+      ),
+    });
+    const markdown = renderMarkdown(compareRuns([baseline], [current]));
+    expect(markdown).toContain(
+      "| ≠ changed | data.page.first.rows: First page, 25 rows | 25 | 24 | −1 (−4 %) | 25 |",
+    );
+  });
+
+  it("keeps a -dirty commit visible and skips the flagged table without a baseline", () => {
+    const current = variant({
+      studio: { version: "0.38.0", commit: "2222222bbbbbbb-dirty" },
+    });
+    const markdown = renderMarkdown(compareRuns([], [current]));
+    expect(markdown).toContain("Current: 2222222-dirty on github\\_actions");
+    expect(markdown.split("<details>")[0]).not.toContain("| new |");
   });
 
   it("keeps text from the results from breaking the table or adding markup", () => {
@@ -239,6 +280,7 @@ describe("renderMarkdown", () => {
     [999, "bytes", "999 B"],
     [3_800_000, "bytes", "3.8 MB"],
     [12.345, "ms", "12.3 ms"],
+    [0.04, "ms", "0.04 ms"],
     [25, "count", "25"],
   ] as const)("formats %d %s as %s", (value, unit, expected) => {
     expect(format(value, unit)).toBe(expected);
@@ -285,6 +327,35 @@ describe("bench:compare", () => {
       readFileSync(join(dir, "out/diff.json"), "utf8"),
     ) as Comparison;
     expect(diff.counts.regression).toBe(1);
+  });
+
+  it("warns on GitHub about failed and missing scenarios, not only regressions", () => {
+    dir = mkdtempSync(join(tmpdir(), "bench-compare-"));
+    const current = variant({
+      metrics: baseline.metrics
+        .filter((m) => m.id !== "data.sidebar.introspect")
+        .map((m) =>
+          m.id === "data.page.deep" ? { ...m, error: "statement timeout" } : m,
+        ),
+    });
+    writeFileSync(join(dir, "data.json"), JSON.stringify(current));
+    const args = ["--baseline", baselineDir, "--current", dir];
+
+    expect(run(args, { GITHUB_ACTIONS: "true" }).stdout).toContain(
+      "::warning title=Benchmark::1 failed, 1 missing against the baseline. See the job summary.",
+    );
+    expect(run(args).stdout).not.toContain("::warning");
+  });
+
+  it("keeps an error about a results file on one line", () => {
+    dir = mkdtempSync(join(tmpdir(), "bench-compare-"));
+    const id = "data.a\n::warning title=Injected::x";
+    const current = variant({ metrics: [metric({ id }), metric({ id })] });
+    writeFileSync(join(dir, "data.json"), JSON.stringify(current));
+    const { code, stderr } = run(["--baseline", baselineDir, "--current", dir]);
+    expect(code).toBe(1);
+    expect(stderr).toMatch(/^bench:compare: .*duplicate/);
+    expect(stderr.trimEnd().split("\n")).toHaveLength(1);
   });
 
   it("exits 1 with the reason when it can't compare", () => {

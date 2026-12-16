@@ -1,5 +1,5 @@
 // `pnpm bench:compare`: compares results files with a baseline and prints a
-// Markdown summary. It exits 0 when it flags regressions, because the CI job
+// Markdown summary. It exits 0 when it flags anything, because the CI job
 // only reports; it exits 1 only when it can't read or compare the files.
 
 import {
@@ -12,8 +12,8 @@ import {
 import { dirname, join } from "node:path";
 import { parseArgs } from "node:util";
 
-import { compareRuns, DEFAULT_TOLERANCE } from "./compare.ts";
-import { renderMarkdown } from "./markdown.ts";
+import { ATTENTION, compareRuns, DEFAULT_TOLERANCE } from "./compare.ts";
+import { describeCounts, renderMarkdown } from "./markdown.ts";
 import { parseResultsFile, type ResultsFile } from "./results.ts";
 
 const USAGE = `Usage: pnpm bench:compare --baseline <file|folder> --current <file|folder>
@@ -77,15 +77,18 @@ export function main(argv: string[], io: Io): number {
       write(values.json, `${JSON.stringify(comparison, null, 2)}\n`);
 
     io.stdout(markdown);
-    const { regression } = comparison.counts;
-    if (io.env.GITHUB_ACTIONS === "true" && regression > 0) {
+    const { counts } = comparison;
+    const flagged = ATTENTION.filter((status) => counts[status] > 0);
+    if (io.env.GITHUB_ACTIONS === "true" && flagged.length > 0) {
       io.stdout(
-        `::warning title=Benchmark::${regression} possible regression${regression === 1 ? "" : "s"} against the baseline. See the job summary.\n`,
+        `::warning title=Benchmark::${describeCounts(counts, flagged)} against the baseline. See the job summary.\n`,
       );
     }
     return 0;
   } catch (error) {
-    io.stderr(`bench:compare: ${(error as Error).message}\n`);
+    // One line, so text from a results file can't start a line of its own.
+    const message = (error as Error).message.replace(/[\r\n]+/g, " ");
+    io.stderr(`bench:compare: ${message}\n`);
     return 1;
   }
 }

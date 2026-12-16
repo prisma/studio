@@ -1,7 +1,8 @@
-// Compares two results files metric by metric. Every metric is lower-is-better.
-// Deterministic metrics are flagged on any change. Timings are flagged only when
-// the median moves by more than the larger of a relative tolerance and an
-// absolute floor, so sub-millisecond noise on tiny numbers never flaps.
+// Compares two results files metric by metric. Deterministic metrics (rows,
+// bytes, counts) are flagged as changed on any difference, in either direction.
+// Timings are lower-is-better and flagged only when the median moves by more
+// than the larger of a relative tolerance and an absolute floor, so
+// sub-millisecond noise on tiny numbers never flaps.
 
 import type { Metric, MetricKind, MetricUnit, ResultsFile } from "./results.ts";
 
@@ -16,14 +17,24 @@ export const DEFAULT_TOLERANCE: Tolerance = { relative: 0.2, absolute: 5 };
 
 export const STATUSES = [
   "regression",
+  "changed",
   "failed",
-  "improvement",
-  "unchanged",
-  "new",
   "missing",
   "incomparable",
+  "improvement",
+  "new",
+  "unchanged",
 ] as const;
 export type MetricStatus = (typeof STATUSES)[number];
+
+/** Statuses that need a look before merging. */
+export const ATTENTION: readonly MetricStatus[] = [
+  "regression",
+  "changed",
+  "failed",
+  "missing",
+  "incomparable",
+];
 
 export interface MetricComparison {
   id: string;
@@ -165,10 +176,14 @@ export function compareMetric(
   }
 
   const delta = current.median - usable.median;
-  const allowed =
-    current.kind === "deterministic"
-      ? 0
-      : Math.max(tolerance.relative * usable.median, tolerance.absolute);
+  if (current.kind === "deterministic") {
+    const status = delta === 0 ? "unchanged" : "changed";
+    return { ...result, status, delta, allowed: 0 };
+  }
+  const allowed = Math.max(
+    tolerance.relative * usable.median,
+    tolerance.absolute,
+  );
   const status =
     delta > allowed
       ? "regression"
@@ -225,7 +240,7 @@ function latestPerSuite(
   for (const file of files) {
     const existing = bySuite.get(file.suite);
     const [newer, older] =
-      existing && existing.startedAt > file.startedAt
+      existing && Date.parse(existing.startedAt) > Date.parse(file.startedAt)
         ? [existing, file]
         : [file, existing];
     bySuite.set(file.suite, newer);

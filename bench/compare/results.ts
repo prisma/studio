@@ -67,6 +67,11 @@ export function parseResultsFile(value: unknown, source: string): ResultsFile {
   const environment = object(root.environment, "environment");
   const config = object(root.config, "config");
   if (typeof environment.ci !== "boolean") fail("environment.ci", "a boolean");
+  // The suite names a file in the baseline folder, so keep it a plain name.
+  const suite = string(root.suite, "suite");
+  if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(suite)) {
+    fail("suite", "lowercase a-z, 0-9 and single hyphens");
+  }
   if (!Array.isArray(root.metrics)) fail("metrics", "an array");
   if (!Array.isArray(root.datasets)) fail("datasets", "an array");
 
@@ -94,7 +99,7 @@ export function parseResultsFile(value: unknown, source: string): ResultsFile {
 
   return {
     schemaVersion: 1,
-    suite: string(root.suite, "suite"),
+    suite,
     target: {
       kind: string(target.kind, "target.kind"),
       label: string(target.label, "target.label"),

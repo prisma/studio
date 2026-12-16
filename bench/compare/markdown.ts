@@ -1,16 +1,18 @@
 // Renders a comparison as the Markdown the CI job writes to its job summary.
 
-import type {
-  Comparison,
-  MetricComparison,
-  MetricStatus,
-  RunInfo,
-  SuiteComparison,
+import {
+  ATTENTION,
+  type Comparison,
+  type MetricComparison,
+  type MetricStatus,
+  type RunInfo,
+  type SuiteComparison,
 } from "./compare.ts";
 import type { MetricUnit } from "./results.ts";
 
 const LABELS: Record<MetricStatus, string> = {
   regression: "▲ regression",
+  changed: "≠ changed",
   failed: "✖ failed",
   improvement: "▼ improvement",
   unchanged: "unchanged",
@@ -24,9 +26,9 @@ export function renderMarkdown(comparison: Comparison): string {
   const lines = [
     "## Benchmark comparison (report only)",
     "",
-    `**${plural(counts.regression, "possible regression")}**, ${counts.failed} failed, ${plural(counts.improvement, "improvement")}, ${counts.unchanged} unchanged, ${counts.new} new, ${counts.missing} missing, ${counts.incomparable} incomparable.`,
+    `**${describeCounts(counts, ATTENTION)}**; ${describeCounts(counts, ["improvement", "new", "unchanged"])}.`,
     "",
-    `This job never fails the pull request. A timing is flagged when its median moves by more than ${Number((tolerance.relative * 100).toFixed(2))} % of the baseline and by more than ${tolerance.absolute} ms. A deterministic metric (rows, bytes, counts) is flagged on any change. Lower is better for every metric.`,
+    `This job never fails the pull request. Timings are lower-is-better: one is flagged when its median moves by more than ${Number((tolerance.relative * 100).toFixed(2))} % of the baseline and by more than ${tolerance.absolute} ms. A deterministic metric (rows, bytes, counts) is flagged as changed on any difference, in either direction: check that the change was intended.`,
   ];
   for (const note of comparison.notes) lines.push("", `> ${escape(note)}`);
   for (const suite of comparison.suites) lines.push("", ...renderSuite(suite));
@@ -42,10 +44,11 @@ function renderSuite(suite: SuiteComparison): string[] {
   for (const warning of suite.warnings)
     lines.push("", `> ⚠️ ${escape(warning)}`);
 
+  // Without a baseline every metric is new, so the full table says it all.
   const flagged = suite.metrics.filter(
     (metric) => metric.status !== "unchanged",
   );
-  if (flagged.length > 0) lines.push("", ...table(flagged));
+  if (suite.baseline && flagged.length > 0) lines.push("", ...table(flagged));
   lines.push(
     "",
     `<details><summary>All ${suite.metrics.length} metrics</summary>`,
@@ -97,16 +100,38 @@ export function format(value: number, unit: MetricUnit): string {
 }
 
 function round(value: number): string {
-  return Number.isInteger(value) ? String(value) : value.toFixed(1);
+  if (Number.isInteger(value)) return String(value);
+  return value.toFixed(Math.abs(value) < 1 ? 2 : 1);
 }
 
 function describeRun(run: RunInfo | null): string {
   if (!run) return "none";
-  return `${escape(run.commit.slice(0, 7))} on ${escape(run.runner)}${run.ci ? "" : " (not CI)"}, ${escape(run.startedAt)}`;
+  const commit = run.commit.replace(/^([0-9a-f]{7})[0-9a-f]+/, "$1");
+  return `${escape(commit)} on ${escape(run.runner)}${run.ci ? "" : " (not CI)"}, ${escape(run.startedAt)}`;
 }
 
-function plural(count: number, noun: string) {
-  return `${count} ${noun}${count === 1 ? "" : "s"}`;
+const NOUNS: Record<MetricStatus, [one: string, many: string]> = {
+  regression: ["possible regression", "possible regressions"],
+  changed: ["deterministic change", "deterministic changes"],
+  failed: ["failed", "failed"],
+  missing: ["missing", "missing"],
+  incomparable: ["incomparable", "incomparable"],
+  improvement: ["improvement", "improvements"],
+  new: ["new", "new"],
+  unchanged: ["unchanged", "unchanged"],
+};
+
+/** For example "1 possible regression, 2 failed". */
+export function describeCounts(
+  counts: Record<MetricStatus, number>,
+  statuses: readonly MetricStatus[],
+): string {
+  return statuses
+    .map((status) => {
+      const [one, many] = NOUNS[status];
+      return `${counts[status]} ${counts[status] === 1 ? one : many}`;
+    })
+    .join(", ");
 }
 
 // Results come from the code under test, so keep their text from breaking the
