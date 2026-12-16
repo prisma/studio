@@ -26,9 +26,10 @@ function isGroupRunning(pgid: number): boolean {
 
 /**
  * Stops process group `pgid` as Ctrl-C does, so the run can clean up after
- * itself, and kills it if it is still running after that.
+ * itself, and kills it if it is still running after that. Returns whether
+ * the group has stopped.
  */
-async function stopGroup(pgid: number): Promise<void> {
+async function stopGroup(pgid: number): Promise<boolean> {
   const steps = [
     { signal: "SIGINT", waitMs: 30_000 },
     { signal: "SIGKILL", waitMs: 10_000 },
@@ -36,13 +37,13 @@ async function stopGroup(pgid: number): Promise<void> {
 
   for (const { signal, waitMs } of steps) {
     if (!isGroupRunning(pgid)) {
-      return;
+      return true;
     }
 
     try {
       process.kill(-pgid, signal);
     } catch {
-      return;
+      break;
     }
 
     const deadline = Date.now() + waitMs;
@@ -51,6 +52,8 @@ async function stopGroup(pgid: number): Promise<void> {
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
   }
+
+  return !isGroupRunning(pgid);
 }
 
 /**
@@ -69,11 +72,23 @@ describe.skipIf(
   afterEach(async () => {
     // A test that times out leaves its run going in its own process group,
     // so stop the group before deleting the folders it works in.
+    const running: number[] = [];
+
     for (const pgid of groups.splice(0)) {
-      await stopGroup(pgid);
+      if (!(await stopGroup(pgid))) {
+        running.push(pgid);
+      }
     }
 
-    for (const folder of folders.splice(0)) {
+    const testFolders = folders.splice(0);
+
+    if (running.length > 0) {
+      throw new Error(
+        `Process group ${running.join(", ")} is still running after SIGINT and SIGKILL, so its folders are kept: ${testFolders.join(", ")}`,
+      );
+    }
+
+    for (const folder of testFolders) {
       await rm(folder, { force: true, recursive: true });
     }
   }, 60_000);
