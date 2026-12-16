@@ -31,6 +31,7 @@ import type {
   ColumnFilter,
   DataType,
   FilterGroup,
+  FilterOperator,
   SqlFilter,
   Table,
 } from "./adapter";
@@ -520,6 +521,33 @@ function getUuidFilterValue(column: Column, value: unknown): string | null {
   return isUuidLiteral(trimmedValue) ? trimmedValue : null;
 }
 
+/**
+ * Whether a filter compares a text column with an empty value. `t = ''` and
+ * `t != ''` must compare against the empty string: the write-time rules in
+ * `transformValue` would turn it into NULL (no row ever matches) or into the
+ * column's DEFAULT (a query error). Other column types keep those rules, so
+ * an empty value cannot error a query on, say, an interval or a domain.
+ */
+function isEmptyTextComparison(
+  column: Column,
+  operator: FilterOperator,
+  value: unknown,
+): boolean {
+  if (value !== "" || (operator !== "=" && operator !== "!=")) {
+    return false;
+  }
+
+  const { datatype } = column;
+
+  // `citext` is an extension type, so it is not native. A non-native raw
+  // column such as a domain is compared as text, so `''` cannot error it.
+  return (
+    !datatype.isArray &&
+    (datatype.group === "string" || datatype.group === "raw") &&
+    /char|clob|text/i.test(datatype.name)
+  );
+}
+
 // Helper to build an expression builder for a single filter or a group
 function buildBaseExpressionBuilder(
   spec: ColumnFilter | FilterGroup | SqlFilter,
@@ -550,7 +578,9 @@ function buildBaseExpressionBuilder(
       return eb(
         columnMeta.datatype.group === "raw" ? eb.cast(column, "text") : column,
         operator,
-        transformValue(value, columnMeta),
+        isEmptyTextComparison(columnMeta, operator, value)
+          ? eb.val("")
+          : transformValue(value, columnMeta),
       );
     };
   }
