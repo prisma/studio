@@ -709,7 +709,7 @@ CI yet; run it locally for browser behaviour changes.
 
 `.github/workflows/bench.yml` runs the benchmark on the same triggers and compares
 it with the baseline in `bench/baselines/`. Its `bench (report only)` check writes
-the comparison to the job summary and never fails on a regression; see
+the comparison to the job summary and never fails because of what it flags; see
 [Architecture/benchmark.md](Architecture/benchmark.md).
 
 ## Compute Preview Deploys

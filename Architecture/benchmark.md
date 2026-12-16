@@ -683,36 +683,40 @@ main metric has the 1 s budget.
 
 ## CI reporting job
 
-`.github/workflows/bench.yml` runs the data benchmark on every pull request and every push to `main`, against a real PostgreSQL 17 service container on a fixed `ubuntu-24.04` runner. It compares the results with the committed baseline (`pnpm bench:compare`), writes the comparison to the job summary and uploads the JSON results as an artifact.
+`.github/workflows/bench.yml` runs the data benchmark on every pull request and every push to `main`, against a real PostgreSQL 17 service container on an `ubuntu-24.04` runner. It compares the results with the committed baseline (`pnpm bench:compare`), writes the comparison to the job summary and uploads the JSON results as an artifact.
 
-The job only reports. A flagged regression never fails it, so it never blocks a pull request. It goes red only when the benchmark or the comparison can't run, or when a results file contains the database password (then nothing is uploaded).
+The job only reports. Nothing it flags fails it, so it never blocks a pull request. It goes red only when the benchmark or the comparison can't run, or when a results file contains the database password or a symbolic link; then nothing is printed or uploaded.
 
-It runs on `pull_request`, never `pull_request_target`, with `permissions: contents: read` and no secrets, so a fork PR runs it with the same read-only token. It reports in the job summary rather than a PR comment for the same reason: a comment needs a write token.
+It runs on `pull_request`, never `pull_request_target`, with `permissions: contents: read` and no secrets, so a fork PR runs it with the same read-only token. It reports in the job summary rather than a PR comment for the same reason: a comment needs a write token. A fork PR controls the code that produces its own numbers, so its summary is advisory.
 
 ### Reading the summary
 
-- The first line counts flagged metrics. **Possible regressions** are what to look at.
+- The first line counts what needs a look: possible regressions, deterministic changes, failed, missing and incomparable metrics. When any of these is non-zero, the job also adds a warning to the pull request's checks.
 - The table under each suite lists only the flagged metrics: baseline median, current median, the change, and the current p95. The full list is under "All metrics".
-- A **timing** (`kind: "timing"`) is flagged when its median moves by more than 20 % of the baseline median **and** by more than 5 ms. The floor stops sub-millisecond numbers from flapping: 0.4 ms to 4 ms is not flagged.
-- A **deterministic** metric (`kind: "deterministic"`: rows, bytes, query counts) is flagged on any change, in either direction.
-- Every metric is lower-is-better: up is a regression, down an improvement.
-- Warnings above the table say when the comparison is weaker than usual: the runner's CPU differs from the baseline's, the dataset or PostgreSQL version differs, or there is no baseline yet.
-- `pnpm bench:compare` also runs locally (`--baseline bench/baselines --current bench-results`). Against the CI baseline only its deterministic metrics mean anything: local timings come from different hardware, and the summary says so.
+- A **timing** (`kind: "timing"`) is lower-is-better. It is flagged as a regression or an improvement when its median moves by more than 20 % of the baseline median **and** by more than 5 ms. The floor stops sub-millisecond numbers from flapping: 0.4 ms to 4 ms is not flagged. Both numbers are provisional until the tolerances below are measured.
+- A **deterministic** metric (`kind: "deterministic"`: rows, bytes, query counts, buffers) is flagged as **changed** on any difference, in either direction. Fewer bytes can be a fix and fewer rows a bug, so check that the change was intended.
+- **Failed** means the scenario reported an error; its numbers are not compared. **Missing** means the baseline has the metric and this run doesn't. **Incomparable** means the metric's unit or kind changed. **New** means the baseline doesn't have it yet.
+- Warnings above the table say when the comparison is weaker than usual: no baseline yet, or the dataset, target, CPU, PostgreSQL version or number of measured runs differs from the baseline's.
+- On a pull request the job compares with the baseline on the base branch, so a PR that edits `bench/baselines/` still sees its numbers against the old baseline.
+- `pnpm bench:compare` also runs locally (`--baseline bench/baselines --current bench-results`). Against the CI baseline only deterministic metrics mean anything, and only at the CI scale (`--scale 0.01`): local timings come from different hardware, and the summary says so.
 
-When a timing is flagged, re-run the job once: shared runners vary. If it stays flagged, or a deterministic metric changed, find the cause before merging.
+When a timing is flagged, re-run the job once: shared runners vary. If it stays flagged, or anything else needs a look, find the cause before merging.
 
 ### Updating the baseline
 
-The baseline is one file per suite in `bench/baselines/<suite>.json`, committed to the repository. It always comes from a run of this workflow on GitHub Actions, never from a laptop: `bench:compare` refuses a baseline whose `environment.ci` is `false`. Take it from a run on `main`. The first baseline came from the pull request that added the workflow, because `main` couldn't run it yet.
+The baseline is one file per suite in `bench/baselines/<suite>.json`, committed to the repository. It always comes from a run of this workflow on GitHub Actions, never from a laptop. `bench:compare` refuses a baseline whose `environment.ci` is `false`, which catches a local results file copied by mistake; the field is self-reported, so it is no proof of where a file came from. Take the baseline from a push run on `main`. The first baseline came from the pull request that added the workflow, because `main` couldn't run it yet.
 
-Update it in its own pull request when a change on `main` moved a metric on purpose (a performance fix), when a scenario is added, renamed or removed, or when the runner image or PostgreSQL image changes:
+Update it in its own pull request when a change on `main` moved a metric on purpose (a performance fix), when a scenario is added, renamed or removed, when the CI scale or a dataset changes, or when the runner's Ubuntu release or the PostgreSQL image changes:
 
 ```bash
-gh run list --workflow bench.yml --branch main --event push --status success --limit 1
-gh run download <run-id> --dir "$(mktemp -d)"
+gh run list -R prisma/studio --workflow bench.yml --branch main --event push --status success --limit 1
+gh run view <run-id> -R prisma/studio --json event,headBranch,headSha
+gh run download <run-id> -R prisma/studio --dir "$(mktemp -d)"
 ```
 
-Copy `bench-comparison/baseline-candidate/<suite>.json` from the downloaded artifact into `bench/baselines/`. A candidate is the run's results file without `samples` and `details` (EXPLAIN text), so the committed file stays small. That makes it a slim summary rather than a full results file: `bench:compare` reads only the fields both have (the envelope, and each metric's id, scenario, unit, kind, median, p95 and error). Say in the PR which run and commit it came from.
+Check that `gh run view` shows `"event": "push"` and `"headBranch": "main"`: a fork can name its artifacts anything, but it can't create a push run in this repository.
+
+Copy `bench-comparison/baseline-candidate/<suite>.json` from the downloaded artifact into `bench/baselines/`. A candidate is the run's results file without `samples` and `details` (EXPLAIN text), so the committed file stays small. That makes it a slim summary rather than a full results file: `bench:compare` reads only the fields both have (the envelope, and each metric's id, scenario, unit, kind, median, p95 and error). Say in the PR which run and commit it came from, so a reviewer can download the same artifact and compare.
 
 Why a committed file and not the latest `main` artifact: a committed baseline changes only in a reviewed pull request, so a regression that lands on `main` never becomes the new reference on its own. It needs no `actions: read` permission or API call, works the same for fork PRs, and doesn't expire with artifact retention (90 days). The cost is a manual update after an intended change.
 
