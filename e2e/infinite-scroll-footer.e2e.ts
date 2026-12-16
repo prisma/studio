@@ -1,0 +1,213 @@
+/**
+ * Real-browser checks of the table footer with infinite scroll (PRS-1673).
+ *
+ * With infinite scroll on, the footer kept its page controls ("1 of 5",
+ * page arrows, rows per page) even after every row had loaded, although
+ * none of them applied. These tests open a 120-row table, turn infinite
+ * scroll on, scroll to the end, and check that the footer shows the switch
+ * and the row count without page controls, and that the page controls come
+ * back when infinite scroll is turned off.
+ *
+ * They use their own table (`infinite_footer_e2e_<random id>`), created once
+ * and dropped at the end, so no other table is touched. Nothing is written to
+ * it from the grid.
+ *
+ * By default this starts its own `pnpm demo:ppg` on a free port. Set
+ * STUDIO_E2E_URL (e.g. http://localhost:4321) to run against a demo that is
+ * already running, for example a `main` build to show a test fails there.
+ * Set STUDIO_E2E_SCREENSHOT_DIR to save screenshots of the footer.
+ *
+ * First run on a new machine: `pnpm exec playwright install chromium`.
+ */
+import { randomUUID } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+
+import {
+  type Browser,
+  type BrowserContext,
+  chromium,
+  type Locator,
+  type Page,
+} from "playwright";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+
+import { DEMO_START_TIMEOUT_MS, type RunningDemo, startDemo } from "./demo";
+import { ownTable } from "./own-table";
+
+const SUFFIX = randomUUID().replaceAll("-", "");
+const SCREENSHOT_DIR = process.env.STUDIO_E2E_SCREENSHOT_DIR;
+const ROW_COUNT = 120;
+
+let baseUrl = process.env.STUDIO_E2E_URL ?? "";
+const table = ownTable((sql) => runSql(sql), `infinite_footer_e2e_${SUFFIX}`);
+let demo: RunningDemo | undefined;
+let browser: Browser;
+let context: BrowserContext | undefined;
+let page: Page;
+
+const cell = (row: number, column: string): Locator =>
+  page.locator(
+    `td[data-grid-row-index="${row}"][data-grid-column-id="${column}"]`,
+  );
+const pageControls = (): Locator =>
+  page.getByRole("group", { name: "Pagination" });
+/** The "N" of the footer's "page of N". */
+const pageCount = (): Locator =>
+  pageControls()
+    .getByText("of", { exact: true })
+    .locator("xpath=following-sibling::span[1]");
+const infiniteScrollSwitch = (): Locator =>
+  page.getByRole("switch", { name: "Infinite scroll" });
+const rowCountLabel = (): Locator => page.getByTestId("data-grid-row-count");
+
+/** Runs SQL through the demo's own query endpoint and returns the rows. */
+async function runSql<Row = Record<string, unknown>>(
+  sql: string,
+): Promise<Row[]> {
+  const response = await fetch(`${baseUrl}/api/query`, {
+    body: JSON.stringify({
+      procedure: "query",
+      query: { parameters: [], sql },
+    }),
+    headers: { "content-type": "application/json" },
+    method: "POST",
+  });
+  const [error, rows] = (await response.json()) as [unknown, Row[]];
+
+  if (!response.ok || error) {
+    throw new Error(`SQL failed: ${sql}\n${JSON.stringify(error)}`);
+  }
+
+  return rows;
+}
+
+async function openTable() {
+  context = await browser.newContext({
+    viewport: { height: 900, width: 1440 },
+  });
+  page = await context.newPage();
+  await page.goto(`${baseUrl}/#table=${table.name}&schema=public&view=table`);
+  await cell(0, "n").waitFor();
+}
+
+/** Scrolls the grid with the mouse wheel until the last row has loaded. */
+async function scrollToLastRow() {
+  const box = await cell(0, "n").boundingBox();
+  await page.mouse.move(box!.x + 50, box!.y + 200, { steps: 5 });
+
+  await expect
+    .poll(
+      async () => {
+        await page.mouse.wheel(0, 4000);
+        return await cell(ROW_COUNT - 1, "n").count();
+      },
+      { timeout: 20_000 },
+    )
+    .toBe(1);
+  await expect.poll(() => cell(ROW_COUNT - 1, "n").textContent()).toBe("120");
+}
+
+async function screenshot(name: string) {
+  if (!SCREENSHOT_DIR) {
+    return;
+  }
+
+  mkdirSync(SCREENSHOT_DIR, { recursive: true });
+  await page.screenshot({ path: join(SCREENSHOT_DIR, `${name}.png`) });
+}
+
+beforeAll(async () => {
+  if (!baseUrl) {
+    demo = await startDemo();
+    baseUrl = demo.url;
+  }
+
+  browser = await chromium.launch();
+
+  await table.create("n integer primary key");
+  await runSql(
+    `insert into public.${table.name} select i from generate_series(1, ${ROW_COUNT}) as i`,
+  );
+}, DEMO_START_TIMEOUT_MS + 30_000);
+
+afterAll(async () => {
+  await browser?.close();
+  await table.drop();
+  demo?.stop();
+});
+
+afterEach(async () => {
+  await context?.close();
+  context = undefined;
+});
+
+describe("the table footer with infinite scroll", () => {
+  it("shows page controls while paging", async () => {
+    await openTable();
+
+    await expect(pageControls().isVisible()).resolves.toBe(true);
+    await expect(page.getByLabel("Page number").inputValue()).resolves.toBe(
+      "1",
+    );
+    await expect.poll(() => pageCount().textContent()).toBe("5");
+    await expect.poll(() => rowCountLabel().textContent()).toBe("120 rows");
+  });
+
+  it("drops the page controls once infinite scroll is on, and keeps the row count", async () => {
+    await openTable();
+
+    await infiniteScrollSwitch().click();
+    await scrollToLastRow();
+    await screenshot("infinite-scroll-footer-all-rows-loaded");
+
+    await expect(pageControls().count()).resolves.toBe(0);
+    await expect(page.getByLabel("Page number").count()).resolves.toBe(0);
+    await expect(
+      page.getByRole("button", { name: "Rows per page" }).count(),
+    ).resolves.toBe(0);
+    await expect(
+      page
+        .getByRole("button", {
+          name: /^Go to (first|previous|next|last) page$/,
+        })
+        .count(),
+    ).resolves.toBe(0);
+    await expect(
+      infiniteScrollSwitch().getAttribute("aria-checked"),
+    ).resolves.toBe("true");
+    await expect.poll(() => rowCountLabel().textContent()).toBe("120 rows");
+  });
+
+  it("brings the page controls back when infinite scroll is turned off", async () => {
+    await openTable();
+    const footerHeight = () =>
+      rowCountLabel()
+        .locator("..")
+        .boundingBox()
+        .then((box) => box?.height);
+    const pagedFooterHeight = await footerHeight();
+
+    await infiniteScrollSwitch().click();
+    await expect.poll(() => pageControls().count()).toBe(0);
+    // Dropping the page controls must not change the footer height, or the
+    // grid would jump when the switch is toggled.
+    await expect(footerHeight()).resolves.toBe(pagedFooterHeight);
+
+    // Turn it off from the keyboard: the switch must stay reachable.
+    await infiniteScrollSwitch().focus();
+    await page.keyboard.press("Space");
+    await expect.poll(() => pageControls().count()).toBe(1);
+    await screenshot("infinite-scroll-footer-turned-off");
+
+    await expect(
+      infiniteScrollSwitch().getAttribute("aria-checked"),
+    ).resolves.toBe("false");
+    await expect(page.getByLabel("Page number").inputValue()).resolves.toBe(
+      "1",
+    );
+    await expect.poll(() => pageCount().textContent()).toBe("5");
+    await page.getByRole("button", { name: "Go to next page" }).click();
+    await expect.poll(() => cell(0, "n").textContent()).toBe("26");
+  });
+});
