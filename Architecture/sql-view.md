@@ -87,8 +87,10 @@ SQL result visualization is governed by:
   MUST fall back to the underlying localStorage snapshot if collection state is
   temporarily unavailable during view mount.
 - The user-set editor height MUST be persisted through `useUiState` with `{ persistent: true }` under `sql-editor:height`. The in-progress drag height is transient and MUST stay local to `SqlEditorPanel`, so dragging does not rerender the SQL view.
-- Default SQL text (`select * from `) is a UI fallback only and MUST NOT be
-  persisted unless the user edits the editor value.
+- Without a persisted draft, the editor MUST open empty and show its
+  `Write SQL...` placeholder. It MUST NOT prefill an incomplete statement,
+  because the linter would flag it before the user types anything. The empty
+  fallback MUST NOT be persisted unless the user edits the editor value.
 - Synchronization from local editor state to persisted draft MUST be debounced.
 - SQL view unmount MUST flush pending draft persistence so navigating away and
   back does not lose in-progress query text.
