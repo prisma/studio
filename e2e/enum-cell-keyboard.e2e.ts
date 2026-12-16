@@ -255,6 +255,30 @@ describe("enum cell editor from the keyboard", () => {
     expect(await insertCell.innerText()).toContain("(default)");
   });
 
+  it("arrow keys still work after clicking empty space between the values", async () => {
+    await openTable();
+    await openEditorWithKeyboard("status");
+
+    // The values sit in a padded, wrapping row; a click on its empty end
+    // focuses the row itself rather than a value.
+    const values = editor().getByRole("group");
+    const box = await values.boundingBox();
+
+    if (!box) {
+      throw new Error("The values row has no box");
+    }
+
+    await page.mouse.click(box.x + box.width - 4, box.y + box.height - 4);
+    await page.keyboard.press("ArrowDown");
+    expect(await focused()).toBe("option:paid");
+
+    await page.keyboard.press("Enter");
+    await editorIsClosed();
+
+    expect(await cell("status").textContent()).toBe("paid");
+    expect(await stagedCellCount()).toBe(1);
+  });
+
   it("Escape closes without changing the value", async () => {
     await openTable();
     await openEditorWithKeyboard("status");

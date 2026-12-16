@@ -134,6 +134,24 @@ export function EnumInput(props: EnumInputProps) {
     (choice) => choice.value === currentValue,
   );
 
+  /** Moves to and picks the value a key leads to from `index`, if any. */
+  const moveFrom = (event: ReactKeyboardEvent, index: number) => {
+    const nextIndex = getKeyboardMoveIndex(event, index, choices.length);
+    const nextChoice = nextIndex === null ? undefined : choices[nextIndex];
+
+    if (readonly || nextIndex === null || !nextChoice) {
+      return;
+    }
+
+    // Move now rather than leaving it to the toggle group, which moves focus
+    // on a later task: a key pressed before that task runs (a quick Enter
+    // after an arrow) would act on the value the keyboard was leaving.
+    // Preventing the default also stops the toggle group's own move.
+    event.preventDefault();
+    setCurrentValue(nextChoice.value);
+    itemRefs.current[nextIndex]?.focus();
+  };
+
   return (
     <div onKeyDown={handleKeyDown}>
       <div className="flex items-center gap-2 h-(--studio-cell-height) px-2 py-0 w-full text-sm text-muted-foreground">
@@ -148,6 +166,13 @@ export function EnumInput(props: EnumInputProps) {
       <ToggleGroup
         className="flex-row flex-wrap justify-start gap-2 p-2 min-w-(--radix-popover-trigger-width) max-w-[300px] w-full border-t border-table-border overflow-y-scroll max-h-32"
         disabled={readonly}
+        onKeyDown={(event) => {
+          // A click on the row's empty padding focuses the row itself, which
+          // the toggle group leaves there; move from the picked value.
+          if (event.target === event.currentTarget) {
+            moveFrom(event, pickedIndex === -1 ? 0 : pickedIndex);
+          }
+        }}
         onValueChange={(index) => {
           // Clicking the picked value again would clear it; keep it picked.
           const choice = choices[Number(index)];
@@ -169,28 +194,7 @@ export function EnumInput(props: EnumInputProps) {
               "focus:ring-accent-foreground focus:ring-offset-background focus:ring-offset-1",
             )}
             key={choice.key}
-            onKeyDown={(event) => {
-              const nextIndex = getKeyboardMoveIndex(
-                event,
-                index,
-                choices.length,
-              );
-              const nextChoice =
-                nextIndex === null ? undefined : choices[nextIndex];
-
-              if (nextIndex === null || !nextChoice) {
-                return;
-              }
-
-              // Move now rather than leaving it to the toggle group, which
-              // moves focus on a later task: a key pressed before that task
-              // runs (a quick Enter after an arrow) would act on the value
-              // the keyboard was leaving. Preventing the default also stops
-              // the toggle group's own move.
-              event.preventDefault();
-              setCurrentValue(nextChoice.value);
-              itemRefs.current[nextIndex]?.focus();
-            }}
+            onKeyDown={(event) => moveFrom(event, index)}
             ref={(element) => {
               itemRefs.current[index] = element;
             }}

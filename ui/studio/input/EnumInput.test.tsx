@@ -237,6 +237,36 @@ describe("EnumInput keyboard", () => {
       expect(onSubmit).not.toHaveBeenCalled();
     });
 
+    it("arrow keys move from the current value when the row itself has focus", async () => {
+      // A click on the row's empty padding focuses the row, not a value.
+      const onSubmit = vi.fn();
+      const container = renderEnumInput({
+        column: createEnumColumn({ dialect, nullable: false }),
+        onSubmit,
+        value: "open",
+      });
+      const row = container.querySelector<HTMLElement>('[role="group"]');
+
+      if (!row) {
+        throw new Error("No values row");
+      }
+
+      act(() => {
+        row.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+        row.focus();
+      });
+
+      expect(document.activeElement).toBe(row);
+
+      await press("ArrowDown");
+
+      expect(focusedLabel()).toBe("paid");
+
+      await press("Enter");
+
+      expect(onSubmit).toHaveBeenCalledWith("paid");
+    });
+
     it("Escape submits nothing after the arrow keys moved", async () => {
       const onSubmit = vi.fn();
       const container = renderEnumInput({
