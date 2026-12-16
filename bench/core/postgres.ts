@@ -88,17 +88,14 @@ export function createBenchSqlClient(
 }
 
 async function openExternalDatabase(
-  connectionString: string,
+  given: string,
   env: Record<string, string | undefined>,
 ): Promise<BenchDatabase> {
-  assertUsableConnectionString(connectionString);
+  assertUsableConnectionString(given);
 
+  // One password for the length rule, redaction and every client.
+  const { connectionString } = resolveConnectionPassword(given, env);
   const secrets = getConnectionSecrets(connectionString);
-
-  // postgres.js falls back to PGPASSWORD when the URL has no password.
-  if (secrets.length === 0 && env.PGPASSWORD) {
-    secrets.push(env.PGPASSWORD);
-  }
 
   if (secrets.some((secret) => secret.length < MIN_PASSWORD_LENGTH)) {
     throw new NotDisposableDatabaseError(
@@ -136,13 +133,16 @@ async function startEmbeddedDatabase(
   log: (line: string) => void,
 ): Promise<BenchDatabase> {
   const EmbeddedPostgres = await loadEmbeddedPostgres();
-  const dataRoot = await mkdtemp(path.join(os.tmpdir(), "studio-bench-pg-"));
+  const dataRoot = await createTemporaryRoot("studio-bench-pg-");
   const password = randomBytes(24).toString("base64url");
   const user = "postgres";
   const serverLog: string[] = [];
   let server: EmbeddedPostgresServer | undefined;
   const close = async () => {
-    await server?.stop().catch(() => {});
+    if (server && isRunning(server)) {
+      await server.stop().catch(() => {});
+    }
+
     await rm(dataRoot, { force: true, recursive: true });
   };
 
@@ -276,23 +276,93 @@ function getMessage(error: unknown): string {
 }
 
 /**
+ * Resolves the one password a connection uses, the way postgres.js does: the
+ * URL's own, or else `PGPASSWORD` (from `env`, then from the process, which
+ * postgres.js reads by itself). A password from `PGPASSWORD` is written into
+ * the returned URL, so every later client uses the password that was checked
+ * and redacted, whatever its environment.
+ */
+export function resolveConnectionPassword(
+  connectionString: string,
+  env: Record<string, string | undefined>,
+): { connectionString: string; password: string | undefined } {
+  const url = new URL(connectionString);
+
+  if (url.password) {
+    return { connectionString, password: decodeURIComponent(url.password) };
+  }
+
+  const password = env.PGPASSWORD || process.env.PGPASSWORD || undefined;
+
+  if (!password) {
+    return { connectionString, password: undefined };
+  }
+
+  url.password = encodeURIComponent(password);
+  return { connectionString: url.toString(), password };
+}
+
+function isRunning(server: EmbeddedPostgresServer): boolean {
+  const child = server.process;
+  return (
+    child !== undefined && child.exitCode === null && child.signalCode === null
+  );
+}
+
+/** The variables `os.tmpdir()` reads: `TMPDIR` on POSIX, `TEMP` or `TMP` on Windows. */
+const TEMPORARY_DIRECTORY_VARIABLES = ["TMPDIR", "TEMP", "TMP"] as const;
+let temporaryDirectoryQueue: Promise<unknown> = Promise.resolve();
+
+/**
+ * Runs `action` once no other call redirects `os.tmpdir()`. Never call it
+ * again from inside `action`: that call would wait for itself.
+ */
+function whileTemporaryDirectoryIsOriginal<T>(
+  action: () => Promise<T>,
+): Promise<T> {
+  const result = temporaryDirectoryQueue.then(action, action);
+  temporaryDirectoryQueue = result.catch(() => undefined);
+  return result;
+}
+
+/**
+ * Creates a new folder in the original `os.tmpdir()`, never inside a folder
+ * another server's start has redirected it to.
+ */
+export function createTemporaryRoot(prefix: string): Promise<string> {
+  return whileTemporaryDirectoryIsOriginal(() =>
+    mkdtemp(path.join(os.tmpdir(), prefix)),
+  );
+}
+
+/**
  * Runs `action` with `os.tmpdir()` pointing at `directory`, then restores the
- * previous value, also when `action` fails.
+ * previous values, also when `action` fails. Overlapping calls run one after
+ * the other, so none restores a value another call set.
  */
 export async function withTemporaryDirectory<T>(
   directory: string,
   action: () => Promise<T>,
 ): Promise<T> {
-  const previous = process.env.TMPDIR;
-  process.env.TMPDIR = directory;
+  return await whileTemporaryDirectoryIsOriginal(async () => {
+    const previous = TEMPORARY_DIRECTORY_VARIABLES.map(
+      (name) => [name, process.env[name]] as const,
+    );
 
-  try {
-    return await action();
-  } finally {
-    if (previous === undefined) {
-      delete process.env.TMPDIR;
-    } else {
-      process.env.TMPDIR = previous;
+    for (const name of TEMPORARY_DIRECTORY_VARIABLES) {
+      process.env[name] = directory;
     }
-  }
+
+    try {
+      return await action();
+    } finally {
+      for (const [name, value] of previous) {
+        if (value === undefined) {
+          delete process.env[name];
+        } else {
+          process.env[name] = value;
+        }
+      }
+    }
+  });
 }

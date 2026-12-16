@@ -11,9 +11,13 @@ const SECRET_WORD =
  * characters such as `a.a.a.`.
  */
 const URL_USERINFO = /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/)[^\s/?#"`]*@/gi;
-/** `password=...`, `PGPASSWORD=...`, `GITHUB_TOKEN: ...` */
+/**
+ * `password=...`, `PGPASSWORD=...`, `GITHUB_TOKEN: ...`. A quoted value runs
+ * to its closing quote, past escaped quotes; an unquoted one to the next
+ * space, `&`, `;`, `,` or quote.
+ */
 const SECRET_ASSIGNMENT = new RegExp(
-  `\\b(\\w*${SECRET_WORD})(\\s*[=:]\\s*)("[^"]*"|'[^']*'|[^\\s&;,'"]+)`,
+  `\\b(\\w*${SECRET_WORD})(\\s*[=:]\\s*)("(?:[^"\\\\]|\\\\.)*"|'(?:[^'\\\\]|\\\\.)*'|[^\\s&;,'"]+)`,
   "gi",
 );
 /** `"password": "..."`, `"dbPassword": "..."`, `"db-password": "..."` */

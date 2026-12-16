@@ -109,6 +109,22 @@ describe("writeResults", () => {
     expect(await readdir(directory)).toEqual([]);
   });
 
+  it("keeps a known secret out of the error when the results do not match the format", async () => {
+    const secret = "Xq9-long-enough-secret";
+    const sample = createSampleResults();
+    const error = await writeResults(
+      {
+        ...sample,
+        environment: { ...sample.environment, [secret]: "1" },
+      } as never,
+      { directory, secrets: [secret] },
+    ).catch((caught: unknown) => caught);
+
+    expect(String(error)).toMatch(/do not match the results format/);
+    expect(String(error)).not.toContain(secret);
+    expect(await readdir(directory)).toEqual([]);
+  });
+
   it("also finds a known secret that JSON escapes, such as one with a quote", async () => {
     const secret = 'Long-pa"ssword-123';
     const sample = createSampleResults();

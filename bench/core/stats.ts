@@ -25,7 +25,7 @@ export function summarizeSamples(samples: readonly number[]): SampleSummary {
   const median =
     sorted.length % 2 === 1
       ? sorted[middle]!
-      : (sorted[middle - 1]! + sorted[middle]!) / 2;
+      : sorted[middle - 1]! + (sorted[middle]! - sorted[middle - 1]!) / 2;
   const p95 = sorted[Math.ceil(0.95 * sorted.length) - 1]!;
 
   return {

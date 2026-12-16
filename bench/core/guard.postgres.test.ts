@@ -1,7 +1,8 @@
-import { existsSync, type FSWatcher, watch } from "node:fs";
+import { existsSync, type FSWatcher, readFileSync, watch } from "node:fs";
+import path from "node:path";
 
 import type { Sql } from "postgres";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { isBenchDependencyInstalled } from "./bench-dependencies";
 import {
@@ -103,6 +104,30 @@ describe.skipIf(!isBenchDependencyInstalled("embedded-postgres"))(
       await database.close();
       expect(existsSync(folder)).toBe(false);
     }, 120_000);
+
+    it("closes, and deletes its folder, after the server has already stopped", async () => {
+      const lines: string[] = [];
+      const database = await openBenchDatabase({
+        env: {},
+        log: (line) => lines.push(line),
+      });
+      const folder = /server in (.+)$/.exec(lines[0] ?? "")?.[1] ?? "";
+      const postmasterPid = Number(
+        readFileSync(path.join(folder, "data", "postmaster.pid"), "utf8").split(
+          "\n",
+        )[0],
+      );
+
+      // Like a crash: the server is gone before the harness stops it.
+      process.kill(postmasterPid, "SIGKILL");
+      await vi.waitFor(
+        () => expect(() => process.kill(postmasterPid, 0)).toThrow(),
+        { timeout: 10_000 },
+      );
+
+      await database.close();
+      expect(existsSync(folder)).toBe(false);
+    }, 30_000);
 
     it("writes initdb's password file inside its own folder", async () => {
       const passwordFiles: string[] = [];

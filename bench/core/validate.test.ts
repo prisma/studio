@@ -27,6 +27,17 @@ const withDataset =
   });
 
 describe("validateResults", () => {
+  it("checks a metric with 200,000 samples without running out of stack", () => {
+    const samples = Array.from({ length: 200_000 }, () => 0);
+    const result = validateResults(
+      withMetric({ samples, median: 0, p95: 0, min: 0, max: 0 })(
+        createSampleResults(),
+      ),
+    );
+
+    expect(result.valid).toBe(true);
+  });
+
   it("accepts a valid results file", () => {
     expect(validateResults(createSampleResults())).toMatchObject({
       valid: true,

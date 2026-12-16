@@ -51,7 +51,27 @@ export function assertUsableConnectionString(connectionString: string): void {
     );
   }
 
-  if (url.hostname.includes(",")) {
+  // postgres.js takes the text between "://" and the first "/" or "?",
+  // drops everything up to the first "@", percent-decodes the rest and splits
+  // it on commas. Read the host the same way, so an encoded comma (%2C) can't
+  // hide a second host.
+  const authority =
+    connectionString
+      .slice(connectionString.indexOf("://") + 3)
+      .split(/[?/]/)[0] ?? "";
+  let driverHost: string;
+
+  try {
+    driverHost = decodeURIComponent(
+      authority.slice(authority.indexOf("@") + 1),
+    );
+  } catch {
+    throw new NotDisposableDatabaseError(
+      "Refusing to connect: the host in STUDIO_BENCH_DATABASE_URL is not valid percent-encoding.",
+    );
+  }
+
+  if (url.hostname.includes(",") || driverHost.includes(",")) {
     throw new NotDisposableDatabaseError(
       "Refusing to connect: STUDIO_BENCH_DATABASE_URL must name one host. With several, postgres.js moves on to the next host when a connection fails, so later connections could reach a database the guard never checked.",
     );

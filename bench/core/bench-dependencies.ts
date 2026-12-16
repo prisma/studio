@@ -58,6 +58,12 @@ export interface EmbeddedPostgresServer {
   initialise(): Promise<void>;
   start(): Promise<void>;
   stop(): Promise<void>;
+  /**
+   * The server's child process, once started. Not in embedded-postgres's
+   * types: `stop()` waits for an `exit` event that never comes when the
+   * process has already exited, so the harness checks this first.
+   */
+  process?: { exitCode: number | null; signalCode: string | null };
 }
 
 export type EmbeddedPostgresConstructor = new (

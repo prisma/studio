@@ -2,7 +2,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import type { BenchResults } from "./format";
-import { assertNoKnownSecrets, redactDeep } from "./redact";
+import { assertNoKnownSecrets, redactDeep, redactSecrets } from "./redact";
 import { validateResults } from "./validate";
 
 /** Default folder for results files, relative to the repository root. */
@@ -24,7 +24,7 @@ export async function writeResults(
 
   if (!validation.valid) {
     throw new Error(
-      `Results do not match the results format:\n${validation.errors.join("\n")}`,
+      `Results do not match the results format:\n${redactSecrets(validation.errors.join("\n"), options.secrets)}`,
     );
   }
 

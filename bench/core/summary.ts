@@ -36,7 +36,14 @@ export function formatSummary(results: BenchResults): string {
         ]),
     ...attachedNames.map((name) => {
       const metric = row.attached.get(name);
-      return metric ? formatValue(metric.median, metric.unit) : "";
+
+      if (!metric) {
+        return "";
+      }
+
+      return metric.error
+        ? `error: ${metric.error}`
+        : formatValue(metric.median, metric.unit);
     }),
   ]);
 
@@ -88,7 +95,7 @@ function groupMetrics(metrics: readonly BenchMetric[]): SummaryRow[] {
     const parentId = metric.id.slice(0, metric.id.lastIndexOf("."));
     const parent = rows.get(parentId);
 
-    if (parent) {
+    if (parent?.timing.kind === "timing") {
       parent.attached.set(metric.id.slice(parentId.length + 1), metric);
     } else {
       rows.set(metric.id, { timing: metric, attached: new Map() });

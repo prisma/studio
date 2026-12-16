@@ -78,8 +78,14 @@ export function validateResults(value: unknown): ValidationResult {
 
 function checkMetricValues(metric: BenchMetric): string[] {
   const errors: string[] = [];
-  const smallest = Math.min(...metric.samples);
-  const largest = Math.max(...metric.samples);
+  let smallest = Number.POSITIVE_INFINITY;
+  let largest = Number.NEGATIVE_INFINITY;
+
+  // A loop, not Math.min(...samples): spreading a large array overflows the stack.
+  for (const sample of metric.samples) {
+    smallest = Math.min(smallest, sample);
+    largest = Math.max(largest, sample);
+  }
   const prefix = `metric ${metric.id}:`;
 
   if (metric.kind === "timing" && metric.unit !== "ms") {

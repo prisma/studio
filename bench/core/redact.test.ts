@@ -47,6 +47,15 @@ describe("redactSecrets", () => {
     );
   });
 
+  it("removes a quoted assignment value up to its closing quote, past escaped quotes", () => {
+    expect(redactSecrets('password="abc\\"def" next')).toBe(
+      `password=${REDACTED} next`,
+    );
+    expect(redactSecrets("token='abc\\'def' next")).toBe(
+      `token=${REDACTED} next`,
+    );
+  });
+
   it("removes assignments whose name ends in a secret word", () => {
     expect(
       redactSecrets(

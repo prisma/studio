@@ -32,6 +32,40 @@ describe("formatSummary", () => {
     );
   });
 
+  it("shows an attached metric's error instead of its value", () => {
+    const sample = createSampleResults();
+    const summary = formatSummary({
+      ...sample,
+      metrics: [
+        sample.metrics[0]!,
+        { ...sample.metrics[1]!, error: "collection failed" },
+      ],
+    });
+
+    expect(summary).toContain("error: collection failed");
+    expect(summary).not.toContain("8.4 kB");
+  });
+
+  it("attaches a metric only to a timing row, whatever the order", () => {
+    const deterministic = createSampleResults().metrics[1]!;
+    const orphan = { ...deterministic, id: "data.orphan" };
+    const orphanBytes = { ...deterministic, id: "data.orphan.bytes" };
+    const rowIds = (metrics: (typeof deterministic)[]) =>
+      formatSummary(createSampleResults({ metrics }))
+        .split("\n")
+        .slice(8)
+        .map((line) => line.split(" ")[0]);
+
+    expect(rowIds([orphan, orphanBytes])).toEqual([
+      "data.orphan",
+      "data.orphan.bytes",
+    ]);
+    expect(rowIds([orphanBytes, orphan])).toEqual([
+      "data.orphan.bytes",
+      "data.orphan",
+    ]);
+  });
+
   it("lists each dataset with its table count, singular for one table", () => {
     const summary = formatSummary(
       createSampleResults({

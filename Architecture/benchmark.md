@@ -106,15 +106,21 @@ COMMENT ON DATABASE studio_bench IS 'prisma-studio-bench: disposable';
   throwaway PostgreSQL server from the embedded binaries: a temporary data
   folder, `127.0.0.1` only, no unix socket, a random password and
   `scram-sha-256`. It creates `studio_bench`, marks it and deletes everything
-  on `close()`.
+  on `close()`, also when the server has already stopped. While initdb runs,
+  `os.tmpdir()` (`TMPDIR`, and `TEMP`/`TMP` for Windows) points at that
+  folder, so initdb's password file stays in it; two servers starting at
+  once take turns for that step.
 - With `STUDIO_BENCH_DATABASE_URL`, that database is used only if it carries
   the comment above. `openBenchDatabase()` reads the URL only from the
   environment, never from the command line, so it stays out of shell
   history and process lists. Before connecting it refuses a URL that is not
-  `postgres://` or `postgresql://`, names no host, several hosts or no
-  database, sets the database with `?database=` or `?dbname=`, has a user
-  name or password that is not valid percent-encoding, or has a password (or
-  `PGPASSWORD`) shorter than 12 characters (see Secrets). A failed
+  `postgres://` or `postgresql://`, names no host, several hosts (also
+  written as `%2C`, which postgres.js decodes) or no database, sets the
+  database with `?database=` or `?dbname=`, has a host, user name or
+  password that is not valid percent-encoding, or has a password shorter
+  than 12 characters (see Secrets). A URL without a password uses
+  `PGPASSWORD`, as postgres.js does; the harness writes it into the URL it
+  hands on, so every client uses the password it checked. A failed
   connection says why, for example `password authentication failed`,
   without the password.
 - `postgres`, `template0` and `template1` are refused even when marked.
@@ -130,8 +136,9 @@ printed errors:
   wherever it appears, plus these shapes of other credentials: the user and
   password in URLs, assignments whose name ends in a secret word
   (`password=`, `PGPASSWORD=`, `GITHUB_TOKEN:`, `"dbPassword": "..."`) and
-  bearer tokens. An unquoted assignment value ends at the next space, `&`,
-  `;`, `,` or quote. `redactDeep()` also replaces the values of keys such as
+  bearer tokens. A quoted assignment value runs to its closing quote, past
+  escaped quotes; an unquoted one ends at the next space, `&`, `;`, `,` or
+  quote. `redactDeep()` also replaces the values of keys such as
   `password`, `accessToken` or `serviceRoleKey`.
 - Because the known password is matched anywhere, a database the harness did
   not start needs a password of at least 12 characters. A short one, such
@@ -139,7 +146,8 @@ printed errors:
   corrupt the results.
 - `writeResults()` redacts the whole results object, validates it, and
   refuses to write if the known password is still present anywhere, keys
-  included, as written or as JSON escapes it.
+  included, as written or as JSON escapes it. Its validation errors are
+  redacted too.
 - Other credentials are only caught in the shapes above. Don't put them in
   labels or details.
 
@@ -150,6 +158,8 @@ no file is ever overwritten. `bench-results/` is ignored by git.
 ## Summary
 
 `formatSummary()` prints one row per timing metric with its median, p95, min
-and max, and the medians of its deterministic metrics as extra columns. Units
+and max, and the medians of its deterministic metrics as extra columns (or
+their errors). A deterministic metric without a timing metric gets a row of
+its own. Units
 are metric: ms, B/kB/MB/GB (powers of 1,000) and counts. It does not redact:
 print the summary through `redactSecrets()`.

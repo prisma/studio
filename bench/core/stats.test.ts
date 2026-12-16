@@ -16,6 +16,10 @@ describe("summarizeSamples", () => {
     expect(summarizeSamples([4, 1, 3, 2]).median).toBe(2.5);
   });
 
+  it("averages two very large middle values without overflowing", () => {
+    expect(summarizeSamples([1e308, 1e308]).median).toBe(1e308);
+  });
+
   it("uses the nearest-rank p95, which is always a measured sample", () => {
     const samples = Array.from({ length: 20 }, (_, index) => index + 1);
 
