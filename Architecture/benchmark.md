@@ -425,18 +425,25 @@ scenarios drive the app only through the target's `TargetSession` and
 
 1. **Build.** `pnpm build` with `CI=true`, as the publish workflow runs it
    (tsup compiles `process.env.NODE_ENV` from `CI`). The build step receives
-   only the variables it needs. Then esbuild bundles a minimal embedder page
-   (`bench/targets/local/client.tsx`) from `dist/`, minified and with
-   React's production build. The page imports Studio the way an embedder
-   does: `Studio`, `createStudioBFFClient` and `createPostgresAdapter`. The
-   bundle step fails if any Studio source file ends up in the bundle.
-   `--skip-build` reuses `dist/` only if the benchmark built it: a plain
-   `pnpm build` compiles Studio's development-only checks in, so measuring
-   it would not measure what users get.
+   only the variables it needs to find and run its tools (`PATH`, `HOME` and
+   the like), so settings such as `NODE_ENV` can't change its output. Then
+   esbuild bundles a minimal embedder page (`bench/targets/local/client.tsx`)
+   from `dist/`, minified and with React's production build. The page
+   imports Studio the way an embedder does: `Studio`, `createStudioBFFClient`
+   and `createPostgresAdapter`. The bundle step fails if any Studio source
+   file ends up in the bundle.
+   - `--skip-build` reuses `dist/` only if the benchmark built it from the
+     source checked out now: the committed tree, uncommitted changes and new
+     files, all outside `bench/`. A plain `pnpm build` compiles Studio's
+     development-only checks in, and a build of another commit measures
+     other code.
+   - Runs share the checkout's `dist/`, so run one benchmark per checkout at
+     a time. The end-to-end test below also rebuilds `dist/`.
 2. **Serve.** `bench/targets/local/host.ts` serves the page and answers
-   Studio's BFF requests with the published postgres.js executor. Unlike the
-   demo host, it runs requests concurrently and cancels a query in
-   PostgreSQL when the browser abandons the request.
+   Studio's BFF requests (`query`, `sequence`, `transaction` and `sql-lint`)
+   with the published postgres.js executor. Unlike the demo host, it runs
+   requests concurrently and cancels a query in PostgreSQL when the browser
+   abandons the request.
    - Studio's executor sends the cancel through the same connection pool
      (PRS-1738), so the host runs at most 9 requests at a time on a pool of
      10 per database and queues the rest. A queued request the browser
@@ -449,13 +456,16 @@ scenarios drive the app only through the target's `TargetSession` and
    - The host speaks HTTP/1.1, so Chromium sends it at most 6 requests at a
      time. A hosted target served over HTTP/2 has no such limit; keep that
      in mind when comparing targets.
+   - A client that pipelines requests on one connection and then leaves can
+     still have a queued request run. Browsers don't pipeline.
    - On an abort, the host frees the request's slot as soon as the executor
      returns, before the executor releases the connection. A burst of
      aborts while the pool is full could still lose connections
      (PRS-1737). Benchmark runs stay far below the pool size.
 
-The end-to-end test of the local target builds the package and starts
-Chromium, so it runs only with `STUDIO_INCLUDE_HEAVY_LOCAL_TESTS=1`:
+The host's tests against real PostgreSQL run whenever `pnpm bench:install`
+has run. The end-to-end test of the local target builds the package and
+starts Chromium, so it runs only with `STUDIO_INCLUDE_HEAVY_LOCAL_TESTS=1`:
 
 ```bash
 pnpm bench:install && STUDIO_INCLUDE_HEAVY_LOCAL_TESTS=1 pnpm vitest run --project bench bench/targets

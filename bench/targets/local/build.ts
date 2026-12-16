@@ -4,12 +4,15 @@
  * 1. `pnpm build` produces the published package in `dist/`, with `CI=true`
  *    as in the publish workflow (tsup compiles `process.env.NODE_ENV` from
  *    `CI`, and a local build would otherwise turn on development-only checks).
- *    A stamp records that build, so `--skip-build` refuses any other `dist/`.
+ *    A stamp records that build and the source it was built from, so
+ *    `--skip-build` refuses any other `dist/`, or one built from other source.
  * 2. esbuild bundles `client.tsx` the way a host application would: minified,
  *    React in production mode, code splitting on, no source maps. Studio's
  *    modules come from `dist/`, never from the source tree.
  */
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import {
   mkdir,
   mkdtemp,
@@ -61,9 +64,44 @@ export function getDistRedirects(repoRoot: string): Map<string, string> {
 }
 
 /**
+ * What `pnpm build` may see from the caller's environment: enough to find and
+ * run the tools, nothing that changes the output. Anything else (such as
+ * `NODE_ENV`, which also changes how Tailwind compiles the CSS) stays out, as
+ * in the publish workflow's clean environment.
+ */
+const BUILD_ENVIRONMENT = new Set(
+  [
+    "APPDATA",
+    "COMSPEC",
+    "COREPACK_HOME",
+    "HOME",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "LANG",
+    "LC_ALL",
+    "LOCALAPPDATA",
+    "LOGNAME",
+    "PATH",
+    "PATHEXT",
+    "PNPM_HOME",
+    "SHELL",
+    "SYSTEMROOT",
+    "TEMP",
+    "TERM",
+    "TMP",
+    "TMPDIR",
+    "USER",
+    "USERPROFILE",
+    "WINDIR",
+    "XDG_CACHE_HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+  ].map((name) => name.toUpperCase()),
+);
+
+/**
  * The environment for `pnpm build`: `CI=true` as in the publish workflow, and
- * only the variables the build needs, so none of the benchmark's own
- * `STUDIO_BENCH_*` settings.
+ * only the variables the build needs (`BUILD_ENVIRONMENT`).
  */
 export function benchBuildEnvironment(
   env: NodeJS.ProcessEnv,
@@ -71,12 +109,65 @@ export function benchBuildEnvironment(
   const result: NodeJS.ProcessEnv = {};
 
   for (const [name, value] of Object.entries(env)) {
-    if (value !== undefined && !name.startsWith("STUDIO_BENCH_")) {
+    if (value !== undefined && BUILD_ENVIRONMENT.has(name.toUpperCase())) {
       result[name] = value;
     }
   }
 
   return { ...result, CI: "true" };
+}
+
+/**
+ * Identifies the source `pnpm build` compiles: the committed tree, uncommitted
+ * changes and new files, all outside `bench/`, which the package does not
+ * contain. Undefined outside a git checkout, where no build can be matched.
+ */
+export function captureBuildSourceState(repoRoot: string): string | undefined {
+  const git = (args: string[]) =>
+    execFileSync("git", args, {
+      cwd: repoRoot,
+      encoding: "buffer",
+      maxBuffer: 512 * 1024 * 1024,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+  const outsideBench = ["--", ".", ":(exclude)bench"];
+
+  try {
+    const hash = createHash("sha256");
+    const tree = git(["ls-tree", "HEAD"])
+      .toString("utf8")
+      .split("\n")
+      .filter((line) => !line.endsWith("\tbench"));
+    hash.update(tree.join("\n"));
+    hash.update(git(["diff", "HEAD", "--binary", ...outsideBench]));
+
+    const untracked = git([
+      "ls-files",
+      "--others",
+      "--exclude-standard",
+      "-z",
+      ...outsideBench,
+    ])
+      .toString("utf8")
+      .split("\0")
+      .filter(Boolean)
+      .sort();
+
+    for (const path of untracked) {
+      hash.update(`\0${path}\0`);
+      hash.update(readFileSync(resolve(repoRoot, path)));
+    }
+
+    return hash.digest("hex");
+  } catch {
+    return undefined;
+  }
+}
+
+interface BuildStamp {
+  mtimeMs: number;
+  size: number;
+  source?: string;
 }
 
 function buildStampPath(repoRoot: string): string {
@@ -88,22 +179,32 @@ async function readPackageUiStat(repoRoot: string) {
   return { mtimeMs, size };
 }
 
-/** Records the `dist/` that `buildPackage` just produced. */
-export async function writeBenchBuildStamp(repoRoot: string): Promise<void> {
+/**
+ * Records the `dist/` that `buildPackage` just produced, and the source state
+ * (from `captureBuildSourceState`) it was built from.
+ */
+export async function writeBenchBuildStamp(
+  repoRoot: string,
+  source: string | undefined,
+): Promise<void> {
   const path = buildStampPath(repoRoot);
+  const stamp: BuildStamp = { ...(await readPackageUiStat(repoRoot)), source };
   await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, JSON.stringify(await readPackageUiStat(repoRoot)));
+  await writeFile(path, JSON.stringify(stamp));
 }
 
 /**
- * Fails unless `dist/` is the one `buildPackage` produced. A plain
- * `pnpm build` compiles development-only checks into Studio, so measuring
- * its output would not measure what users get.
+ * Fails unless `dist/` is the one `buildPackage` produced, from the source
+ * that is checked out now. A plain `pnpm build` compiles development-only
+ * checks into Studio, and a build of another commit measures other code.
  */
-export async function assertBenchBuild(repoRoot: string): Promise<void> {
+export async function assertBenchBuild(
+  repoRoot: string,
+  source: string | undefined = captureBuildSourceState(repoRoot),
+): Promise<void> {
   const [stamp, current] = await Promise.all([
     readFile(buildStampPath(repoRoot), "utf8").then(
-      (text) => JSON.parse(text) as { mtimeMs: number; size: number },
+      (text) => JSON.parse(text) as BuildStamp,
       () => null,
     ),
     readPackageUiStat(repoRoot).catch(() => null),
@@ -113,23 +214,37 @@ export async function assertBenchBuild(repoRoot: string): Promise<void> {
     !stamp ||
     !current ||
     stamp.mtimeMs !== current.mtimeMs ||
-    stamp.size !== current.size
+    stamp.size !== current.size ||
+    source === undefined ||
+    stamp.source !== source
   ) {
     throw new Error(
-      "dist/ was not built by the benchmark (pnpm build with CI=true), or was rebuilt since. Run without --skip-build.",
+      "dist/ was not built by the benchmark (pnpm build with CI=true) from the source checked out now, or was rebuilt since. Run without --skip-build.",
     );
   }
+}
+
+export interface BuildPackageOptions {
+  /** The caller's environment; `benchBuildEnvironment` filters it. */
+  env?: NodeJS.ProcessEnv;
+  /** The source state to record; read from git by default. */
+  source?: string;
+  spawn?: typeof spawn;
 }
 
 export async function buildPackage(
   repoRoot: string,
   log: (line: string) => void,
+  options: BuildPackageOptions = {},
 ): Promise<void> {
+  // Read before building, so an edit made during the build makes the stamp
+  // stale rather than claiming the edit was built.
+  const source = options.source ?? captureBuildSourceState(repoRoot);
   log("building the package (pnpm build, CI=true as in the publish workflow)");
   await new Promise<void>((resolvePromise, reject) => {
-    const child = spawn("pnpm", ["build"], {
+    const child = (options.spawn ?? spawn)("pnpm", ["build"], {
       cwd: repoRoot,
-      env: benchBuildEnvironment(process.env),
+      env: benchBuildEnvironment(options.env ?? process.env),
       stdio: ["ignore", "pipe", "pipe"],
     });
     let output = "";
@@ -146,12 +261,13 @@ export async function buildPackage(
       }
     });
   });
-  await writeBenchBuildStamp(repoRoot);
+  await writeBenchBuildStamp(repoRoot, source);
 }
 
 /**
  * Bundles the benchmark page in a fresh temporary folder, reads the files into
- * memory and deletes the folder, so concurrent runs never share files.
+ * memory and deletes the folder, so two runs never share bundle files. They
+ * do share the checkout's `dist/`: run one benchmark per checkout at a time.
  */
 export async function bundleHostApp(options: {
   repoRoot: string;

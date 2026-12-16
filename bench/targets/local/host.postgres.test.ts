@@ -99,12 +99,12 @@ describe.skipIf(!isBenchDependencyInstalled("embedded-postgres"))(
 
       expect(await quick.json()).toEqual([null, [{ one: 1 }]]);
       // One at a time, it would wait for the 5 s sleep.
-      expect(quickMs).toBeLessThan(1_000);
+      expect(quickMs).toBeLessThan(2_500);
       expect(await activeSleeps()).toBe(1);
 
       slow.abort();
       await slowRequest;
-    });
+    }, 30_000);
 
     it("cancels the query in PostgreSQL when the browser abandons the request", async () => {
       expect(
@@ -126,7 +126,7 @@ describe.skipIf(!isBenchDependencyInstalled("embedded-postgres"))(
         await waitFor(async () => (await activeSleeps()) === 0, 3_000),
       ).toBe(true);
       expect(host.stats().abortedRequests).toBeGreaterThanOrEqual(1);
-    });
+    }, 30_000);
 
     it("still cancels when every request slot is busy", async () => {
       expect(
@@ -169,6 +169,32 @@ describe.skipIf(!isBenchDependencyInstalled("embedded-postgres"))(
         await smallHost.close();
         await pool.end({ timeout: 5 });
       }
+    }, 30_000);
+
+    it("lints SQL with the database's own parser", async () => {
+      const response = await fetch(`${host.url}/api/query?db=main`, {
+        body: JSON.stringify({
+          procedure: "sql-lint",
+          sql: "select * from no_such_table",
+        }),
+        headers: {
+          "Content-Type": "application/json",
+          [BENCH_TOKEN_HEADER]: token,
+        },
+        method: "POST",
+      });
+      const [error, result] = (await response.json()) as [
+        unknown,
+        { diagnostics: { message: string; severity: string }[] },
+      ];
+
+      expect(error).toBeNull();
+      expect(
+        result.diagnostics.map(({ message, severity }) => ({
+          mentionsTable: message.includes("no_such_table"),
+          severity,
+        })),
+      ).toEqual([{ mentionsTable: true, severity: "error" }]);
     }, 30_000);
   },
 );

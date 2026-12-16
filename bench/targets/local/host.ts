@@ -311,7 +311,16 @@ export function createHostHandler(
 type BffPayload =
   | { procedure: "query"; query: Query<unknown>; schema?: string }
   | { procedure: "sequence"; sequence: [Query<unknown>, Query<unknown>] }
+  | {
+      procedure: "sql-lint";
+      schema?: string;
+      schemaVersion?: string;
+      sql: string;
+    }
   | { procedure: "transaction"; queries: Query<unknown>[] };
+
+const isOptionalString = (value: unknown) =>
+  value === undefined || typeof value === "string";
 
 export function parsePayload(body: string): BffPayload {
   let payload: unknown;
@@ -328,10 +337,7 @@ export function parsePayload(body: string): BffPayload {
 
   switch (payload.procedure) {
     case "query":
-      if (
-        !isQuery(payload.query) ||
-        (payload.schema !== undefined && typeof payload.schema !== "string")
-      ) {
+      if (!isQuery(payload.query) || !isOptionalString(payload.schema)) {
         throw new HttpError(400, "Invalid query payload");
       }
 
@@ -353,6 +359,21 @@ export function parsePayload(body: string): BffPayload {
         procedure: "sequence",
         sequence: payload.sequence as [Query<unknown>, Query<unknown>],
       };
+    case "sql-lint":
+      if (
+        typeof payload.sql !== "string" ||
+        !isOptionalString(payload.schema) ||
+        !isOptionalString(payload.schemaVersion)
+      ) {
+        throw new HttpError(400, "Invalid sql-lint payload");
+      }
+
+      return {
+        procedure: "sql-lint",
+        schema: payload.schema,
+        schemaVersion: payload.schemaVersion,
+        sql: payload.sql,
+      };
     case "transaction":
       if (
         !Array.isArray(payload.queries) ||
@@ -364,7 +385,9 @@ export function parsePayload(body: string): BffPayload {
 
       return { procedure: "transaction", queries: payload.queries };
     default:
-      throw new HttpError(400, "Unsupported procedure");
+      // The demo host's wording, which Studio's adapter recognises, so it
+      // falls back where it can.
+      throw new HttpError(400, "Invalid procedure");
   }
 }
 
@@ -401,6 +424,18 @@ async function runProcedure(
       [null, firstResult],
       secondError ? [serializeError(secondError)] : [null, secondResult],
     ];
+  }
+
+  if (payload.procedure === "sql-lint") {
+    if (!executor.lintSql) {
+      // Studio then lints with EXPLAIN through the query procedure.
+      throw new HttpError(400, "Invalid procedure");
+    }
+
+    const { procedure: _procedure, ...details } = payload;
+    const [error, result] = await executor.lintSql(details, { abortSignal });
+
+    return [error ? serializeError(error) : null, result ?? null];
   }
 
   if (!executor.executeTransaction) {

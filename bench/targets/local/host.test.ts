@@ -9,7 +9,9 @@ import { PassThrough } from "node:stream";
 
 import { afterEach, describe, expect, it } from "vitest";
 
+import { createStudioBFFClient } from "../../../data/bff/index";
 import type { Executor } from "../../../data/executor";
+import { createPostgresAdapter } from "../../../data/postgres-core/index";
 import {
   BENCH_TOKEN_HEADER,
   createHostHandler,
@@ -31,6 +33,16 @@ function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((done) => (resolve = done));
   return { promise, resolve };
+}
+
+/** Resolves with the promise's value, or "timed out" after `ms`. */
+function within<T>(promise: Promise<T>, ms: number): Promise<T | "timed out"> {
+  return Promise.race([
+    promise,
+    new Promise<"timed out">((resolve) =>
+      setTimeout(() => resolve("timed out"), ms),
+    ),
+  ]);
 }
 
 const okExecutor: Executor = {
@@ -238,10 +250,11 @@ describe("benchmark host: /api/query input checks", () => {
       { procedure: "transaction", queries: [] },
       {},
     ],
+    ["sql-lint without sql", 400, { procedure: "sql-lint" }, {}],
     [
-      "the sql-lint procedure",
+      "sql-lint with a non-string schema",
       400,
-      { procedure: "sql-lint", sql: "select 1" },
+      { procedure: "sql-lint", schema: 5, sql: "select 1" },
       {},
     ],
   ] as const)("answers %s with %i", async (_name, status, body, init) => {
@@ -426,6 +439,87 @@ describe("benchmark host: concurrency and cancellation", () => {
     expect(host!.stats().maxConcurrentRequests).toBe(2);
   });
 
+  it("limits each database on its own, so a busy database never holds up another", async () => {
+    const gate = deferred<void>();
+    const mainStarted = deferred<void>();
+    await start({
+      executors: new Map([
+        [
+          "main",
+          {
+            async execute() {
+              mainStarted.resolve();
+              await gate.promise;
+              return [null, []] as never;
+            },
+          },
+        ],
+        ["manyTables", okExecutor],
+      ]),
+      maxConcurrentQueries: 1,
+    });
+
+    const busy = query(validQuery);
+    await mainStarted.promise;
+
+    try {
+      const other = await within(
+        query(validQuery, { db: "manyTables" }),
+        2_000,
+      );
+
+      expect(other).not.toBe("timed out");
+      expect((other as Response).status).toBe(200);
+    } finally {
+      gate.resolve();
+      await busy;
+    }
+  });
+
+  it("frees the request slot after a request it refuses", async () => {
+    // okExecutor has no transactions, so the host answers 501.
+    await start({ maxConcurrentQueries: 1 });
+
+    const refused = await query({
+      procedure: "transaction",
+      queries: [validQuery.query],
+    });
+    expect(refused.status).toBe(501);
+    const next = await within(query(validQuery), 2_000);
+
+    expect(next).not.toBe("timed out");
+    expect((next as Response).status).toBe(200);
+  });
+
+  it("frees the request slot when the executor throws", async () => {
+    let calls = 0;
+    await start({
+      executors: new Map([
+        [
+          "main",
+          {
+            execute(query) {
+              calls += 1;
+              return calls === 1
+                ? Promise.reject(new Error("connection lost"))
+                : okExecutor.execute(query);
+            },
+          } as Executor,
+        ],
+      ]),
+      maxConcurrentQueries: 1,
+    });
+
+    expect((await query(validQuery)).status).toBe(200);
+    const next = await within(query(validQuery), 2_000);
+
+    expect(next).not.toBe("timed out");
+    expect(await (next as Response).json()).toEqual([
+      null,
+      [{ sql: "select 1" }],
+    ]);
+  });
+
   it("never runs a waiting request the browser abandoned", async () => {
     const gate = deferred<void>();
     const firstStarted = deferred<void>();
@@ -449,7 +543,10 @@ describe("benchmark host: concurrency and cancellation", () => {
     const waiting = query(validQuery, { signal: controller.signal }).catch(
       () => "abandoned",
     );
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    // Abort only once the host has read the body and queued the request.
+    while (host!.stats().requests < 2) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
     controller.abort();
     expect(await waiting).toBe("abandoned");
     // The host learns of the abort when the connection closes.
@@ -510,5 +607,103 @@ describe("benchmark host: concurrency and cancellation", () => {
     await handled;
 
     expect(started).toBe(0);
+  });
+});
+
+describe("benchmark host: SQL lint", () => {
+  function bffAdapter() {
+    return createPostgresAdapter({
+      executor: createStudioBFFClient({
+        customHeaders: { [BENCH_TOKEN_HEADER]: TOKEN },
+        url: `${host!.url}/api/query?db=main`,
+      }),
+    });
+  }
+
+  it("lints through the executor, as Studio's BFF does", async () => {
+    const seen: unknown[] = [];
+    await start({
+      executors: new Map([
+        [
+          "main",
+          {
+            ...okExecutor,
+            lintSql(details, options) {
+              seen.push({ aborted: options?.abortSignal?.aborted, details });
+              return Promise.resolve([
+                null,
+                { diagnostics: [], schemaVersion: details.schemaVersion },
+              ]);
+            },
+          },
+        ],
+      ]),
+    });
+
+    const response = await query({
+      procedure: "sql-lint",
+      schema: "public",
+      schemaVersion: "v1",
+      sql: "select 1",
+    });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual([
+      null,
+      { diagnostics: [], schemaVersion: "v1" },
+    ]);
+    expect(seen).toEqual([
+      {
+        aborted: false,
+        details: { schema: "public", schemaVersion: "v1", sql: "select 1" },
+      },
+    ]);
+  });
+
+  it("returns a lint error in the BFF answer shape", async () => {
+    await start({
+      executors: new Map([
+        [
+          "main",
+          {
+            ...okExecutor,
+            lintSql: () => Promise.resolve([new Error("lint failed")]),
+          },
+        ],
+      ]),
+    });
+
+    const response = await query({ procedure: "sql-lint", sql: "select 1" });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual([
+      { message: "lint failed", name: "Error" },
+      null,
+    ]);
+  });
+
+  it("lets Studio fall back to EXPLAIN when the executor cannot lint", async () => {
+    const executed: string[] = [];
+    await start({
+      executors: new Map([
+        [
+          "main",
+          {
+            execute(query) {
+              executed.push(query.sql);
+              return Promise.resolve([null, []] as never);
+            },
+          },
+        ],
+      ]),
+    });
+
+    const [error] = await bffAdapter().sqlLint!(
+      { sql: "select 1" },
+      { abortSignal: new AbortController().signal },
+    );
+
+    expect(error).toBeNull();
+    expect(executed).toEqual([expect.stringMatching(/^EXPLAIN /)]);
   });
 });

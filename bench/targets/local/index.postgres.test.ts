@@ -121,4 +121,65 @@ describe.skipIf(!canRun)("local target on PostgreSQL", () => {
       await context.close();
     }
   }, 60_000);
+
+  it("cancels the query in PostgreSQL when Chromium abandons its request", async () => {
+    const admin = createBenchSqlClient(database.connectionString, { max: 1 });
+    const activeSleeps = async () => {
+      const [row] = await admin<{ count: number }[]>`
+        select count(*)::int as count from pg_stat_activity
+        where state = 'active' and query like 'select pg_sleep(%'`;
+      return row?.count ?? 0;
+    };
+    const waitFor = async (condition: () => Promise<boolean>, ms: number) => {
+      const deadline = Date.now() + ms;
+      while (Date.now() < deadline) {
+        if (await condition()) return true;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      return false;
+    };
+    const context = await session.newContext(browser);
+
+    try {
+      const page = await context.newPage();
+      await session.driver.gotoDatabase(page, "main");
+      // The page's own token and fetch, as Studio sends its requests.
+      await page.evaluate(() => {
+        const token =
+          document
+            .querySelector('meta[name="studio-bench-token"]')
+            ?.getAttribute("content") ?? "";
+        const controller = new AbortController();
+        (window as unknown as { abandon: () => void }).abandon = () =>
+          controller.abort();
+        void fetch("/api/query?db=main", {
+          body: JSON.stringify({
+            procedure: "query",
+            query: { parameters: [], sql: "select pg_sleep(30)" },
+          }),
+          headers: {
+            "Content-Type": "application/json",
+            "x-studio-bench-token": token,
+          },
+          method: "POST",
+          signal: controller.signal,
+        }).catch(() => undefined);
+      });
+      expect(
+        await waitFor(async () => (await activeSleeps()) === 1, 5_000),
+      ).toBe(true);
+
+      await page.evaluate(() =>
+        (window as unknown as { abandon: () => void }).abandon(),
+      );
+
+      // Without cancellation the sleep would hold its connection for 30 s.
+      expect(
+        await waitFor(async () => (await activeSleeps()) === 0, 3_000),
+      ).toBe(true);
+    } finally {
+      await context.close();
+      await admin.end({ timeout: 5 });
+    }
+  }, 60_000);
 });

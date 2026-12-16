@@ -1,7 +1,14 @@
+import {
+  execFileSync,
+  type spawn,
+  type SpawnOptions,
+} from "node:child_process";
+import { EventEmitter } from "node:events";
 import { existsSync, readFileSync } from "node:fs";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 
 import type { Metafile } from "esbuild";
@@ -11,6 +18,8 @@ import {
   assertBenchBuild,
   assertBuiltFromDist,
   benchBuildEnvironment,
+  buildPackage,
+  captureBuildSourceState,
   getDistRedirects,
   writeBenchBuildStamp,
 } from "./build";
@@ -80,54 +89,189 @@ describe("getDistRedirects", () => {
   });
 });
 
+let root: string | undefined;
+
+afterEach(async () => {
+  if (root) await rm(root, { force: true, recursive: true });
+  root = undefined;
+});
+
+async function fakeRepo() {
+  root = await mkdtemp(join(tmpdir(), "studio-bench-stamp-"));
+  await mkdir(join(root, "dist/ui"), { recursive: true });
+  await writeFile(join(root, "dist/ui/index.js"), "export {};");
+  return root;
+}
+
 describe("benchBuildEnvironment", () => {
-  it("builds with CI=true and without the benchmark's own variables", () => {
+  it("passes the build only the variables it needs, and CI=true", () => {
     expect(
       benchBuildEnvironment({
         CI: undefined,
+        BROWSERSLIST_ENV: "legacy",
+        HOME: "/home/bench",
+        NODE_ENV: "production",
+        NODE_OPTIONS: "--require ./patch.js",
         PATH: "/usr/bin",
         STUDIO_BENCH_DATABASE_URL: "postgres://bench@db/studio_bench",
         STUDIO_BENCH_SCALE: "0.01",
       }),
-    ).toEqual({ CI: "true", PATH: "/usr/bin" });
+    ).toEqual({ CI: "true", HOME: "/home/bench", PATH: "/usr/bin" });
+  });
+});
+
+describe("buildPackage", () => {
+  it("runs pnpm build in that environment and records the build", async () => {
+    const repo = await fakeRepo();
+    const calls: unknown[] = [];
+    const fakeSpawn = ((
+      command: string,
+      args: string[],
+      options: SpawnOptions,
+    ) => {
+      calls.push({ args, command, cwd: options.cwd, env: options.env });
+      const child = Object.assign(new EventEmitter(), {
+        stderr: new PassThrough(),
+        stdout: new PassThrough(),
+      });
+      void writeFile(join(repo, "dist/ui/index.js"), "export { built };").then(
+        () => child.emit("exit", 0),
+      );
+      return child;
+    }) as unknown as typeof spawn;
+
+    await buildPackage(repo, () => {}, {
+      env: { HOME: "/home/bench", NODE_ENV: "production", PATH: "/usr/bin" },
+      source: "source-a",
+      spawn: fakeSpawn,
+    });
+
+    expect(calls).toEqual([
+      {
+        args: ["build"],
+        command: "pnpm",
+        cwd: repo,
+        env: { CI: "true", HOME: "/home/bench", PATH: "/usr/bin" },
+      },
+    ]);
+    await expect(assertBenchBuild(repo, "source-a")).resolves.toBeUndefined();
   });
 });
 
 describe("assertBenchBuild", () => {
-  let root: string | undefined;
-
-  afterEach(async () => {
-    if (root) await rm(root, { force: true, recursive: true });
-    root = undefined;
-  });
-
-  async function fakeRepo() {
-    root = await mkdtemp(join(tmpdir(), "studio-bench-stamp-"));
-    await mkdir(join(root, "dist/ui"), { recursive: true });
-    await writeFile(join(root, "dist/ui/index.js"), "export {};");
-    return root;
-  }
+  const indexJs = (repo: string) => join(repo, "dist/ui/index.js");
+  // A whole second, so the file system keeps it exactly.
+  const builtAt = 1_700_000_000;
 
   it("refuses a dist/ the benchmark did not build", async () => {
     const repo = await fakeRepo();
 
-    await expect(assertBenchBuild(repo)).rejects.toThrow(
-      "dist/ was not built by the benchmark",
+    await expect(assertBenchBuild(repo, "source-a")).rejects.toThrow(
+      "Run without --skip-build",
     );
   });
 
-  it("accepts the dist/ it built, until something rebuilds it", async () => {
+  it("accepts the dist/ it built from the same source", async () => {
     const repo = await fakeRepo();
-    await writeBenchBuildStamp(repo);
+    await writeBenchBuildStamp(repo, "source-a");
 
-    await expect(assertBenchBuild(repo)).resolves.toBeUndefined();
+    await expect(assertBenchBuild(repo, "source-a")).resolves.toBeUndefined();
+  });
 
-    // A plain `pnpm build` rewrites the file.
-    await new Promise((resolveWait) => setTimeout(resolveWait, 20));
-    await writeFile(join(repo, "dist/ui/index.js"), "export { dev };");
+  it("refuses a dist/ built from other source, such as another commit", async () => {
+    const repo = await fakeRepo();
+    await writeBenchBuildStamp(repo, "source-a");
 
-    await expect(assertBenchBuild(repo)).rejects.toThrow(
-      "dist/ was not built by the benchmark",
+    await expect(assertBenchBuild(repo, "source-b")).rejects.toThrow(
+      "Run without --skip-build",
     );
+  });
+
+  it("refuses a dist/ rebuilt since, even at the same size", async () => {
+    const repo = await fakeRepo();
+    await utimes(indexJs(repo), builtAt, builtAt);
+    await writeBenchBuildStamp(repo, "source-a");
+
+    await writeFile(indexJs(repo), "export {};");
+    await utimes(indexJs(repo), builtAt + 60, builtAt + 60);
+
+    await expect(assertBenchBuild(repo, "source-a")).rejects.toThrow(
+      "Run without --skip-build",
+    );
+  });
+
+  it("refuses a dist/ rebuilt since, even with the same time", async () => {
+    const repo = await fakeRepo();
+    await utimes(indexJs(repo), builtAt, builtAt);
+    await writeBenchBuildStamp(repo, "source-a");
+
+    await writeFile(indexJs(repo), "export { dev };");
+    await utimes(indexJs(repo), builtAt, builtAt);
+
+    await expect(assertBenchBuild(repo, "source-a")).rejects.toThrow(
+      "Run without --skip-build",
+    );
+  });
+});
+
+describe("captureBuildSourceState", () => {
+  function git(repo: string, ...args: string[]) {
+    execFileSync(
+      "git",
+      [
+        "-c",
+        "user.email=bench@example.com",
+        "-c",
+        "user.name=bench",
+        "-c",
+        "commit.gpgsign=false",
+        ...args,
+      ],
+      { cwd: repo, stdio: "ignore" },
+    );
+  }
+
+  it("changes with Studio's source, but not with the benchmark's own files", async () => {
+    const repo = await mkdtemp(join(tmpdir(), "studio-bench-source-"));
+    root = repo;
+    await mkdir(join(repo, "ui"));
+    await mkdir(join(repo, "bench"));
+    await writeFile(join(repo, "ui/a.ts"), "export const a = 1;");
+    await writeFile(join(repo, "bench/b.ts"), "export const b = 1;");
+    git(repo, "init", "-q");
+    git(repo, "add", ".");
+    git(repo, "commit", "-q", "-m", "first");
+    const clean = captureBuildSourceState(repo);
+
+    expect(clean).toEqual(expect.any(String));
+    expect(captureBuildSourceState(repo)).toBe(clean);
+
+    // The benchmark's own files, edited, new or committed.
+    await writeFile(join(repo, "bench/b.ts"), "export const b = 2;");
+    await writeFile(join(repo, "bench/c.ts"), "export const c = 1;");
+    expect(captureBuildSourceState(repo)).toBe(clean);
+    git(repo, "add", ".");
+    git(repo, "commit", "-q", "-m", "bench only");
+    expect(captureBuildSourceState(repo)).toBe(clean);
+
+    // Studio's source, edited, new or committed.
+    await writeFile(join(repo, "ui/a.ts"), "export const a = 2;");
+    expect(captureBuildSourceState(repo)).not.toBe(clean);
+    await writeFile(join(repo, "ui/a.ts"), "export const a = 1;");
+    expect(captureBuildSourceState(repo)).toBe(clean);
+
+    await writeFile(join(repo, "ui/new.ts"), "export const n = 1;");
+    expect(captureBuildSourceState(repo)).not.toBe(clean);
+    await rm(join(repo, "ui/new.ts"));
+
+    await writeFile(join(repo, "ui/a.ts"), "export const a = 2;");
+    git(repo, "commit", "-q", "-am", "studio change");
+    expect(captureBuildSourceState(repo)).not.toBe(clean);
+  });
+
+  it("is undefined outside a git checkout", async () => {
+    const repo = await fakeRepo();
+
+    expect(captureBuildSourceState(repo)).toBeUndefined();
   });
 });
