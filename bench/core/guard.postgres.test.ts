@@ -1,5 +1,9 @@
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, type FSWatcher, readFileSync, watch } from "node:fs";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 import type { Sql } from "postgres";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -15,6 +19,9 @@ import {
   DATABASE_URL_ENV,
   openBenchDatabase,
 } from "./postgres";
+
+const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
+const hasBun = spawnSync("bun", ["--version"]).status === 0;
 
 /**
  * Runs against a real PostgreSQL server that the harness starts from the
@@ -128,6 +135,48 @@ describe.skipIf(!isBenchDependencyInstalled("embedded-postgres"))(
       await database.close();
       expect(existsSync(folder)).toBe(false);
     }, 30_000);
+
+    it.skipIf(!hasBun)(
+      "deletes its folder when Ctrl-C ends the process before close()",
+      async () => {
+        // embedded-postgres stops its servers on SIGINT and exits by itself,
+        // so close() never runs. A terminal sends SIGINT to the whole group.
+        const tmp = await mkdtemp(
+          path.join(os.tmpdir(), "studio-bench-ctrl-c-"),
+        );
+
+        try {
+          const child = spawn(
+            "bun",
+            [
+              "-e",
+              'import { openBenchDatabase } from "./bench/core/postgres.ts"; await openBenchDatabase({ env: {} }); console.log("ready"); setInterval(() => {}, 1000);',
+            ],
+            {
+              cwd: REPO_ROOT,
+              detached: true,
+              env: { ...process.env, TMPDIR: tmp, TEMP: tmp, TMP: tmp },
+              stdio: ["ignore", "pipe", "pipe"],
+            },
+          );
+          child.stdout.on("data", (chunk: Buffer) => {
+            if (chunk.toString().includes("ready")) {
+              process.kill(-child.pid!, "SIGINT");
+            }
+          });
+          await new Promise((resolve) => child.on("exit", resolve));
+
+          expect(
+            (await readdir(tmp)).filter((name) =>
+              name.startsWith("studio-bench-pg-"),
+            ),
+          ).toEqual([]);
+        } finally {
+          await rm(tmp, { force: true, recursive: true });
+        }
+      },
+      60_000,
+    );
 
     it("writes initdb's password file inside its own folder", async () => {
       const passwordFiles: string[] = [];

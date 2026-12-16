@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { rmSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import os from "node:os";
@@ -134,11 +135,17 @@ async function startEmbeddedDatabase(
 ): Promise<BenchDatabase> {
   const EmbeddedPostgres = await loadEmbeddedPostgres();
   const dataRoot = await createTemporaryRoot("studio-bench-pg-");
+  // On Ctrl-C, embedded-postgres's own exit hook stops the server and exits
+  // the process, so close() never runs. Delete the folder on exit anyway.
+  const removeOnExit = () => rmSync(dataRoot, { force: true, recursive: true });
+  process.once("exit", removeOnExit);
   const password = randomBytes(24).toString("base64url");
   const user = "postgres";
   const serverLog: string[] = [];
   let server: EmbeddedPostgresServer | undefined;
   const close = async () => {
+    process.off("exit", removeOnExit);
+
     if (server && isRunning(server)) {
       await server.stop().catch(() => {});
     }

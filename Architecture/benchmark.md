@@ -106,7 +106,9 @@ COMMENT ON DATABASE studio_bench IS 'prisma-studio-bench: disposable';
   throwaway PostgreSQL server from the embedded binaries: a temporary data
   folder, `127.0.0.1` only, no unix socket, a random password and
   `scram-sha-256`. It creates `studio_bench`, marks it and deletes everything
-  on `close()`, also when the server has already stopped. While initdb runs,
+  on `close()`, also when the server has already stopped. On Ctrl-C,
+  embedded-postgres's own exit hook stops the server and exits without
+  `close()`, so the folder is also deleted when the process exits. While initdb runs,
   `os.tmpdir()` (`TMPDIR`, and `TEMP`/`TMP` for Windows) points at that
   folder, so initdb's password file stays in it; two servers starting at
   once take turns for that step.
