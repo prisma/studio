@@ -452,6 +452,9 @@ scenarios drive the app only through the target's `TargetSession` and
      running statement finish and only skips the ones after it (PRS-1804).
      Studio sends transactions only to save edits, which the benchmark
      scenarios never do.
+   - In an abandoned `sql-lint` request, Studio's executor returns at once
+     but doesn't cancel its `EXPLAIN`, which runs until it finishes or
+     reaches the lint's 1-second statement timeout (PRS-1804).
    - It listens on 127.0.0.1 only. A BFF request needs the per-run token
      header from the page, a JSON content type, a `Host` header naming the
      host and a body of at most 1 MB. Anything else gets a 4xx, and a query
@@ -468,10 +471,13 @@ scenarios drive the app only through the target's `TargetSession` and
      (PRS-1737). Benchmark runs stay far below the pool size.
 
 The host's tests against real PostgreSQL run whenever `pnpm bench:install`
-has run. The end-to-end test of the local target builds the package and
-starts Chromium, so it runs only with `STUDIO_INCLUDE_HEAVY_LOCAL_TESTS=1`:
+has run. The end-to-end test of the local target also builds the package
+and starts Chromium, so it needs `STUDIO_INCLUDE_HEAVY_LOCAL_TESTS=1` and
+Playwright's Chromium too, and is skipped without them. `pnpm bench:install`
+doesn't install Chromium, so install it once first:
 
 ```bash
+pnpm exec playwright install chromium
 pnpm bench:install && STUDIO_INCLUDE_HEAVY_LOCAL_TESTS=1 pnpm vitest run --project bench bench/targets
 ```
 
