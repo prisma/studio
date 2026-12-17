@@ -353,7 +353,7 @@ describe.each<View>(["table", "sql"])("selection in the %s view", (view) => {
         await expect
           .poll(() =>
             editedCell.evaluate((element) =>
-              element.className.includes("ps-staged-cell"),
+              element.classList.contains("ps-staged-cell"),
             ),
           )
           .toBe(true);
