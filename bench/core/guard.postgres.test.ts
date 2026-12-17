@@ -9,7 +9,7 @@ import type { Sql } from "postgres";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { isBenchDependencyInstalled } from "./bench-dependencies";
-import { findBunBinary } from "./bun-binary";
+import { findBunBinary, writeBunLauncher } from "./bun-binary";
 import {
   DISPOSABLE_DATABASE_COMMENT,
   NotDisposableDatabaseError,
@@ -22,10 +22,9 @@ import {
 } from "./postgres";
 
 const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
-/** Bun itself, not a launcher that would die from Ctrl-C first (see findBunBinary). */
-const bun = findBunBinary();
 /** Ctrl-C reaches a process group, which only POSIX systems have. */
-const canSendCtrlC = bun !== undefined && process.platform !== "win32";
+const canSendCtrlC =
+  findBunBinary() !== undefined && process.platform !== "win32";
 
 /** PostgreSQL uses System V shared memory on POSIX systems; `ipcs` lists it. */
 const canCheckSharedMemory =
@@ -177,14 +176,34 @@ describe.skipIf(!isBenchDependencyInstalled("embedded-postgres"))(
     // A terminal sends SIGINT to the whole process group. embedded-postgres's
     // own exit hook then stops its servers and exits the process, whether or
     // not close() has run or finished.
-    async function foldersLeftAfterCtrlC(script: string): Promise<string[]> {
+    async function foldersLeftAfterCtrlC(
+      script: string,
+      options: { pathPrefix?: string } = {},
+    ): Promise<string[]> {
       const tmp = await mkdtemp(path.join(os.tmpdir(), "studio-bench-ctrl-c-"));
 
       try {
-        const child = spawn(bun!, ["-e", script], {
+        const env = {
+          ...process.env,
+          PATH: [options.pathPrefix, process.env.PATH]
+            .filter(Boolean)
+            .join(path.delimiter),
+          TMPDIR: tmp,
+          TEMP: tmp,
+          TMP: tmp,
+        };
+        // Bun itself, as `bun` on this PATH runs it: a launcher in between
+        // can end with the signal, and its exit is not the run's.
+        const bun = findBunBinary(env);
+
+        if (bun === undefined) {
+          throw new Error(`bun on ${env.PATH} did not report its binary.`);
+        }
+
+        const child = spawn(bun, ["-e", script], {
           cwd: REPO_ROOT,
           detached: true,
-          env: { ...process.env, TMPDIR: tmp, TEMP: tmp, TMP: tmp },
+          env,
           stdio: ["ignore", "pipe", "pipe"],
         });
         let output = "";
@@ -248,6 +267,29 @@ describe.skipIf(!isBenchDependencyInstalled("embedded-postgres"))(
             'import { openBenchDatabase } from "./bench/core/postgres.ts"; const database = await openBenchDatabase({ env: {} }); process.once("SIGINT", () => { void database.close().finally(() => process.exit(130)); }); console.log("ready"); setInterval(() => {}, 1000);',
           ),
         ).toEqual([]);
+      },
+      60_000,
+    );
+
+    it.skipIf(!canSendCtrlC)(
+      "deletes its folder when Ctrl-C arrives, with a launcher as bun on PATH",
+      async () => {
+        const launcherFolder = await mkdtemp(
+          path.join(os.tmpdir(), "studio-bench-ctrl-c-"),
+        );
+
+        try {
+          await writeBunLauncher(launcherFolder, findBunBinary()!);
+
+          expect(
+            await foldersLeftAfterCtrlC(
+              'import { openBenchDatabase } from "./bench/core/postgres.ts"; const database = await openBenchDatabase({ env: {} }); process.once("SIGINT", () => { void database.close().finally(() => process.exit(130)); }); console.log("ready"); setInterval(() => {}, 1000);',
+              { pathPrefix: launcherFolder },
+            ),
+          ).toEqual([]);
+        } finally {
+          await rm(launcherFolder, { force: true, recursive: true });
+        }
       },
       60_000,
     );

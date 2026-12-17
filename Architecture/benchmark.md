@@ -50,13 +50,17 @@ so a plain `pnpm install` gets none of them.
   `bench/data/interrupt.postgres.test.ts`) also need Bun, and are skipped
   without it. They start the Bun binary itself, which they find by asking
   `bun` for `process.execPath`. `bun` on the PATH can be a launcher that runs
-  Bun as a child process, such as npm's Node.js wrapper, a version manager's
-  shim or a shell script, and Ctrl-C ends such a launcher at once, while Bun
-  is still cleaning up. They need no particular Bun version, and none is
-  pinned: Bun 1.4.5 ignores a `.bun-version` file and `engines.bun`, so a pin
-  would not change which Bun runs. They have passed with
-  Bun 1.1.45 to 1.4.5 on macOS (arm64) and with 1.4.4 and 1.4.5 on Linux
-  (arm64, and `bench/data/interrupt.postgres.test.ts` also on x86_64).
+  Bun as a child process, such as a version manager's shim or a Node.js or
+  shell script. Ctrl-C reaches the launcher too, and some launchers then end
+  with the signal instead of Bun's exit code 130, such as a Node.js script or
+  a `/bin/sh` script under dash (Ubuntu's `/bin/sh`). They need no
+  particular Bun version, and none is pinned. Bun itself ignores a
+  `.bun-version` file and `engines.bun` (checked with 1.4.5); only tools that
+  install Bun, such as version managers, read a version file. The tests have
+  passed with Bun 1.1.45, 1.2.23, 1.3.14, 1.4.0, 1.4.4 and 1.4.5 on macOS
+  (arm64), and with 1.4.4 and 1.4.5 on Linux (arm64). The x86_64 Linux builds
+  of 1.4.4 and 1.4.5 passed `bench/data/interrupt.postgres.test.ts`, run under
+  Rosetta in an arm64 Linux VM.
 
 ## Results format v1
 
