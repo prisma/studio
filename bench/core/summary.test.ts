@@ -92,4 +92,10 @@ describe("formatValue", () => {
     expect(formatValue(17_179_869_184, "bytes")).toBe("17.2 GB");
     expect(formatValue(1_500, "count")).toBe("1,500");
   });
+
+  it("formats a percent with one decimal", () => {
+    expect(formatValue(42.857, "percent")).toBe("42.9 %");
+    expect(formatValue(0, "percent")).toBe("0.0 %");
+    expect(formatValue(100, "percent")).toBe("100.0 %");
+  });
 });

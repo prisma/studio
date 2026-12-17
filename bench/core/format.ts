@@ -12,12 +12,17 @@ export type BenchSuite = "data" | "ui";
 
 export type BenchTargetKind = "local" | "console" | "supabase";
 
-export type MetricUnit = "ms" | "bytes" | "count";
+/**
+ * `percent` is a share from 0 to 100, for example the share of frames that
+ * took longer than 16.7 ms.
+ */
+export type MetricUnit = "ms" | "bytes" | "count" | "percent";
 
 /**
- * `timing` metrics vary from run to run. `deterministic` metrics (rows,
- * bytes, query counts, buffers) should be identical on every run of the same
- * code and data, so any change in them is a real change.
+ * `timing` metrics vary from run to run, in ms or as a percent. Lower is
+ * better. `deterministic` metrics (rows, bytes, query counts, buffers) should
+ * be identical on every run of the same code and data, so any change in them
+ * is a real change.
  */
 export type MetricKind = "timing" | "deterministic";
 

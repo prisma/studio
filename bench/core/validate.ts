@@ -14,7 +14,8 @@ export type ValidationResult =
  * Checks a parsed results file against `results.schema.json`, then checks the
  * rules JSON Schema cannot express: `startedAt` is a real time, dataset names
  * and metric ids are unique, ids start with the suite, every metric's
- * `dataset` is listed in `datasets`, timing metrics are in ms, `min`, `max`,
+ * `dataset` is listed in `datasets`, timing metrics are in ms or percent,
+ * percents lie from 0 to 100, `min`, `max`,
  * `median` and `p95` agree with the samples, and `p95` is not below the
  * median. The number of samples is not checked against `config.measuredRuns`:
  * a suite may record fewer, for example when a run fails.
@@ -88,8 +89,18 @@ function checkMetricValues(metric: BenchMetric): string[] {
   }
   const prefix = `metric ${metric.id}:`;
 
-  if (metric.kind === "timing" && metric.unit !== "ms") {
-    errors.push(`${prefix} a timing metric must be in ms, not ${metric.unit}`);
+  if (
+    metric.kind === "timing" &&
+    metric.unit !== "ms" &&
+    metric.unit !== "percent"
+  ) {
+    errors.push(
+      `${prefix} a timing metric must be in ms or percent, not ${metric.unit}`,
+    );
+  }
+
+  if (metric.unit === "percent" && largest > 100) {
+    errors.push(`${prefix} a percent must be from 0 to 100, not ${largest}`);
   }
 
   if (metric.min !== smallest) {

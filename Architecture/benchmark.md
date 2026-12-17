@@ -89,13 +89,18 @@ targets read them): renaming one is a breaking change and bumps
 `schemaVersion`.
 
 - `kind: "timing"` metrics vary from run to run. They carry every measured
-  `sample` plus `median`, `p95`, `min` and `max`, always in `ms`.
+  `sample` plus `median`, `p95`, `min` and `max`, in `ms`, or in `percent`
+  for a share per run, for example the share of frames slower than 60 fps.
 - `kind: "deterministic"` metrics (rows, bytes, query counts, buffers) should
   be the same on every run of the same code and data, so any change is a real
   change. One that belongs to a timing metric uses its id plus one segment,
   for example `data.page.first.rows5m.bytes`.
 - A lower timing is better. A deterministic metric has no better direction:
   any change in it is worth a look.
+- `unit` is `ms`, `bytes`, `count` or `percent`. A percent runs from 0 to
+  100, not 0 to 1. `percent` was added within v1 (2026-12-17): files
+  written before it still validate, but a reader written before it rejects
+  files that use it, so a reader must accept every unit listed here.
 - `error` marks a scenario that failed (for example a search that hit its
   timeout). Its samples are the time until it failed.
 - `details` holds context, such as EXPLAIN output. Only
@@ -104,7 +109,8 @@ targets read them): renaming one is a breaking change and bumps
 `validateResults()` checks the schema plus the rules the schema cannot
 express: `startedAt` is a real time, dataset names and metric ids are unique,
 ids start with the file's suite, a metric's `dataset` names a listed dataset,
-timing metrics are in ms, `min` and `max` are the smallest and largest sample,
+timing metrics are in ms or percent, a percent is at most 100, `min` and
+`max` are the smallest and largest sample,
 `median` and `p95` lie between them, and `p95` is not below the median. The
 number of samples is not checked against `measuredRuns`: a suite may record
 fewer, for example when a run fails. Errors name the field, for example
@@ -836,7 +842,7 @@ It runs on `pull_request`, never `pull_request_target`, with `permissions: conte
 - The first line counts what needs a look: possible regressions, deterministic changes, plan changes, failed, missing and incomparable metrics. When any of these is non-zero, the job also adds a warning to the pull request's checks.
 - The table under each suite lists only the flagged metrics: baseline median, current median, the change, and the current p95. The full list is under "All metrics".
 - **Plan changes and deterministic changes are the main signal.** They were identical in ten runs of one commit on five CPU models, so a difference comes from the code or the data. A Studio change that makes its queries slower usually changes the SQL it sends, so it shows up there.
-- A **timing** (`kind: "timing"`) is lower-is-better and only a rough check on CI. It is flagged as a regression when its median is more than 2.4 times the baseline median (a tolerance of 140 %), and as an improvement when it is less than 1/2.4 of it, in both cases only when it moves by more than 7 ms. GitHub's runners mix CPU models, and the same code can take about twice as long on one as on another, so CI timings only flag slowdowns of about 2.4 times or more. That holds when the pull request's runner is as fast as the baseline's: on a slower one a smaller slowdown is flagged, and on a faster one it takes a larger one. See "Tolerances measured on CI".
+- A **timing** (`kind: "timing"`) is lower-is-better and only a rough check on CI. It is flagged as a regression when its median is more than 2.4 times the baseline median (a tolerance of 140 %), and as an improvement when it is less than 1/2.4 of it, in both cases only when it moves by more than 7 ms (7 percentage points for a timing in percent, such as `slow-frames`). GitHub's runners mix CPU models, and the same code can take about twice as long on one as on another, so CI timings only flag slowdowns of about 2.4 times or more. That holds when the pull request's runner is as fast as the baseline's: on a slower one a smaller slowdown is flagged, and on a faster one it takes a larger one. See "Tolerances measured on CI".
 - A **deterministic** metric (`kind: "deterministic"`: rows, bytes, query counts and buffers; in the browser benchmark, bundle sizes, DOM node counts, requests and bytes) is flagged as **changed** on any difference, in either direction. Fewer bytes can be a fix and fewer rows a bug, so check that the change was intended.
 - A **plan change** means the node types in a scenario's query plans (`details.planNodeTypes`, from `EXPLAIN`) differ from the baseline's, for example a `Seq Scan` where there was an `Index Scan`. It is flagged on any difference and listed under "Query plans that changed", with the node types added and removed. It is counted apart from the timing's own status, so a query can show both a regression and a plan change. A plan that only one of the two runs recorded (for example because `EXPLAIN` failed) also counts as a change.
 - **Failed** means the scenario reported an error; its numbers are not compared. **Missing** means the baseline has the metric and this run doesn't. **Incomparable** means the metric's unit or kind changed. **New** means the baseline doesn't have it, or its scenario failed in the baseline run.
@@ -854,7 +860,7 @@ To measure a performance change on your own machine, run `pnpm bench:data` or `p
 pnpm bench:compare --baseline <before.json> --current <after.json>
 ```
 
-`bench:compare` compares two local files only when they come from the same environment: the same OS, CPU (model and count), memory, PostgreSQL version and, for the browser benchmark, Chromium version. Otherwise it refuses with the fields that differ. Results files don't record a host name, so two identical machines also pass. The summary is titled "Local benchmark comparison (same machine, not CI)" and names the machine. The rules are the same as on CI, and so are the default tolerances, which are set for CI's mixed runners. To use others, pass `--relative` (how much slower than the baseline median a timing may get, as a fraction: `0.2` for 20 %; it may get faster by the same factor) and `--absolute` (ms).
+`bench:compare` compares two local files only when they come from the same environment: the same OS, CPU (model and count), memory, PostgreSQL version and, for the browser benchmark, Chromium version. Otherwise it refuses with the fields that differ. Results files don't record a host name, so two identical machines also pass. The summary is titled "Local benchmark comparison (same machine, not CI)" and names the machine. The rules are the same as on CI, and so are the default tolerances, which are set for CI's mixed runners. To use others, pass `--relative` (how much slower than the baseline median a timing may get, as a fraction: `0.2` for 20 %; it may get faster by the same factor) and `--absolute` (in the metric's own unit: ms, or percentage points for a metric in percent).
 
 A local file is never a baseline for CI: `pnpm test` fails when a file in `bench/baselines/` has `environment.ci: false`.
 

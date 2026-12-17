@@ -1,7 +1,7 @@
 // The parts of a results file (format v1) that the comparison reads, and a
 // parser that rejects files it can't compare with a message naming the field.
 
-export type MetricUnit = "ms" | "bytes" | "count";
+export type MetricUnit = "ms" | "bytes" | "count" | "percent";
 export type MetricKind = "timing" | "deterministic";
 
 export interface Metric {
@@ -49,7 +49,7 @@ export interface ResultsFile {
   metrics: Metric[];
 }
 
-const UNITS: readonly string[] = ["ms", "bytes", "count"];
+const UNITS: readonly string[] = ["ms", "bytes", "count", "percent"];
 const KINDS: readonly string[] = ["timing", "deterministic"];
 
 export function parseResultsFile(value: unknown, source: string): ResultsFile {
