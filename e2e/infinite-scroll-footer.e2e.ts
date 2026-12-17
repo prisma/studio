@@ -247,6 +247,17 @@ describe("the table footer with infinite scroll", () => {
           .locator("..")
           .boundingBox()
           .then((box) => box!.height);
+      // The row count sits on the switch's line: their vertical centres
+      // match.
+      const rowCountOffset = async () => {
+        const [label, toggle] = await Promise.all([
+          rowCountLabel().boundingBox(),
+          infiniteScrollSwitch().boundingBox(),
+        ]);
+        return Math.abs(
+          label!.y + label!.height / 2 - (toggle!.y + toggle!.height / 2),
+        );
+      };
       const pagedFooterHeight = await footerHeight();
       const switchBox = await infiniteScrollSwitch().boundingBox();
       const switchCenter = {
@@ -261,6 +272,7 @@ describe("the table footer with infinite scroll", () => {
         controlsBox!.y + controlsBox!.height <= switchBox!.y ||
           switchBox!.y + switchBox!.height <= controlsBox!.y,
       ).toBe(true);
+      await expect(rowCountOffset()).resolves.toBeLessThan(1);
 
       await page.mouse.move(switchCenter.x + 150, switchCenter.y - 200, {
         steps: 5,
@@ -278,6 +290,7 @@ describe("the table footer with infinite scroll", () => {
       await expect(infiniteScrollSwitch().boundingBox()).resolves.toEqual(
         switchBox,
       );
+      await expect(rowCountOffset()).resolves.toBeLessThan(1);
       await screenshot(`infinite-scroll-footer-${width}px-on`);
 
       // A second click on the same spot turns infinite scroll off again.
