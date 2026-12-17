@@ -40,6 +40,7 @@ This architecture governs:
   - `sqlite` -> `SQLite`
 - Completions MUST be derived from introspection metadata (no ad-hoc hardcoded schema lists).
 - Schema namespace normalization MUST be deterministic and versioned via `data/sql-editor-schema.ts`.
+- Completion icons come from CodeMirror's autocomplete theme, except SQL keywords: `sql-editor-theme.ts` MUST draw them as `𝑘` instead of CodeMirror's stock key glyph, because a key means a primary or foreign key column elsewhere in Studio.
 - `Mod+Enter` (`Cmd+Enter` on macOS / `Ctrl+Enter` on Windows/Linux) MUST execute SQL.
 - For multi-statement editor text, execution MUST target the top-level statement containing the cursor (not the entire document).
 
