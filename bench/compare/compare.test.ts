@@ -377,14 +377,47 @@ describe("parseResultsFile", () => {
   });
 });
 
+describe("default tolerance", () => {
+  // Measured on CI: the same commit took up to about 2.4 times as long on one
+  // runner as on another, so a lower default flags unchanged code.
+  it.each([
+    ["2.3x, within 140 %", 30, 69, "unchanged"],
+    ["2.5x, past 140 % and 7 ms", 30, 75, "regression"],
+    ["4.4x on a small number, under the 7 ms floor", 2, 8.8, "unchanged"],
+  ])("%s", (_name, before, after, status) => {
+    const run = (median: number) =>
+      variant({ metrics: [metric({ id: "data.m", median, p95: median })] });
+    expect(statuses(compareRuns([run(before)], [run(after)]))).toEqual({
+      "data.m": status,
+    });
+  });
+});
+
 describe("renderMarkdown", () => {
+  it("says on CI that plans and deterministic metrics are the main signal", () => {
+    const markdown = renderMarkdown(compareRuns([baseline], [baseline]));
+    expect(markdown).toContain(
+      "Plan changes and deterministic changes are the main signal.",
+    );
+    expect(markdown).toContain(
+      "Timings are lower-is-better and only a rough check: one is flagged when its median moves by more than 140 % of the baseline (2.4×) and by more than 7 ms, because the same code can take about twice as long on another CI runner.",
+    );
+  });
+
+  it("names the CPU each run used", () => {
+    const markdown = renderMarkdown(compareRuns([baseline], [baseline]));
+    expect(markdown).toContain(
+      "Baseline: 1111111 on github\\_actions (AMD EPYC 7763 64-Core Processor x4)",
+    );
+  });
+
   it("states the tolerance it used", () => {
     const comparison = compareRuns([baseline], [baseline], {
       relative: 0.07,
       absolute: 2,
     });
     expect(renderMarkdown(comparison)).toContain(
-      "by more than 7 % of the baseline and by more than 2 ms.",
+      "by more than 7 % of the baseline (1.07×) and by more than 2 ms",
     );
   });
 

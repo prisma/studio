@@ -18,7 +18,13 @@ export interface Tolerance {
   absolute: number;
 }
 
-export const DEFAULT_TOLERANCE: Tolerance = { relative: 0.2, absolute: 5 };
+// Measured on GitHub's runners, which mix CPU models: across ten runs of one
+// commit, each timing's slowest median was 1.9 to 3.6 times its fastest, and
+// at most 2.4 times once the floor leaves out timings under a few ms. This is
+// the smallest round tolerance that flags none of those runs against another,
+// so CI timings only catch slowdowns of about 2.4 times or more. See
+// "Tolerances measured on CI" in Architecture/benchmark.md.
+export const DEFAULT_TOLERANCE: Tolerance = { relative: 1.4, absolute: 7 };
 
 export const STATUSES = [
   "regression",
@@ -79,6 +85,8 @@ export interface RunInfo {
   startedAt: string;
   dataset: string;
   runner: string;
+  /** CPU model and count, for example "AMD EPYC 7763 64-Core Processor x4". */
+  cpu: string;
   ci: boolean;
   /** OS, CPU, memory and PostgreSQL version. */
   machine: string;
@@ -347,6 +355,7 @@ function runInfo(file: ResultsFile): RunInfo {
     startedAt: file.startedAt,
     dataset: datasetLabel(file),
     runner: environment.runner ?? environment.cpuModel,
+    cpu: `${environment.cpuModel} x${environment.cpuCount}`,
     ci: environment.ci,
     machine: [
       environment.os,

@@ -33,7 +33,13 @@ export function renderMarkdown(comparison: Comparison): string {
     "",
     `**${describeCounts(counts, ATTENTION)}**; ${describeCounts(counts, ["improvement", "new", "unchanged"])}.`,
     "",
-    `${local ? "Use it to measure a change before and after on one machine; its numbers say nothing about CI." : "This job never fails the pull request."} Timings are lower-is-better: one is flagged when its median moves by more than ${Number((tolerance.relative * 100).toFixed(2))} % of the baseline and by more than ${tolerance.absolute} ms. A deterministic metric (rows, bytes, counts) is flagged as changed on any difference, in either direction, and a query plan whose node types differ from the baseline's is flagged as a plan change: check that the change was intended.`,
+    [
+      local
+        ? "Use it to measure a change before and after on one machine; its numbers say nothing about CI."
+        : "This job never fails the pull request. Plan changes and deterministic changes are the main signal.",
+      "A deterministic metric (rows, bytes, counts) is flagged as changed on any difference, in either direction, and a query plan whose node types differ from the baseline's is flagged as a plan change: check that the change was intended.",
+      `Timings are lower-is-better${local ? "" : " and only a rough check"}: one is flagged when its median moves by more than ${Number((tolerance.relative * 100).toFixed(2))} % of the baseline (${Number((1 + tolerance.relative).toFixed(2))}×) and by more than ${tolerance.absolute} ms${local ? "." : ", because the same code can take about twice as long on another CI runner."}`,
+    ].join(" "),
   ];
   for (const note of comparison.notes) lines.push("", `> ${escape(note)}`);
   for (const suite of comparison.suites) lines.push("", ...renderSuite(suite));
@@ -159,7 +165,8 @@ function round(value: number): string {
 function describeRun(run: RunInfo | null): string {
   if (!run) return "none";
   const commit = run.commit.replace(/^([0-9a-f]{7})[0-9a-f]+/, "$1");
-  return `${escape(commit)} on ${escape(run.runner)}${run.ci ? "" : " (not CI)"}, ${escape(run.startedAt)}`;
+  const cpu = run.cpu.startsWith(run.runner) ? "" : ` (${escape(run.cpu)})`;
+  return `${escape(commit)} on ${escape(run.runner)}${cpu}${run.ci ? "" : " (not CI)"}, ${escape(run.startedAt)}`;
 }
 
 const NOUNS: Record<CountKey, [one: string, many: string]> = {
