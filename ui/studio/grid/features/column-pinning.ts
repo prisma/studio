@@ -8,6 +8,12 @@ export function getColumnPinningStyles(
   kind: "header" | "cell",
   options: {
     /**
+     * A cell in a selected cell range keeps its selection tint, also when
+     * pinned and under the pointer: a pinned cell's own background and hover
+     * tint are `!important` and more specific, so they would win.
+     */
+    isCellSelected?: boolean;
+    /**
      * A selected row keeps its selected tint under the pointer. Pinned cells
      * need this: their hover tint is `!important`, so it would win.
      */
@@ -20,11 +26,12 @@ export function getColumnPinningStyles(
   const isPinnedHeader = kind === "header" && (isLeftPinned || isRightPinned);
   const isPinnedCell = kind === "cell" && (isLeftPinned || isRightPinned);
   const headerLayerClass = kind === "header" ? "z-10" : undefined;
+  const isMarkedSelected = options.isRowSelected || options.isCellSelected;
   const cellHoverClass =
-    kind === "cell" && !options.isRowSelected
+    kind === "cell" && !isMarkedSelected
       ? isPinnedCell
-        ? "group-hover:!bg-muted"
-        : "group-hover:bg-muted"
+        ? "group-hover:!bg-table-row-hover"
+        : "group-hover:bg-table-row-hover"
       : undefined;
   const regularCellLayerClass =
     kind === "cell" && !isPinned ? "relative z-0" : undefined;
@@ -44,6 +51,7 @@ export function getColumnPinningStyles(
       cellHoverClass,
       kind === "cell" &&
         isPinned &&
+        !options.isCellSelected &&
         "group-odd:!bg-table-cell-odd group-even:!bg-table-cell-even",
       kind === "header" && "select-none touch-none sticky top-0 bg-table-head",
       "group border-r border-b border-table-border",

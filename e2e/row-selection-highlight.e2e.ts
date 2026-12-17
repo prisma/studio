@@ -1,23 +1,34 @@
 /**
- * Real-browser checks that a selected row stands out in light and dark mode
- * (PRS-1509), in both views that share the grid: the table view and the SQL
- * view's result grid.
+ * Real-browser checks of how the grid marks selection, in light and dark mode
+ * and in both views that share the grid: the table view and the SQL view's
+ * result grid (cell ranges only exist in the table view).
  *
- * The test selects a row with its selector cell, hovers another row the way a
- * pointer would, and reads the painted colours from a screenshot, so it
- * measures what a person sees rather than one element's computed style.
+ * The grid has two fills:
+ * - Hover ("the pointer is here"): a quiet neutral grey.
+ * - Selection ("you chose this"): a quiet tint of the cyan accent, the same
+ *   for selected rows and selected cell ranges.
  *
- * Thresholds (WCAG contrast ratio between two fills):
- * - Selected vs unselected row: at least 1.25:1, and more than a hovered row
- *   differs from an unselected one. Selection is a lasting state, so it must
- *   stand out more than the passing hover tint. 1.25:1 is what light mode
- *   already shows, which reads as a clear selected state.
- * - Selected vs hovered row: at least 1.15:1, again light mode's existing
- *   level, so the two states can't be mistaken for each other.
+ * The tests select with the pointer, move it the way a person would, and read
+ * the painted colours from a screenshot, so they measure what a person sees
+ * rather than one element's computed style.
+ *
+ * Colours are compared in OKLab, a perceptual colour space. A difference
+ * ("gap") of 1 is 0.01 OKLab units; about 2 is the smallest step most people
+ * notice between two flat fills. Thresholds:
+ * - Selected vs unselected row: a gap of at least 2, so selection is visible,
+ *   and at most 7, so it stays a quiet tint rather than a heavy band (the old
+ *   grey was 15 in dark mode and 8 in light mode).
+ * - Selected fill: chroma of at least 0.8 with a hue between 180 and 240
+ *   degrees, i.e. visibly cyan. The hovered fill stays neutral (chroma below
+ *   0.5), so the two states differ by hue even where their lightness is
+ *   close.
+ * - Hovered vs unselected row: a smaller gap than selected vs unselected, so
+ *   the passing hover never outshines a lasting selection. Selected vs
+ *   hovered: a gap of at least 1.2, mostly hue, so the two never collapse
+ *   into one fill.
  * - Text in the muted colour (`--muted-foreground`, used for "(empty
  *   string)" and column defaults) on the selected fill: at least 4.5:1, the
- *   WCAG AA minimum for normal text, so a stronger tint can't make it
- *   unreadable.
+ *   WCAG AA minimum for normal text.
  *
  * Nothing is written to the database.
  *
@@ -203,6 +214,47 @@ function contrast(a: Rgb, b: Rgb): number {
   return (light! + 0.05) / (dark! + 0.05);
 }
 
+/** sRGB to OKLab, scaled by 100 so a gap of about 2 is just noticeable. */
+function oklab([r, g, b]: Rgb): [number, number, number] {
+  const linear = (value: number) => {
+    const c = value / 255;
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  };
+  const [lr, lg, lb] = [linear(r), linear(g), linear(b)];
+  const l = Math.cbrt(
+    0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb,
+  );
+  const m = Math.cbrt(
+    0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb,
+  );
+  const s = Math.cbrt(
+    0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb,
+  );
+
+  return [
+    100 * (0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s),
+    100 * (1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s),
+    100 * (0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s),
+  ];
+}
+
+/** Perceptual difference between two fills (OKLab distance x 100). */
+function gap(a: Rgb, b: Rgb): number {
+  const [p, q] = [oklab(a), oklab(b)];
+  return Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+}
+
+function chroma(colour: Rgb): number {
+  const [, a, b] = oklab(colour);
+  return Math.hypot(a, b);
+}
+
+/** OKLab hue angle in degrees, 0-360. */
+function hue(colour: Rgb): number {
+  const [, a, b] = oklab(colour);
+  return (Math.atan2(b, a) * (180 / Math.PI) + 360) % 360;
+}
+
 async function screenshot(page: Page, name: string) {
   if (!SCREENSHOT_DIR) {
     return;
@@ -215,9 +267,9 @@ async function screenshot(page: Page, name: string) {
   });
 }
 
-describe.each<View>(["table", "sql"])("selected row in the %s view", (view) => {
+describe.each<View>(["table", "sql"])("selection in the %s view", (view) => {
   describe.each<Scheme>(["dark", "light"])("in %s mode", (scheme) => {
-    it("stands out from unselected and hovered rows", async () => {
+    it("marks a selected row with a quiet cyan tint, distinct from hover", async () => {
       const page = await openGrid(scheme, view);
       const selectedCell = cell(page, SELECTED_ROW, COLUMN);
       const plainCell = cell(page, PLAIN_ROW, COLUMN);
@@ -248,11 +300,19 @@ describe.each<View>(["table", "sql"])("selected row in the %s view", (view) => {
 
       // The selected row's own fill changed from what it was unselected.
       expect(selected).not.toEqual(unselected);
-      expect(contrast(selected, plain)).toBeGreaterThanOrEqual(1.25);
-      expect(contrast(selected, plain)).toBeGreaterThan(
-        contrast(hovered, plain),
-      );
-      expect(contrast(selected, hovered)).toBeGreaterThanOrEqual(1.15);
+      // Visible, but a quiet tint rather than a heavy band.
+      expect(gap(selected, plain)).toBeGreaterThanOrEqual(2);
+      expect(gap(selected, plain)).toBeLessThanOrEqual(7);
+      // Selection is cyan; hover is neutral grey.
+      expect(chroma(selected)).toBeGreaterThanOrEqual(0.8);
+      expect(hue(selected)).toBeGreaterThanOrEqual(180);
+      expect(hue(selected)).toBeLessThanOrEqual(240);
+      expect(chroma(hovered)).toBeLessThan(0.5);
+      // The passing hover never outshines a lasting selection, and the two
+      // fills never collapse into one. They are close in lightness, so most
+      // of this gap is hue.
+      expect(gap(hovered, plain)).toBeLessThan(gap(selected, plain));
+      expect(gap(selected, hovered)).toBeGreaterThanOrEqual(1.2);
       expect(contrast(mutedText, selected)).toBeGreaterThanOrEqual(4.5);
 
       // Hovering the selected row keeps its selected fill in every cell,
@@ -271,5 +331,62 @@ describe.each<View>(["table", "sql"])("selected row in the %s view", (view) => {
         expect(await paintedFill(page, pinnedCell)).toEqual(selected);
       }
     });
+
+    // Only the table view has cell ranges: in the SQL view's result grid a
+    // click doesn't focus a cell and Shift-click doesn't select a range.
+    it.runIf(view === "table")(
+      "marks a selected cell range with the same tint as a selected row",
+      async () => {
+        const page = await openGrid(scheme, view);
+        const rangeCell = cell(page, PLAIN_ROW, COLUMN);
+        const pinnedRangeCell = cell(page, PLAIN_ROW, PINNED_COLUMN);
+
+        // Select a row first, to read the row fill, then a cell range, which
+        // replaces the row selection.
+        await moveTo(page, cell(page, SELECTED_ROW, "__ps_select"));
+        await page.mouse.down();
+        await page.mouse.up();
+        await moveTo(page, cell(page, HOVERED_ROW, "regions"));
+        await settled(cell(page, SELECTED_ROW, COLUMN));
+        const rowFill = await paintedFill(
+          page,
+          cell(page, SELECTED_ROW, COLUMN),
+        );
+
+        // Focus the range's first cell, in the pinned column, without opening
+        // its editor, then Shift-click the last one. The range covers the
+        // pinned column and the columns up to COLUMN.
+        await moveTo(page, cell(page, PLAIN_ROW - 1, PINNED_COLUMN));
+        await page.mouse.down();
+        await page.mouse.up();
+        await moveTo(page, cell(page, PLAIN_ROW + 1, COLUMN));
+        await page.keyboard.down("Shift");
+        await page.mouse.down();
+        await page.mouse.up();
+        await page.keyboard.up("Shift");
+        await expect
+          .poll(() => rangeCell.getAttribute("data-selected"))
+          .toBe("true");
+
+        await expect
+          .poll(() => pinnedRangeCell.getAttribute("data-selected"))
+          .toBe("true");
+
+        await page.mouse.move(5, 5, { steps: 12 });
+        await settled(rangeCell);
+        await settled(pinnedRangeCell);
+        await screenshot(page, `cell-selection-${view}-${scheme}`);
+
+        expect(await paintedFill(page, rangeCell)).toEqual(rowFill);
+        expect(await paintedFill(page, pinnedRangeCell)).toEqual(rowFill);
+
+        // Under the pointer the range keeps its tint, pinned cell included.
+        await moveTo(page, rangeCell);
+        await settled(rangeCell);
+        await settled(pinnedRangeCell);
+        expect(await paintedFill(page, rangeCell)).toEqual(rowFill);
+        expect(await paintedFill(page, pinnedRangeCell)).toEqual(rowFill);
+      },
+    );
   });
 });
