@@ -3025,13 +3025,8 @@ export function DataGrid(props: DataGridProps) {
             "group-odd:bg-table-cell-odd group-even:bg-table-cell-even",
           isRowSelected &&
             "group-odd:!bg-table-row-selected-odd group-even:!bg-table-row-selected-even",
-          // A selected row's tick cell carries an accent edge, so selection
-          // reads at a glance even where the tint is quiet.
-          isRowSelected &&
-            isRowSelectorCell &&
-            "shadow-[inset_2px_0_0_var(--color-table-row-selected-edge)]",
-          // A tint only, no borders.
-          isSelected && "!bg-primary/15",
+          // Same tint as a selected row: a tint only, no borders.
+          isSelected && "!bg-table-cell-selected",
           isFocused &&
             "relative z-0 before:pointer-events-none before:absolute before:inset-0 before:border before:border-sky-300 before:content-['']",
         )}

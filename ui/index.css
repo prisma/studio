@@ -364,9 +364,9 @@
   --color-table-cell-odd: var(--background);
   --color-table-cell-even: var(--background);
   --color-table-row-hover: var(--studio-row-hover-background);
-  --color-table-row-selected-odd: var(--studio-row-selected-background);
-  --color-table-row-selected-even: var(--studio-row-selected-background);
-  --color-table-row-selected-edge: var(--studio-row-selected-edge);
+  --color-table-row-selected-odd: var(--studio-selection-background);
+  --color-table-row-selected-even: var(--studio-selection-background);
+  --color-table-cell-selected: var(--studio-selection-background);
   --color-table-head: var(--background);
   --color-table-border: var(--border-weak);
 
@@ -647,14 +647,13 @@
     var(--background) 50%,
     var(--muted) 50%
   );
-  /* Selected grid rows: a light cyan (Prisma Postgres accent) tint, marked
-     by --studio-row-selected-edge on the row's tick cell. */
-  --studio-row-selected-background: color-mix(
+  /* Selected grid rows and cells: a light cyan (Prisma Postgres accent)
+     tint, so anything chosen reads differently from the neutral hover. */
+  --studio-selection-background: color-mix(
     in oklab,
-    var(--background) 90%,
-    var(--prism-cyan-500) 10%
+    var(--background) 91%,
+    var(--prism-cyan-500) 9%
   );
-  --studio-row-selected-edge: var(--prism-cyan-600);
   --text-xs: 0.75rem;
   --chart-background: #ffffff;
   --chart-foreground: #3a3b3c;
@@ -734,12 +733,11 @@
     var(--background) 50%,
     var(--muted) 50%
   );
-  --studio-row-selected-background: color-mix(
+  --studio-selection-background: color-mix(
     in oklab,
-    var(--background) 86%,
-    var(--prism-cyan-400) 14%
+    var(--background) 91%,
+    var(--prism-cyan-400) 9%
   );
-  --studio-row-selected-edge: var(--prism-cyan-400);
   --chart-background: var(--popover);
   --chart-foreground: var(--muted-foreground);
   --chart-foreground-muted: var(--muted-foreground);
