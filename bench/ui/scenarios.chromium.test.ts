@@ -43,10 +43,13 @@ const STUDIO_PAGE = `
       node.style.visibility = "hidden";
       node.textContent = "table";
       document.body.append(node);
+      // Late enough that the wait for the first node sees it before the
+      // layout starts, and early enough that the page can't settle first
+      // (that takes 10 quiet frames, at least 167 ms).
       setTimeout(() => {
         busy(${LAYOUT_MS});
         node.style.visibility = "visible";
-      }, 30);
+      }, 100);
     });
   </script>`;
 

@@ -157,12 +157,14 @@ describe.skipIf(!canRun)("Probe in Chromium", () => {
           node.textContent = "placed";
           document.body.append(node);
           // Lay the node out after it is first painted, as the schema
-          // visualizer does.
+          // visualizer does: late enough that the wait for the node sees it
+          // before the layout starts, and early enough that the page can't
+          // settle first (that takes 10 quiet frames, at least 167 ms).
           setTimeout(() => {
             busy(150);
             node.textContent = "laid out";
             window.laidOutAt = performance.now();
-          }, 30);
+          }, 100);
         });
       </script>`);
 
