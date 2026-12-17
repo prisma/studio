@@ -1,5 +1,5 @@
-import { spawn, spawnSync } from "node:child_process";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,12 +7,13 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { isBenchDependencyInstalled } from "../core/bench-dependencies";
+import { findBunBinary } from "../core/bun-binary";
 
 const RUN_SCRIPT = fileURLToPath(new URL("./run.ts", import.meta.url));
 const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
-const hasBun = spawnSync("bun", ["--version"]).status === 0;
 // Windows has no process groups or SIGINT for process.kill(-pid).
-const canSendCtrlC = hasBun && process.platform !== "win32";
+const canSendCtrlC =
+  findBunBinary() !== undefined && process.platform !== "win32";
 
 /** Whether any process in process group `pgid` is still running. */
 function isGroupRunning(pgid: number): boolean {
@@ -93,19 +94,32 @@ describe.skipIf(
     }
   }, 60_000);
 
-  async function interruptRun(trigger: RegExp) {
+  async function interruptRun(
+    trigger: RegExp,
+    options: { pathPrefix?: string } = {},
+  ) {
     const tmp = await mkdtemp(path.join(os.tmpdir(), "studio-bench-ctrl-c-"));
     const out = await mkdtemp(path.join(os.tmpdir(), "studio-bench-ctrl-c-"));
     folders.push(tmp, out);
     const env: NodeJS.ProcessEnv = {
       ...process.env,
+      PATH: [options.pathPrefix, process.env.PATH]
+        .filter(Boolean)
+        .join(path.delimiter),
       TMPDIR: tmp,
       TEMP: tmp,
       TMP: tmp,
     };
     delete env.STUDIO_BENCH_DATABASE_URL;
+    // Bun itself, as `bun` on this PATH runs it: a launcher in between would
+    // die from Ctrl-C first, and its exit is not the run's.
+    const bun = findBunBinary(env);
 
-    const child = spawn("bun", [RUN_SCRIPT, "--scale", "0.01", "--out", out], {
+    if (bun === undefined) {
+      throw new Error(`bun on ${env.PATH} did not report its binary.`);
+    }
+
+    const child = spawn(bun, [RUN_SCRIPT, "--scale", "0.01", "--out", out], {
       cwd: REPO_ROOT,
       detached: true,
       env,
@@ -148,6 +162,34 @@ describe.skipIf(
 
   it("while TPC-H data is generated: also deletes the CSV export", async () => {
     const run = await interruptRun(/Generating TPC-H data/);
+
+    expect(run.interrupted).toBe(true);
+    expect(run.left).toEqual([]);
+    expect(run.exit).toEqual({ code: 130, signal: null });
+  }, 120_000);
+
+  it("while the server starts, with a launcher as bun on PATH: sees Bun's own exit", async () => {
+    // Like npm's Node.js wrapper for Bun or a version manager's shim: it
+    // runs Bun as a child process, and Ctrl-C ends it at once.
+    const launcherFolder = await mkdtemp(
+      path.join(os.tmpdir(), "studio-bench-ctrl-c-"),
+    );
+    folders.push(launcherFolder);
+    await writeFile(
+      path.join(launcherFolder, "bun"),
+      [
+        `#!${process.execPath}`,
+        'const { spawnSync } = require("node:child_process");',
+        `const run = spawnSync(${JSON.stringify(findBunBinary())}, process.argv.slice(2), { stdio: "inherit" });`,
+        "process.exit(run.status ?? 1);",
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+
+    const run = await interruptRun(/Starting a throwaway PostgreSQL server/, {
+      pathPrefix: launcherFolder,
+    });
 
     expect(run.interrupted).toBe(true);
     expect(run.left).toEqual([]);

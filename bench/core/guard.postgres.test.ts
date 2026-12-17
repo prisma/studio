@@ -9,6 +9,7 @@ import type { Sql } from "postgres";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { isBenchDependencyInstalled } from "./bench-dependencies";
+import { findBunBinary } from "./bun-binary";
 import {
   DISPOSABLE_DATABASE_COMMENT,
   NotDisposableDatabaseError,
@@ -21,9 +22,10 @@ import {
 } from "./postgres";
 
 const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
-const hasBun = spawnSync("bun", ["--version"]).status === 0;
+/** Bun itself, not a launcher that would die from Ctrl-C first (see findBunBinary). */
+const bun = findBunBinary();
 /** Ctrl-C reaches a process group, which only POSIX systems have. */
-const canSendCtrlC = hasBun && process.platform !== "win32";
+const canSendCtrlC = bun !== undefined && process.platform !== "win32";
 
 /** PostgreSQL uses System V shared memory on POSIX systems; `ipcs` lists it. */
 const canCheckSharedMemory =
@@ -179,7 +181,7 @@ describe.skipIf(!isBenchDependencyInstalled("embedded-postgres"))(
       const tmp = await mkdtemp(path.join(os.tmpdir(), "studio-bench-ctrl-c-"));
 
       try {
-        const child = spawn("bun", ["-e", script], {
+        const child = spawn(bun!, ["-e", script], {
           cwd: REPO_ROOT,
           detached: true,
           env: { ...process.env, TMPDIR: tmp, TEMP: tmp, TMP: tmp },

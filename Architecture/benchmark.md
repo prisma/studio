@@ -46,6 +46,17 @@ so a plain `pnpm install` gets none of them.
   skipped when the dependencies are missing, so `pnpm test` works without
   them. CI does not install them, so those tests only run where someone ran
   `pnpm bench:install`.
+- The Ctrl-C tests (`bench/core/guard.postgres.test.ts` and
+  `bench/data/interrupt.postgres.test.ts`) also need Bun, and are skipped
+  without it. They start the Bun binary itself, which they find by asking
+  `bun` for `process.execPath`. `bun` on the PATH can be a launcher that runs
+  Bun as a child process, such as npm's Node.js wrapper, a version manager's
+  shim or a shell script, and Ctrl-C ends such a launcher at once, while Bun
+  is still cleaning up. They need no particular Bun version, and none is
+  pinned: Bun 1.4.5 ignores a `.bun-version` file and `engines.bun`, so a pin
+  would not change which Bun runs. They have passed with
+  Bun 1.1.45 to 1.4.5 on macOS (arm64) and with 1.4.4 and 1.4.5 on Linux
+  (arm64, and `bench/data/interrupt.postgres.test.ts` also on x86_64).
 
 ## Results format v1
 
