@@ -19,6 +19,7 @@ This architecture governs:
 
 - [`ui/studio/views/sql/SqlView.tsx`](../ui/studio/views/sql/SqlView.tsx)
 - [`ui/studio/views/sql/sql-editor-config.ts`](../ui/studio/views/sql/sql-editor-config.ts)
+- [`ui/studio/views/sql/sql-autocompletion.ts`](../ui/studio/views/sql/sql-autocompletion.ts)
 - [`ui/studio/views/sql/sql-lint-source.ts`](../ui/studio/views/sql/sql-lint-source.ts)
 - [`data/sql-editor-schema.ts`](../data/sql-editor-schema.ts)
 - [`data/bff/bff-client.ts`](../data/bff/bff-client.ts)
@@ -40,6 +41,9 @@ This architecture governs:
   - `sqlite` -> `SQLite`
 - Completions MUST be derived from introspection metadata (no ad-hoc hardcoded schema lists).
 - Schema namespace normalization MUST be deterministic and versioned via `data/sql-editor-schema.ts`.
+- Every completion MUST carry Studio's kind as its `type` (`SqlCompletionKind` in `sql-editor-config.ts`): `toCodeMirrorSqlNamespace` builds schemas, tables and columns as self-tagged completions (`schema`, `table`, `column`), and `createSqlKeywordCompletion` is passed as `sql({ keywordCompletion })` so lang-sql's keywords, SQL types and built-ins become `keyword`, `sql-type` and `builtin`. lang-sql's own `"type"` is shared by schemas, tables and SQL types, so the UI MUST NOT infer a kind from it. Alias completions keep lang-sql's `constant` type and are read as `alias`.
+- Namespace names MUST be inserted exactly as lang-sql would insert them (quoted with the dialect's identifier quote unless they are plain identifiers), and a `.` inside a name MUST be escaped as `\.` so lang-sql does not read it as a schema separator.
+- The autocomplete list MUST be rendered by `sqlAutocompletion()` (`autocompletion({ icons: false, addToOptions })`) with basic setup's autocompletion turned off: a lucide icon per kind drawn as an SVG element, the column type as the completion `detail`, and the kind in words. It MUST NOT use CSS `content` glyphs or `data:`/`url()` images, which a host page's CSP may block.
 - `Mod+Enter` (`Cmd+Enter` on macOS / `Ctrl+Enter` on Windows/Linux) MUST execute SQL.
 - For multi-statement editor text, execution MUST target the top-level statement containing the cursor (not the entire document).
 
@@ -130,3 +134,4 @@ Changes to SQL editor intelligence MUST include tests covering:
 - MySQL and SQLite lint fallback diagnostics + multi-statement position mapping
 - one-active-request lint cancellation behavior
 - SQL view integration (run/cancel + read-only result grid) with CodeMirror present
+- the completion kind of every suggestion kind on each dialect, including a table versus a SQL type, and the icon and words rendered for each kind in a real browser

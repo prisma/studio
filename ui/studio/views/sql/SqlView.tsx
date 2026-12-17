@@ -30,8 +30,8 @@ import { TableHead, TableRow } from "../../../components/ui/table";
 import { useColumnPinning } from "../../../hooks/use-column-pinning";
 import { useIntrospection } from "../../../hooks/use-introspection";
 import { useNavigation } from "../../../hooks/use-navigation";
-import { isMacPlatform } from "../../../lib/platform";
 import { useUiState } from "../../../hooks/use-ui-state";
+import { isMacPlatform } from "../../../lib/platform";
 import type { CellProps } from "../../cell/Cell";
 import { Cell } from "../../cell/Cell";
 import { getCell } from "../../cell/get-cell";
@@ -51,8 +51,11 @@ import { SelectionExportMenu } from "../../grid/SelectionExportMenu";
 import { StudioHeader } from "../../StudioHeader";
 import type { ViewProps } from "../View";
 import { resolveAiSqlGeneration } from "./sql-ai-generation";
+import { sqlAutocompletion } from "./sql-autocompletion";
 import {
+  createSqlKeywordCompletion,
   getCodeMirrorDialect,
+  getSqlColumnTypeNames,
   toCodeMirrorSqlNamespace,
 } from "./sql-editor-config";
 import { createSqlEditorKeybindings } from "./sql-editor-keybindings";
@@ -589,16 +592,21 @@ export function SqlView(_props: ViewProps) {
       introspection,
     });
   }, [adapter.capabilities?.sqlDialect, activeSqlSchema, introspection]);
-  const sqlEditorNamespace = useMemo(() => {
-    return toCodeMirrorSqlNamespace(sqlEditorSchema.namespace);
-  }, [sqlEditorSchema.namespace]);
   const sqlEditorDialect = useMemo(() => {
     return getCodeMirrorDialect(sqlEditorSchema.dialect);
   }, [sqlEditorSchema.dialect]);
+  const sqlEditorNamespace = useMemo(() => {
+    return toCodeMirrorSqlNamespace(
+      sqlEditorSchema.namespace,
+      sqlEditorDialect,
+      getSqlColumnTypeNames(introspection),
+    );
+  }, [introspection, sqlEditorDialect, sqlEditorSchema.namespace]);
   const sqlLanguageExtension = useMemo(() => {
     return sql({
       defaultSchema: sqlEditorSchema.defaultSchema,
       dialect: sqlEditorDialect,
+      keywordCompletion: createSqlKeywordCompletion,
       schema: sqlEditorNamespace,
     });
   }, [sqlEditorDialect, sqlEditorNamespace, sqlEditorSchema.defaultSchema]);
@@ -633,6 +641,7 @@ export function SqlView(_props: ViewProps) {
   const sqlEditorExtensions = useMemo(() => {
     return [
       sqlLanguageExtension,
+      sqlAutocompletion(),
       EditorView.lineWrapping,
       Prec.highest(
         keymap.of(
@@ -1204,6 +1213,8 @@ export function SqlView(_props: ViewProps) {
         <CodeMirror
           aria-label="SQL editor"
           basicSetup={{
+            // sqlAutocompletion() in the extensions adds it with Studio's icons.
+            autocompletion: false,
             foldGutter: false,
           }}
           className="h-full [&_.cm-editor]:!border-0"
