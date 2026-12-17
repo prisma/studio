@@ -11,7 +11,7 @@ import type {
   AdapterIntrospectResult,
   SqlEditorDialect,
 } from "../../../../data/adapter";
-import { formatDatatypeName } from "../../../lib/datatype-display";
+import { describeColumnType } from "../../../lib/datatype-display";
 
 /**
  * What an SQL autocomplete suggestion is. Studio sets these as the
@@ -67,10 +67,12 @@ export function getSqlColumnTypeNames(
       const columns: Record<string, string> = {};
 
       for (const [columnName, column] of Object.entries(table.columns)) {
-        const typeName = formatDatatypeName(column.datatype);
+        // The same label as the grid's column header: the declared type, or
+        // a SQLite column's affinity when it has none. The header shows
+        // native types in lowercase and keeps the casing of user-defined
+        // types, such as a Postgres enum named `OrderStatus`.
+        const typeName = describeColumnType(column.datatype).label;
 
-        // The header shows native types in lowercase and keeps the casing of
-        // user-defined types, such as a Postgres enum named `OrderStatus`.
         columns[columnName] = column.datatype.isNative
           ? typeName.toLowerCase()
           : typeName;
@@ -134,27 +136,47 @@ export function toCodeMirrorSqlNamespace(
 }
 
 /**
- * Builds keyword, SQL type and built-in suggestions for `sql({
- * keywordCompletion })`, with the same ranking `@codemirror/lang-sql` uses.
+ * Returns the builder for keyword, SQL type and built-in suggestions that
+ * `sql({ keywordCompletion })` takes, with the ranking `@codemirror/lang-sql`
+ * uses.
+ *
+ * lang-sql calls every word that is not a keyword or a type a variable: the
+ * literals `true`, `false`, `null` and `unknown`, and a dialect's `builtin`
+ * words, which for MySQL and SQLite are command-line client commands. Its
+ * command list also overrides SQL keywords such as SQLite's `explain`, so a
+ * word only counts as a command when it is not a keyword of the dialect.
  */
-export function createSqlKeywordCompletion(
-  label: string,
-  type: string,
-): Completion {
-  return {
-    boost: -1,
-    label,
-    type: LANG_SQL_WORD_KINDS[type] ?? "keyword",
+export function createSqlKeywordCompleter(
+  dialect: SQLDialect,
+): (label: string, type: string) => Completion {
+  const keywords = splitWords(dialect.spec.keywords);
+
+  for (const keyword of SQL_KEYWORDS_MISSING_FROM_LANG_SQL.get(dialect) ?? []) {
+    keywords.add(keyword);
+  }
+  const commands = splitWords(dialect.spec.builtin);
+
+  return (label, type) => {
+    const word = label.toLowerCase();
+    const kind: SqlCompletionKind =
+      type === "type"
+        ? "sql-type"
+        : type === "variable" && commands.has(word) && !keywords.has(word)
+          ? "builtin"
+          : "keyword";
+
+    return { boost: -1, label, type: kind };
   };
 }
 
-const LANG_SQL_WORD_KINDS: Record<string, SqlCompletionKind> = {
-  keyword: "keyword",
-  type: "sql-type",
-  // lang-sql calls a dialect's `builtin` words variables. For MySQL and
-  // SQLite these are the command-line client's own commands.
-  variable: "builtin",
-};
+// SQL keywords that lang-sql only lists as client commands for a dialect.
+const SQL_KEYWORDS_MISSING_FROM_LANG_SQL = new Map<SQLDialect, string[]>([
+  [SQLite, ["explain"]],
+]);
+
+function splitWords(words: string | undefined): Set<string> {
+  return new Set((words ?? "").split(" ").filter(Boolean));
+}
 
 const SQL_COMPLETION_KINDS = new Set<string>([
   "alias",

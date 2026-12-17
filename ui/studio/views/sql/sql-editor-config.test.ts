@@ -15,7 +15,7 @@ import { EditorState } from "@codemirror/state";
 import { describe, expect, it } from "vitest";
 
 import {
-  createSqlKeywordCompletion,
+  createSqlKeywordCompleter,
   getCodeMirrorDialect,
   getSqlColumnTypeNames,
   getSqlCompletionKind,
@@ -55,7 +55,7 @@ function createState(args: {
       defaultSchema: args.defaultSchema,
       dialect: args.dialect,
       keywordCompletion: args.studioKeywords
-        ? createSqlKeywordCompletion
+        ? createSqlKeywordCompleter(args.dialect)
         : undefined,
       schema: args.schema,
     }),
@@ -185,7 +185,12 @@ describe("sql-editor-config", () => {
   it("names column types as the grid's column header does", () => {
     const column = (
       name: string,
-      datatype: { isNative: boolean; name: string; schema: string },
+      datatype: {
+        affinity?: string;
+        isNative: boolean;
+        name: string;
+        schema: string;
+      },
     ) => ({ datatype, name }) as never;
 
     expect(
@@ -211,6 +216,14 @@ describe("sql-editor-config", () => {
                     name: "IncidentStatus",
                     schema: "public",
                   }),
+                  // A SQLite column declared without a type: the header
+                  // shows its affinity.
+                  payload: column("payload", {
+                    affinity: "BLOB",
+                    isNative: true,
+                    name: "",
+                    schema: "main",
+                  }),
                 },
                 name: "incidents",
                 schema: "public",
@@ -223,6 +236,7 @@ describe("sql-editor-config", () => {
       public: {
         incidents: {
           id: "integer",
+          payload: "blob",
           quantity: "integer",
           status: "IncidentStatus",
         },
@@ -302,6 +316,36 @@ describe("sql-editor-config", () => {
     expect(kinds.get("prompt")).toEqual(["builtin"]);
   });
 
+  describe.each(DIALECTS)(
+    "SQL literals on $name",
+    ({ defaultSchema, dialect }) => {
+      it.each(["true", "false", "null", "unknown"])(
+        "marks %s as a keyword, not a command",
+        async (word) => {
+          const kinds = await kindsOf({
+            defaultSchema,
+            dialect,
+            doc: `select ${word.slice(0, -1)}`,
+          });
+
+          expect(kinds.get(word)).toEqual(["keyword"]);
+        },
+      );
+    },
+  );
+
+  it("marks a SQLite command that is also SQL as a keyword", async () => {
+    // `explain` is in both lang-sql's SQLite keywords and its sqlite3 client
+    // commands (`.explain`); in the editor it is SQL.
+    const kinds = await kindsOf({
+      defaultSchema: "main",
+      dialect: SQLite,
+      doc: "explai",
+    });
+
+    expect(kinds.get("explain")).toEqual(["keyword"]);
+  });
+
   it("marks a schema named after a keyword apart from the keyword", async () => {
     const state = createState({
       defaultSchema: "public",
@@ -318,8 +362,8 @@ describe("sql-editor-config", () => {
     expect(publicKinds).toEqual(["keyword", "schema"]);
   });
 
-  it("keeps lang-sql's ranking of keywords below schema names", () => {
-    expect(createSqlKeywordCompletion("select", "keyword")).toEqual({
+  it("gives keyword suggestions lang-sql's boost of -1", () => {
+    expect(createSqlKeywordCompleter(PostgreSQL)("select", "keyword")).toEqual({
       boost: -1,
       label: "select",
       type: "keyword",

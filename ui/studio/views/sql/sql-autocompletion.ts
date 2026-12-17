@@ -94,14 +94,22 @@ const sqlAutocompletionTheme = EditorView.theme({
     overflow: "hidden",
     textOverflow: "ellipsis",
   },
+  // A column's type can be far longer than its name (SQLite accepts any
+  // declared type), so it gives way first, with an ellipsis, and never takes
+  // more than half the row from the name.
   ".cm-tooltip-autocomplete .cm-completionDetail": {
     color: "var(--foreground)",
-    flexShrink: "0",
+    flexShrink: "1",
     fontSize: "12px",
     fontStyle: "normal",
     marginLeft: "0",
+    maxWidth: "50%",
+    minWidth: "0",
     opacity: "0.75",
+    overflow: "hidden",
     paddingLeft: "24px",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
   },
   ".cm-studioCompletionKind": {
     color: "var(--muted-foreground)",

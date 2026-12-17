@@ -53,7 +53,7 @@ import type { ViewProps } from "../View";
 import { resolveAiSqlGeneration } from "./sql-ai-generation";
 import { sqlAutocompletion } from "./sql-autocompletion";
 import {
-  createSqlKeywordCompletion,
+  createSqlKeywordCompleter,
   getCodeMirrorDialect,
   getSqlColumnTypeNames,
   toCodeMirrorSqlNamespace,
@@ -606,7 +606,7 @@ export function SqlView(_props: ViewProps) {
     return sql({
       defaultSchema: sqlEditorSchema.defaultSchema,
       dialect: sqlEditorDialect,
-      keywordCompletion: createSqlKeywordCompletion,
+      keywordCompletion: createSqlKeywordCompleter(sqlEditorDialect),
       schema: sqlEditorNamespace,
     });
   }, [sqlEditorDialect, sqlEditorNamespace, sqlEditorSchema.defaultSchema]);

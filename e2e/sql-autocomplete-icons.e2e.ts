@@ -12,6 +12,11 @@
  *
  * First run on a new machine: `pnpm exec playwright install chromium`.
  */
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+
 import { type Browser, chromium, type Page } from "playwright";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
@@ -149,11 +154,15 @@ afterAll(async () => {
   await browser?.close();
 });
 
-async function openSqlView(url: string, scheme: Scheme): Promise<Page> {
+async function openSqlView(
+  url: string,
+  scheme: Scheme,
+  width = 1440,
+): Promise<Page> {
   // A new context has empty localStorage, so there is no saved SQL draft.
   const context = await browser.newContext({
     colorScheme: scheme,
-    viewport: { height: 900, width: 1440 },
+    viewport: { height: 900, width },
   });
   const nextPage = await context.newPage();
   page = nextPage;
@@ -179,44 +188,50 @@ async function typeInEmptyEditor(sqlPage: Page, text: string) {
   await sqlPage.locator(".cm-tooltip-autocomplete").waitFor();
 }
 
+// CodeMirror marks a list that no longer matches the typed text as disabled
+// until the new one is ready.
+const LIVE_LIST_ITEMS =
+  ".cm-tooltip-autocomplete:not(.cm-tooltip-autocomplete-disabled) li";
+
 /** What the list shows for the suggestion labelled `label`. */
 function readSuggestion(sqlPage: Page, label: string) {
-  return sqlPage.evaluate((wanted) => {
-    const items = [
-      ...document.querySelectorAll(".cm-tooltip-autocomplete li"),
-    ].filter(
-      (item) =>
-        item.querySelector(".cm-completionLabel")?.textContent === wanted &&
-        // `public` is also a keyword; read the database object.
-        item
-          .querySelector(".cm-studioCompletionIcon")
-          ?.getAttribute("data-completion-kind") !== "keyword",
-    );
-    const item =
-      items[0] ??
-      [...document.querySelectorAll(".cm-tooltip-autocomplete li")].find(
-        (candidate) =>
-          candidate.querySelector(".cm-completionLabel")?.textContent ===
-          wanted,
+  return sqlPage.evaluate(
+    ({ LIVE_LIST_ITEMS, wanted }) => {
+      const items = [...document.querySelectorAll(LIVE_LIST_ITEMS)].filter(
+        (item) =>
+          item.querySelector(".cm-completionLabel")?.textContent === wanted &&
+          // `public` is also a keyword; read the database object.
+          item
+            .querySelector(".cm-studioCompletionIcon")
+            ?.getAttribute("data-completion-kind") !== "keyword",
       );
+      const item =
+        items[0] ??
+        [...document.querySelectorAll(LIVE_LIST_ITEMS)].find(
+          (candidate) =>
+            candidate.querySelector(".cm-completionLabel")?.textContent ===
+            wanted,
+        );
 
-    if (!item) {
-      return null;
-    }
+      if (!item) {
+        return null;
+      }
 
-    const icon = item.querySelector(".cm-studioCompletionIcon");
-    const svg = icon?.querySelector("svg");
+      const icon = item.querySelector(".cm-studioCompletionIcon");
+      const svg = icon?.querySelector("svg");
 
-    return {
-      detail: item.querySelector(".cm-completionDetail")?.textContent,
-      drawing: svg?.innerHTML ?? null,
-      hasLetterGlyph: item.querySelector(".cm-completionIcon") !== null,
-      iconColor: icon ? getComputedStyle(icon).color : null,
-      iconHeight: svg?.getBoundingClientRect().height ?? 0,
-      kind: icon?.getAttribute("data-completion-kind") ?? null,
-      words: item.querySelector(".cm-studioCompletionKind")?.textContent,
-    };
-  }, label);
+      return {
+        detail: item.querySelector(".cm-completionDetail")?.textContent,
+        drawing: svg?.innerHTML ?? null,
+        hasLetterGlyph: item.querySelector(".cm-completionIcon") !== null,
+        iconColor: icon ? getComputedStyle(icon).color : null,
+        iconHeight: svg?.getBoundingClientRect().height ?? 0,
+        kind: icon?.getAttribute("data-completion-kind") ?? null,
+        words: item.querySelector(".cm-studioCompletionKind")?.textContent,
+      };
+    },
+    { LIVE_LIST_ITEMS, wanted: label },
+  );
 }
 
 describe.each(DATABASES)("SQL autocomplete on $name", (database) => {
@@ -252,21 +267,22 @@ describe.each(DATABASES)("SQL autocomplete on $name", (database) => {
           });
 
         for (const expected of scenario.suggestions) {
+          // The list can still be catching up with the last keystroke.
+          await expect
+            .poll(() => readSuggestion(sqlPage, expected.label), {
+              message: expected.label,
+            })
+            .toMatchObject({
+              hasLetterGlyph: false,
+              iconColor: mutedForeground,
+              kind: expected.kind,
+              words: expected.words,
+              ...(expected.detail ? { detail: expected.detail } : {}),
+            });
           const shown = await readSuggestion(sqlPage, expected.label);
 
-          expect(shown, expected.label).not.toBeNull();
-          expect(shown, expected.label).toMatchObject({
-            hasLetterGlyph: false,
-            iconColor: mutedForeground,
-            kind: expected.kind,
-            words: expected.words,
-          });
           expect(shown?.drawing, expected.label).toBeTruthy();
           expect(shown?.iconHeight, expected.label).toBe(14);
-
-          if (expected.detail) {
-            expect(shown?.detail, expected.label).toBe(expected.detail);
-          }
         }
       },
       60_000,
@@ -275,11 +291,17 @@ describe.each(DATABASES)("SQL autocomplete on $name", (database) => {
     it("draws a table and a SQL type with different icons", async () => {
       const sqlPage = await openSqlView(url, scheme);
       await typeInEmptyEditor(sqlPage, "de");
+      await expect
+        .poll(() => readSuggestion(sqlPage, "decimal"))
+        .toMatchObject({ kind: "sql-type" });
       const sqlType = await readSuggestion(sqlPage, "decimal");
       await typeInEmptyEditor(
         sqlPage,
         `select * from ${database.table.slice(0, 4)}`,
       );
+      await expect
+        .poll(() => readSuggestion(sqlPage, database.table))
+        .toMatchObject({ kind: "table" });
       const table = await readSuggestion(sqlPage, database.table);
 
       expect(sqlType?.drawing).toBeTruthy();
@@ -309,5 +331,69 @@ describe.each(DATABASES)("SQL autocomplete on $name", (database) => {
     expect(await sqlPage.locator(".cm-content").innerText()).toBe(
       `select * from ${database.table}`,
     );
+  }, 60_000);
+});
+
+describe("SQL autocomplete with a long column type", () => {
+  // SQLite accepts any declared type, and Postgres enum names run to 63
+  // characters, so a column's type can be far wider than its name.
+  const LONG_TYPE =
+    "order_fulfilment_status_from_the_legacy_warehouse_schema_v2";
+  let demo: RunningDemo | undefined;
+  let directory = "";
+
+  beforeAll(async () => {
+    directory = mkdtempSync(join(tmpdir(), "studio-long-type-"));
+    const file = join(directory, "long-type.db");
+    const database = new DatabaseSync(file);
+    database.exec(
+      `CREATE TABLE shipments (id integer PRIMARY KEY, status ${LONG_TYPE})`,
+    );
+    database.close();
+    demo = await startDemo(
+      { STUDIO_SQLITE_DEMO_DB: file },
+      { script: "demo:sqlite" },
+    );
+  }, DEMO_START_TIMEOUT_MS + 30_000);
+
+  afterAll(() => {
+    demo?.stop();
+    rmSync(directory, { force: true, recursive: true });
+  });
+
+  it("keeps the column name and the kind readable in a narrow window", async () => {
+    const sqlPage = await openSqlView(demo!.url, "light", 400);
+    await typeInEmptyEditor(sqlPage, "select shipments.");
+    await expect
+      .poll(() => readSuggestion(sqlPage, "status"))
+      .toMatchObject({ kind: "column", words: "Column" });
+
+    const row = await sqlPage.evaluate((selector) => {
+      const item = [...document.querySelectorAll(selector)].find(
+        (candidate) =>
+          candidate.querySelector(".cm-completionLabel")?.textContent ===
+          "status",
+      )!;
+      const box = (element: Element | null) => {
+        const rect = element!.getBoundingClientRect();
+        return {
+          clipped: element!.scrollWidth > element!.clientWidth,
+          left: rect.left,
+          right: rect.right,
+        };
+      };
+
+      return {
+        item: box(item),
+        kind: box(item.querySelector(".cm-studioCompletionKind")),
+        label: box(item.querySelector(".cm-completionLabel")),
+        type: box(item.querySelector(".cm-completionDetail")),
+      };
+    }, LIVE_LIST_ITEMS);
+
+    expect(row.label.clipped, "column name cut off").toBe(false);
+    expect(row.kind.clipped, "kind cut off").toBe(false);
+    expect(row.kind.right).toBeLessThanOrEqual(row.item.right);
+    expect(row.type.right).toBeLessThanOrEqual(row.kind.left);
   }, 60_000);
 });
