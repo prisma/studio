@@ -48,8 +48,9 @@ so a plain `pnpm install` gets none of them.
   `pnpm bench:install`.
 - Tests that need a real server (`*.postgres.test.ts` under `bench/`) are
   skipped when the dependencies are missing, so `pnpm test` works without
-  them. CI does not install them, so those tests only run where someone ran
-  `pnpm bench:install`.
+  them. The `ci` workflow does not install them; the `bench` workflow does
+  and runs them (see CI reporting job). Elsewhere they only run where someone
+  ran `pnpm bench:install`.
 - The Ctrl-C tests (in `bench/core/guard.postgres.test.ts` and
   `bench/data/interrupt.postgres.test.ts`) also need Bun, and are skipped
   without it and on Windows. They start the Bun binary itself, which they find by asking
@@ -97,7 +98,8 @@ targets read them): renaming one is a breaking change and bumps
   any change in it is worth a look.
 - `error` marks a scenario that failed (for example a search that hit its
   timeout). Its samples are the time until it failed.
-- `details` holds context that is not compared, such as EXPLAIN output.
+- `details` holds context, such as EXPLAIN output. Only
+  `details.planNodeTypes` is compared (see CI reporting job); the rest is not.
 
 `validateResults()` checks the schema plus the rules the schema cannot
 express: `startedAt` is a real time, dataset names and metric ids are unique,
