@@ -4,8 +4,10 @@
  * are a public contract (see Architecture/benchmark.md): renaming one is a
  * breaking change.
  */
+import type { Page } from "playwright";
+
 import type { BundleFile } from "../targets/types";
-import type { WindowResult } from "./probe";
+import type { Probe, WindowResult } from "./probe";
 import {
   type MetricSpec,
   openTable,
@@ -14,6 +16,7 @@ import {
   type RunValues,
   type Scenario,
   type ScenarioContext,
+  type UiTable,
   withPage,
 } from "./scenario";
 import { SCRIPT_START_TRACE_CATEGORIES, scriptStartMsFromTrace } from "./trace";
@@ -322,6 +325,109 @@ const openLargeValues: Scenario = {
   title: "Open a page of large text and JSON values from the sidebar",
 };
 
+/**
+ * Tables the sidebar scenarios open, by their key in `UiDatasets`. Each
+ * switch starts on the other table. `name` is the table's dataset name, as
+ * it appears in the scenario id.
+ */
+const SIDEBAR_OPEN_TABLES = [
+  { from: "big", key: "wide", name: "wide71", title: "the 71-column table" },
+  {
+    from: "wide",
+    key: "big",
+    name: "rows5m",
+    title: "the table with millions of rows",
+  },
+] as const;
+
+type SidebarOpenTable = (typeof SIDEBAR_OPEN_TABLES)[number];
+
+/** Waits until `table`'s first rows are shown and the page is quiet. */
+async function waitUntilShown(
+  context: ScenarioContext,
+  page: Page,
+  probe: Probe,
+  table: UiTable,
+): Promise<void> {
+  await page
+    .locator(context.driver.firstRowOf(table))
+    .waitFor({ timeout: SLOW_SETTLE.timeoutMs });
+  await probe.settle(SLOW_SETTLE);
+}
+
+/**
+ * Opening a table from the sidebar of a Studio that is already loaded, to
+ * the frame its first rows were painted in.
+ *
+ * Every run starts in a fresh browser context, so Studio's row cache starts
+ * empty. `cold` opens the other table first, then clicks this one: its
+ * rows have never been fetched. `warm` opens this table first, switches to
+ * the other one and comes back: the rows from the first visit are still
+ * cached (Studio keeps them for 5 minutes after the view closes, and never
+ * marks them stale; see Architecture/db-state.md). The scenario checks that
+ * the cold click fetched rows and that the warm one fetched none.
+ */
+function sidebarOpen(spec: SidebarOpenTable, cache: "cold" | "warm"): Scenario {
+  return {
+    dataset: (datasets) => datasets[spec.key].dataset,
+    id: `open.sidebar.${spec.name}.${cache}`,
+    metrics: [{ kind: "timing", name: "", unit: "ms" }, ...WINDOW_METRICS],
+    async run(context) {
+      const { driver } = context;
+      const table = context.datasets[spec.key];
+      const other = context.datasets[spec.from];
+      const firstRow = driver.firstRowOf(table);
+
+      return await withPage(context, async (page, probe) => {
+        if (cache === "warm") {
+          await driver.gotoTable(page, table);
+          await waitUntilShown(context, page, probe, table);
+          await pointAndClick(page, driver.sidebarTable(page, other));
+        } else {
+          await driver.gotoTable(page, other);
+        }
+        await waitUntilShown(context, page, probe, other);
+
+        // The person was working in the grid, so the pointer comes from
+        // there and crosses it on the way to the sidebar.
+        await pointAt(page, driver.cell(page, 2, 1));
+        await probe.settle();
+        expectState(
+          (await page.locator(firstRow).count()) === 0,
+          `${spec.name} is not shown before the click`,
+        );
+
+        await probe.begin();
+        // Waiting from before the click, so a table that is shown at once
+        // is timed from the frame it was painted in, not a frame later.
+        const painted = probe.waitForSelector(firstRow, SLOW_SETTLE.timeoutMs);
+        painted.catch(() => undefined);
+        await pointAndClick(page, driver.sidebarTable(page, table));
+        const shownAt = await painted;
+        await probe.settle(SLOW_SETTLE);
+        const result = await probe.end();
+        const [click] = clicks(result);
+
+        expectState(click !== undefined, "the sidebar link was clicked");
+        expectState(
+          cache === "cold"
+            ? result.dataRequests > 0
+            : result.dataRequests === 0,
+          cache === "cold"
+            ? "the first visit fetched rows"
+            : `the return showed cached rows (${result.dataRequests} data requests)`,
+        );
+
+        return { "": shownAt - click!.start, ...windowValues(result) };
+      });
+    },
+    title:
+      cache === "cold"
+        ? `Open ${spec.title} from the sidebar for the first time (cold row cache), to first rows painted`
+        : `Return to ${spec.title} from the sidebar (warm row cache), to first rows painted`,
+  };
+}
+
 const sidebarManyTables: Scenario = {
   dataset: (datasets) => datasets.manyTables.dataset,
   id: "sidebar.many-tables",
@@ -485,6 +591,10 @@ export function createScenarios(): Scenario[] {
     scroll("X"),
     scroll("Y"),
     openLargeValues,
+    ...SIDEBAR_OPEN_TABLES.flatMap((spec) => [
+      sidebarOpen(spec, "cold"),
+      sidebarOpen(spec, "warm"),
+    ]),
     sidebarManyTables,
     schemaManyTables,
   ];
