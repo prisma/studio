@@ -655,7 +655,9 @@ Revert to the published npm packages with `pnpm streams:use-npm`.
 - `pnpm demo:ppg:build` - bundle the demo server with `bun build`
 - `pnpm demo:ppg:bundle` - build and run the bundled demo server
 - `pnpm build:deploy` - build a self-contained Compute-ready demo artifact in `deploy/`
+- `pnpm bench` - run both benchmarks, `bench:data` and then `bench:ui`, with the same flags (`--scale 0.01` for a quick run; see `Architecture/benchmark.md`)
 - `pnpm bench:data` - time the queries Studio sends against a throwaway PostgreSQL server (`--scale 0.01` for a quick run; see `Architecture/benchmark.md`)
+- `pnpm bench:ui` - measure Studio's production build in headless Chromium against a throwaway PostgreSQL server (needs `pnpm exec playwright install chromium` once; see `Architecture/benchmark.md`)
 - `pnpm build` - build distributable package with `tsup`
 - `pnpm check:exports` - validate package export map/types
 - `pnpm streams:use-local` - build and install the sibling local Streams package without touching `pnpm-lock.yaml`

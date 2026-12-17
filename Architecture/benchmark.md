@@ -225,13 +225,22 @@ database, to create the `tpch` schema and the tables in `public`, and needs
 environment only; there is no command-line option for it. The benchmark
 refuses servers older than PostgreSQL 17, which added `EXPLAIN (SERIALIZE)`.
 
-`pnpm bench` is the same as `pnpm bench:data` for now. Options: `--scale`
-(default 1, from 0.01 to 10), `--warmup` (default 1), `--runs` (default 5),
-`--only <text>`, `--out <dir>` (default `bench-results/`). `--help` lists
-them. `--only` is checked before anything starts, but it only picks the
-scenarios to time: every dataset is still seeded. Below scale 0.01, TPC-H's
-generator repeats `partsupp` keys. Scales above 1 have not been run; DuckDB
-generates the TPC-H data in memory, so they need memory to match.
+`pnpm bench` runs every benchmark: `pnpm bench:data`, then `pnpm bench:ui`
+(see Browser benchmark), each with the flags `pnpm bench` was given. It
+doesn't start the browser benchmark when the query benchmark fails, and it
+fails when either fails. The browser benchmark needs Playwright's Chromium,
+installed once with `pnpm exec playwright install chromium`. Give
+`pnpm bench` only the flags both take: `--scale`, `--warmup`, `--runs` and
+`--out`. `--only` matches scenario ids, which differ between the two, so use
+it with `pnpm bench:data` or `pnpm bench:ui`.
+
+`pnpm bench:data` options: `--scale` (default 1, from 0.01 to 10),
+`--warmup` (default 1), `--runs` (default 5), `--only <text>`, `--out <dir>`
+(default `bench-results/`). `--help` lists them. `--only` is checked before
+anything starts, but it only picks the scenarios to time: every dataset is
+still seeded. Below scale 0.01, TPC-H's generator repeats `partsupp` keys.
+Scales above 1 have not been run; DuckDB generates the TPC-H data in memory,
+so they need memory to match.
 
 Ctrl-C stops the run and deletes the server's folder and the TPC-H CSV
 export, also while the server starts or the data is generated.
