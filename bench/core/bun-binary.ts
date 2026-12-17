@@ -27,17 +27,21 @@ export function findBunBinary(
 /**
  * Writes `bun` into `folder`: a launcher that runs `binary` as a child
  * process, as a Node.js script does. Ctrl-C ends it at once with the
- * signal, while Bun is still running.
+ * signal, while Bun is still running. Returns the path of a file the
+ * launcher creates each time it runs, so a test can check it was on the
+ * PATH and could run.
  */
 export async function writeBunLauncher(
   folder: string,
   binary: string,
-): Promise<void> {
+): Promise<string> {
   const script = path.join(folder, "bun-launcher.cjs");
+  const marker = path.join(folder, "launcher-ran");
   await writeFile(
     script,
     [
       'const { spawnSync } = require("node:child_process");',
+      `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "");`,
       `const run = spawnSync(${JSON.stringify(binary)}, process.argv.slice(2), { stdio: "inherit" });`,
       "process.exit(run.status ?? 1);",
       "",
@@ -50,6 +54,8 @@ export async function writeBunLauncher(
     `#!/bin/sh\nexec ${quoteForShell(process.execPath)} ${quoteForShell(script)} "$@"\n`,
     { mode: 0o755 },
   );
+
+  return marker;
 }
 
 function quoteForShell(value: string): string {

@@ -1,4 +1,5 @@
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 
@@ -66,6 +67,21 @@ describe.skipIf(!isBenchDependencyInstalled("@duckdb/node-api"))(
       };
     }
 
+    /**
+     * A repository on a local port nothing listens on: one the system just
+     * handed out and freed. DuckDB's download from it fails at once.
+     */
+    async function closedRepository(): Promise<string> {
+      const server = net.createServer();
+      await new Promise<void>((resolve) =>
+        server.listen(0, "127.0.0.1", resolve),
+      );
+      const { port } = server.address() as net.AddressInfo;
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+
+      return `http://127.0.0.1:${port}`;
+    }
+
     async function installError(
       duckdb: DuckDBConnection,
       log: (line: string) => void = () => {},
@@ -77,9 +93,8 @@ describe.skipIf(!isBenchDependencyInstalled("@duckdb/node-api"))(
     }
 
     it("names the repository DuckDB tried, and gives a command to install the extension by hand, when the download fails", async () => {
-      // Nothing listens on port 9 (discard), so the download fails at once.
-      const { duckdb, extensionFolder } =
-        await openDuckDB("http://127.0.0.1:9");
+      const repository = await closedRepository();
+      const { duckdb, extensionFolder } = await openDuckDB(repository);
       const file = path.join(extensionFolder, "tpch.duckdb_extension");
       const target = path.relative(
         path.dirname(path.dirname(extensionFolder)),
@@ -90,21 +105,25 @@ describe.skipIf(!isBenchDependencyInstalled("@duckdb/node-api"))(
 
       expect(lines?.slice(0, 4)).toEqual([
         "Could not install DuckDB's tpch extension, which generates the TPC-H data.",
-        "DuckDB downloads it from http://127.0.0.1:9 over plain HTTP, not HTTPS, so it needs HTTP access to that host.",
+        `DuckDB downloads it from ${repository} over plain HTTP, not HTTPS, so it needs HTTP access to that host.`,
         "Without that access, download it over HTTPS and save it where DuckDB looks for it. DuckDB checks its signature when it loads it:",
-        `  mkdir -p '${extensionFolder}' && curl -fsSL -o '${file}.gz' 'https://127.0.0.1:9/${target}/tpch.duckdb_extension.gz' && gunzip -f '${file}.gz'`,
+        `  mkdir -p '${extensionFolder}' && curl -fsSL -o '${file}.gz' '${repository.replace("http:", "https:")}/${target}/tpch.duckdb_extension.gz' && gunzip -f '${file}.gz'`,
       ]);
       expect(lines?.[4]).toMatch(
-        /^DuckDB's error: .*Failed to download extension "tpch" at URL "http:\/\/127\.0\.0\.1:9\/.*$/,
+        new RegExp(
+          `^DuckDB's error: .*Failed to download extension "tpch" at URL "${repository}/`,
+        ),
       );
       expect(lines).toHaveLength(5);
     });
 
-    it.skipIf(process.getuid?.() === 0)(
+    // Root writes into a read-only folder, and Windows ignores its mode.
+    it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
       "doesn't blame HTTP when the install fails for another reason",
       async () => {
-        const { duckdb, extensionDirectory } =
-          await openDuckDB("http://127.0.0.1:9");
+        const { duckdb, extensionDirectory } = await openDuckDB(
+          await closedRepository(),
+        );
         // DuckDB can't create its folders in a read-only extension folder.
         await chmod(extensionDirectory, 0o500);
 
@@ -119,7 +138,7 @@ describe.skipIf(!isBenchDependencyInstalled("@duckdb/node-api"))(
     );
 
     it("says before downloading that it downloads over plain HTTP", async () => {
-      const { duckdb } = await openDuckDB("http://127.0.0.1:9");
+      const { duckdb } = await openDuckDB(await closedRepository());
       const logged: string[] = [];
 
       await installError(duckdb, (line) => logged.push(line));
@@ -130,8 +149,9 @@ describe.skipIf(!isBenchDependencyInstalled("@duckdb/node-api"))(
     });
 
     it("neither downloads nor logs when the extension is already installed", async () => {
-      const { duckdb, extensionFolder } =
-        await openDuckDB("http://127.0.0.1:9");
+      const { duckdb, extensionFolder } = await openDuckDB(
+        await closedRepository(),
+      );
       await mkdir(extensionFolder, { recursive: true });
       await writeFile(path.join(extensionFolder, "tpch.duckdb_extension"), "");
       const logged: string[] = [];

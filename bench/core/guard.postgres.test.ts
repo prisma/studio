@@ -279,7 +279,10 @@ describe.skipIf(!isBenchDependencyInstalled("embedded-postgres"))(
         );
 
         try {
-          await writeBunLauncher(launcherFolder, findBunBinary()!);
+          const launcherRan = await writeBunLauncher(
+            launcherFolder,
+            findBunBinary()!,
+          );
 
           expect(
             await foldersLeftAfterCtrlC(
@@ -287,6 +290,9 @@ describe.skipIf(!isBenchDependencyInstalled("embedded-postgres"))(
               { pathPrefix: launcherFolder },
             ),
           ).toEqual([]);
+          // It answered the question for Bun's binary, so it was first on
+          // the PATH and could run.
+          expect(existsSync(launcherRan)).toBe(true);
         } finally {
           await rm(launcherFolder, { force: true, recursive: true });
         }

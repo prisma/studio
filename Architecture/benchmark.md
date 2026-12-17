@@ -46,9 +46,9 @@ so a plain `pnpm install` gets none of them.
   skipped when the dependencies are missing, so `pnpm test` works without
   them. CI does not install them, so those tests only run where someone ran
   `pnpm bench:install`.
-- The Ctrl-C tests (`bench/core/guard.postgres.test.ts` and
+- The Ctrl-C tests (in `bench/core/guard.postgres.test.ts` and
   `bench/data/interrupt.postgres.test.ts`) also need Bun, and are skipped
-  without it. They start the Bun binary itself, which they find by asking
+  without it and on Windows. They start the Bun binary itself, which they find by asking
   `bun` for `process.execPath`. `bun` on the PATH can be a launcher that runs
   Bun as a child process, such as a version manager's shim or a Node.js or
   shell script. Ctrl-C reaches the launcher too, and some launchers then end
@@ -291,7 +291,7 @@ over plain HTTP. Without HTTP access, it stops with an error that gives a
 command to download the file over HTTPS and save it where DuckDB looks for
 it; DuckDB then uses it without downloading anything. A network that refuses
 the connection fails at once, but one that drops the traffic keeps DuckDB
-waiting about two minutes before it gives up.
+waiting for minutes before it gives up (4 minutes in a test on Linux).
 
 ### Scenarios
 

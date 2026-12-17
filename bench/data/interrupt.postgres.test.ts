@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -177,12 +178,19 @@ describe.skipIf(
       path.join(os.tmpdir(), "studio-bench-ctrl-c-"),
     );
     folders.push(launcherFolder);
-    await writeBunLauncher(launcherFolder, findBunBinary()!);
+    const launcherRan = await writeBunLauncher(
+      launcherFolder,
+      findBunBinary()!,
+    );
 
     const run = await interruptRun(/Starting a throwaway PostgreSQL server/, {
       pathPrefix: launcherFolder,
     });
 
+    // The launcher answered the test's question for Bun's binary, so it was
+    // first on the PATH and could run (a temporary folder mounted noexec
+    // would skip it).
+    expect(existsSync(launcherRan)).toBe(true);
     expect(run.left).toEqual([]);
     expect(run.exit).toEqual({ code: 130, signal: null });
   }, 120_000);
