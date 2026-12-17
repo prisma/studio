@@ -562,6 +562,11 @@ from a flag (see Credentials).
    Each run has a 10-minute limit: a run that hangs, for example because
    Studio's main thread never yields, fails its scenario, its pages are
    closed, and the benchmark goes on with the next scenario.
+   The page opts out of the usage event Studio sends to Prisma when it
+   opens (`CHECKPOINT_DISABLE=1`, see README), so a run sends nothing to
+   Prisma and no outside request lands in a measured window. The heavy
+   test `bench/ui/run.postgres.test.ts` checks that no scenario's page
+   contacts any host but the benchmark's.
 
 ### What is measured (`bench/ui/probe.ts`)
 

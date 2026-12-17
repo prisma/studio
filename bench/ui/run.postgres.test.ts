@@ -10,6 +10,7 @@ import { isBenchDependencyInstalled } from "../core/bench-dependencies";
 import type { BenchResults } from "../core/format";
 import { openBenchDatabase } from "../core/postgres";
 import { validateResults } from "../core/validate";
+import { createLocalTarget } from "../targets/local/index";
 import { parseUiBenchArgs, runUiBench } from "./run";
 import { createScenarios } from "./scenarios";
 
@@ -34,11 +35,12 @@ describe.skipIf(!canRun)("pnpm bench:ui on PostgreSQL", () => {
     }
   });
 
-  it("runs every scenario against the production build and writes valid results without credentials", async () => {
+  it("runs every scenario against the production build, contacts no other host, and writes valid results without credentials", async () => {
     const out = await mkdtemp(join(tmpdir(), "bench-ui-results-"));
     folders.push(out);
     const lines: string[] = [];
     const secrets: string[] = [];
+    const hosts = new Set<string>();
 
     const code = await runUiBench(
       parseUiBenchArgs([
@@ -52,6 +54,28 @@ describe.skipIf(!canRun)("pnpm bench:ui on PostgreSQL", () => {
         out,
       ]),
       {
+        // Records the host of every request a scenario's page makes.
+        createTarget(options) {
+          const target = createLocalTarget(options);
+
+          return {
+            ...target,
+            async start(startOptions) {
+              const session = await target.start(startOptions);
+
+              return {
+                ...session,
+                async newContext(browser) {
+                  const context = await session.newContext(browser);
+                  context.on("request", (request) => {
+                    hosts.add(new URL(request.url()).host);
+                  });
+                  return context;
+                },
+              };
+            },
+          };
+        },
         async openDatabase(options) {
           const database = await openBenchDatabase(options);
           secrets.push(...database.secrets);
@@ -66,6 +90,10 @@ describe.skipIf(!canRun)("pnpm bench:ui on PostgreSQL", () => {
     const failed = results.metrics.filter((metric) => metric.error);
 
     expect(failed).toEqual([]);
+    // Only the benchmark host: nothing leaves the machine during a run.
+    expect([...hosts].filter((host) => !host.startsWith("127.0.0.1:"))).toEqual(
+      [],
+    );
     expect(code).toBe(0);
     expect(validateResults(results).valid).toBe(true);
     expect(new Set(results.metrics.map((metric) => metric.scenario))).toEqual(
