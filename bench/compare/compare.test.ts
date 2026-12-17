@@ -6,7 +6,12 @@ import { fileURLToPath } from "node:url";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { compareMetric, compareRuns, type Comparison } from "./compare.ts";
+import {
+  compareMetric,
+  compareRuns,
+  type Comparison,
+  DEFAULT_TOLERANCE,
+} from "./compare.ts";
 import { loadResults, main } from "./main.ts";
 import { format, renderMarkdown } from "./markdown.ts";
 import { type Metric, parseResultsFile, type ResultsFile } from "./results.ts";
@@ -68,6 +73,34 @@ describe("compareMetric", () => {
       tolerance,
     );
     expect(result.status).toBe(expected);
+  });
+
+  // Improvements mirror regressions: faster by the same factor, not by the
+  // same share of the baseline, which past 100 % no time could reach.
+  it.each([
+    ["2.5 times slower", 100, 250, "regression"],
+    ["2.3 times slower", 100, 230, "unchanged"],
+    ["2.5 times faster", 100, 40, "improvement"],
+    ["2.3 times faster", 100, 43.5, "unchanged"],
+    ["5 times faster and 8 ms", 10, 2, "improvement"],
+    ["6 times faster but only 5 ms", 6, 1, "unchanged"],
+  ])("timing %s at the default tolerance", (_, before, after, expected) => {
+    const result = compareMetric(
+      metric({ median: before }),
+      metric({ median: after }),
+      DEFAULT_TOLERANCE,
+    );
+    expect(result.status).toBe(expected);
+  });
+
+  it("reports how much faster a timing could get and stay unchanged", () => {
+    const result = compareMetric(
+      metric({ median: 120 }),
+      metric({ median: 40 }),
+      DEFAULT_TOLERANCE,
+    );
+    expect(result).toMatchObject({ status: "improvement", delta: -80 });
+    expect(result.allowed).toBeCloseTo(70, 9);
   });
 
   it.each([
@@ -228,7 +261,7 @@ describe("compareRuns", () => {
     expect(markdown).toContain(
       "Local comparison: both runs come from the same machine (Linux 6.11, AMD EPYC 7763 64-Core Processor x4, 16000 MB, PostgreSQL 17.7), not from CI.",
     );
-    expect(markdown).not.toContain("This job never fails the pull request.");
+    expect(markdown).not.toContain("Nothing flagged here fails this job.");
   });
 
   it.each([
@@ -429,10 +462,10 @@ describe("renderMarkdown", () => {
   it("says on CI that plans and deterministic metrics are the main signal", () => {
     const markdown = renderMarkdown(compareRuns([baseline], [baseline]));
     expect(markdown).toContain(
-      "Plan changes and deterministic changes are the main signal.",
+      "Nothing flagged here fails this job. Plan changes and deterministic changes are the main signal.",
     );
     expect(markdown).toContain(
-      "Timings are lower-is-better and only a rough check: one is flagged when its median moves by more than 140 % of the baseline (2.4×) and by more than 7 ms, because the same code can take about twice as long on another CI runner.",
+      "Timings are lower-is-better and only a rough check: one is flagged when its median is more than 2.4× the baseline's or less than 1/2.4 of it (a tolerance of 140 %), and moves by more than 7 ms, because the same code can take about twice as long on another CI runner.",
     );
   });
 
@@ -449,7 +482,7 @@ describe("renderMarkdown", () => {
       absolute: 2,
     });
     expect(renderMarkdown(comparison)).toContain(
-      "by more than 7 % of the baseline (1.07×) and by more than 2 ms",
+      "more than 1.07× the baseline's or less than 1/1.07 of it (a tolerance of 7 %), and moves by more than 2 ms",
     );
   });
 

@@ -1,9 +1,10 @@
 // Compares two results files metric by metric. Deterministic metrics (rows,
 // bytes, counts) are flagged as changed on any difference, in either direction,
 // and so is a query plan whose node types differ from the baseline's.
-// Timings are lower-is-better and flagged only when the median moves by more
-// than the larger of a relative tolerance and an absolute floor, so
-// sub-millisecond noise on tiny numbers never flaps.
+// Timings are lower-is-better and flagged only when the median grows past
+// (1 + relative) times the baseline's or shrinks below 1 / (1 + relative) of
+// it, and moves by more than an absolute floor, so sub-millisecond noise on
+// tiny numbers never flaps.
 //
 // CI results are compared only with a CI baseline. Two local results files are
 // compared only when they come from the same environment (OS, CPU, memory,
@@ -72,7 +73,7 @@ export interface MetricComparison {
   current: { median: number; p95: number } | null;
   /** current median minus baseline median. */
   delta: number | null;
-  /** Largest change that is still "unchanged". */
+  /** Largest change in the direction of `delta` that is still "unchanged". */
   allowed: number | null;
   /** Why the current run of this scenario failed. */
   error?: string;
@@ -239,8 +240,14 @@ export function compareMetric(
     const status = delta === 0 ? "unchanged" : "changed";
     return { ...result, status, delta, allowed: 0 };
   }
+  // A regression is a median more than (1 + relative) times the baseline's,
+  // an improvement one less than 1 / (1 + relative) of it: the same factor
+  // both ways. A share of the baseline would make an improvement unreachable
+  // once the tolerance passes 100 %.
   const allowed = Math.max(
-    tolerance.relative * usable.median,
+    delta >= 0
+      ? tolerance.relative * usable.median
+      : usable.median - usable.median / (1 + tolerance.relative),
     tolerance.absolute,
   );
   const status =

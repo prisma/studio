@@ -715,8 +715,8 @@ triggers. It compares the query benchmark with the baseline in
 now (PRS-2017). Its `bench (report only)` check writes the comparison to the job
 summary and never fails because of what it flags; see
 [Architecture/benchmark.md](Architecture/benchmark.md). It also runs the
-benchmark's real-server and Chromium tests, which `pnpm test` skips, and fails
-when one fails.
+benchmark's real-server and Chromium tests, which the `ci` workflow doesn't
+install, and fails when one fails.
 
 ## Compute Preview Deploys
 

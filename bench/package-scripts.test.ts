@@ -38,7 +38,8 @@ const FAKE_PNPM = [
   "",
 ].join("\n");
 
-describe("pnpm bench", () => {
+// `pnpm bench` runs through `sh`, and the stand-in is a shell script.
+describe.skipIf(process.platform === "win32")("pnpm bench", () => {
   let dir: string | undefined;
 
   afterEach(() => {

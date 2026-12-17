@@ -1,7 +1,8 @@
 /**
  * UI performance budgets. A metric over its budget is flagged in the summary
  * and in the results file (`details.budget`). Flags never fail the run: the
- * benchmark reports, and the CI job (part 3) decides what to do with it.
+ * benchmark reports them. The CI job (`.github/workflows/bench.yml`) shows
+ * them in its log, not in its job summary.
  */
 import type { BenchMetric } from "../core/format";
 

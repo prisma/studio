@@ -32,7 +32,9 @@ jobs:
     # doesn't show up as a change in the timings. The image still gets weekly
     # updates; the summary warns when the CPU differs from the baseline's.
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # Above the steps' own limits below, so a hung step fails on its own and
+    # the summary and upload still run: a job that times out runs no step.
+    timeout-minutes: 35
     services:
       # Real PostgreSQL, pinned by digest because the `17` tag is rebuilt in place.
       postgres:
@@ -120,8 +122,12 @@ jobs:
       # install the bench package or Chromium, so they run only here. The heavy
       # tests (STUDIO_INCLUDE_HEAVY_LOCAL_TESTS) stay off: they build Studio
       # again, and the browser benchmark below runs every scenario anyway.
-      # These check correctness, not timings, so a failure fails the job.
+      # These check correctness, not timings, so a failure fails the job. Some
+      # run Studio's code, so a pull request can make them fail; the
+      # benchmarks below still run, so the summary shows what changed.
       - name: Run the benchmark's real-server tests
+        id: tests
+        timeout-minutes: 5
         run: pnpm vitest run --project bench
 
       # Scale 0.01 is the CI size of every dataset. The URL reaches the harness
@@ -129,6 +135,8 @@ jobs:
       # file), but the check below would catch the harness writing it out.
       - name: Run the data benchmark
         id: data
+        if: ${{ !cancelled() && (steps.tests.outcome == 'success' || steps.tests.outcome == 'failure') }}
+        timeout-minutes: 5
         env:
           STUDIO_BENCH_DATABASE_URL: postgres://bench:${{ env.DB_PASSWORD }}@127.0.0.1:5432/studio_bench
         run: pnpm bench:data --scale 0.01
@@ -136,14 +144,27 @@ jobs:
       # Builds Studio for production, as the publish workflow does, and measures
       # it in headless Chromium on the same database. It also runs when the
       # data benchmark failed, so one broken suite doesn't hide the other.
+      # `bench:ui` exits with 1 when a scenario failed, after writing its
+      # results: like a failed query scenario, that shows as failed in the
+      # summary and doesn't fail the step. Without a results file, it does.
+      # It takes 8.5 to 11 minutes.
       - name: Run the browser benchmark
         if: ${{ !cancelled() && (steps.data.outcome == 'success' || steps.data.outcome == 'failure') }}
+        timeout-minutes: 20
         env:
           STUDIO_BENCH_DATABASE_URL: postgres://bench:${{ env.DB_PASSWORD }}@127.0.0.1:5432/studio_bench
-        run: pnpm bench:ui --scale 0.01
+        run: |
+          status=0
+          pnpm bench:ui --scale 0.01 || status=$?
+          if [ "$status" -ne 0 ] && compgen -G 'bench-results/ui-*.json' > /dev/null; then
+            echo "A browser scenario failed. The job summary lists it."
+            exit 0
+          fi
+          exit "$status"
 
-      # Runs before anything prints or uploads the results, also after a failed
-      # benchmark. Symbolic links are refused because the upload follows them.
+      # Runs before the results reach the job summary or the artifact, also
+      # after a failed benchmark. Symbolic links are refused because the upload
+      # follows them.
       - name: Check the results carry no credentials
         id: credentials
         if: ${{ !cancelled() }}

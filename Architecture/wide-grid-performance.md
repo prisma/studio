@@ -68,8 +68,10 @@ Expected impact: prevents future regressions.
 Status: both sides exist. `pnpm bench:data` (see `benchmark.md`) times
 the queries the table view sends on large and wide tables against a real
 PostgreSQL server, and `pnpm bench:ui` measures the grid in a production
-build with the budgets above. Both write versioned results files. Still to
-come: the CI job that compares results against a baseline (PRS-1727).
+build with the budgets above. Both write versioned results files. The
+`bench` workflow runs both on every pull request and compares the query
+benchmark with a committed baseline (see "CI reporting job" in
+`benchmark.md`). Comparing the browser benchmark in CI is PRS-2017.
 
 ## Column Virtualization Update Model (implemented)
 
