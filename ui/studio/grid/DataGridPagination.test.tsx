@@ -556,7 +556,7 @@ describe("DataGridPagination", () => {
     container.remove();
   });
 
-  it("disables the grouped page controls when infinite scroll is enabled", () => {
+  it("hides the page controls when infinite scroll is enabled", () => {
     const container = document.createElement("div");
     document.body.appendChild(container);
     const root = createRoot(container);
@@ -569,40 +569,37 @@ describe("DataGridPagination", () => {
           infiniteScrollEnabled
           onInfiniteScrollEnabledChange={onInfiniteScrollEnabledChange}
           table={table}
+          totalRowCount={120}
           variant="numeric"
         />,
       );
     });
 
-    const group = container.querySelector(
-      '[role="group"][aria-label="Pagination"]',
-    );
-    const pageInput = container.querySelector(
-      'input[aria-label="Page number"]',
-    );
-    const pageSizeButton = container.querySelector(
-      'button[aria-label="Rows per page"]',
-    );
     const infiniteScrollSwitch = container.querySelector(
       '[role="switch"][aria-label="Infinite scroll"]',
     );
-
-    if (!(pageInput instanceof HTMLInputElement)) {
-      throw new Error("Could not find page number input");
-    }
-
-    if (!(pageSizeButton instanceof HTMLButtonElement)) {
-      throw new Error("Could not find rows per page button");
-    }
 
     if (!(infiniteScrollSwitch instanceof HTMLElement)) {
       throw new Error("Could not find infinite scroll switch");
     }
 
-    expect(group).not.toBeNull();
-    expect(pageInput.readOnly).toBe(true);
-    expect(pageSizeButton.disabled).toBe(true);
+    expect(
+      container.querySelector('[role="group"][aria-label="Pagination"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('input[aria-label="Page number"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('button[aria-label="Rows per page"]'),
+    ).toBeNull();
+    expect(
+      container.querySelectorAll('button[aria-label^="Go to "]'),
+    ).toHaveLength(0);
     expect(infiniteScrollSwitch.getAttribute("aria-checked")).toBe("true");
+    expect(
+      container.querySelector('[data-testid="data-grid-row-count"]')
+        ?.textContent,
+    ).toBe("120 rows");
 
     act(() => {
       infiniteScrollSwitch.dispatchEvent(

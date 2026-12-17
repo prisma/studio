@@ -30,7 +30,7 @@ It deliberately excludes:
 - Closest standard ShadCN alternative:
   - `Pagination`
 - Why it stays non-standard:
-  - Studio needs a dense table-footer control that combines icon pagination, an editable page input, a preset rows-per-page dropdown, and an infinite-scroll toggle in one inline cluster.
+  - Studio needs a dense table-footer control that combines an infinite-scroll toggle, icon pagination, an editable page input, and a preset rows-per-page dropdown in one inline cluster. The toggle comes first; with infinite scroll on, it is the only control left in the cluster. When the cluster wraps in a narrow footer, the page controls wrap above the toggle so the toggle keeps its position.
   - The stock ShadCN `Pagination` component is page-link oriented and does not support this table-specific control model.
 - Required internals:
   - `Button`, `Input`, `DropdownMenu`, `Switch`, `Label`

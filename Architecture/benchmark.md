@@ -1,0 +1,507 @@
+# Benchmark Architecture
+
+This document is normative for Studio's performance benchmark: how it is
+laid out, what a results file contains and how the harness keeps real data
+safe.
+
+## Why it exists
+
+Table-speed fixes need numbers that can be repeated: the same queries, on the
+same data, timed the same way, before and after a change. The benchmark gives
+every suite one results format, one set of statistics and one guard, so a
+query run, a browser run and a CI comparison all read and write the same
+files.
+
+## Layout
+
+| Folder | What it holds |
+| --- | --- |
+| `bench/core` | Results format, statistics, environment capture, secret redaction, the database guard, the embedded PostgreSQL server, the summary printer and the results writer. Shared by every suite. |
+| `bench/datasets` | Generates and seeds the datasets (see Query benchmark). |
+| `bench/data` | The query benchmark: scenarios, measuring, EXPLAIN and the `pnpm bench:data` runner. |
+| `bench/package.json` | A private package for the heavy dependencies (see below). Never published. |
+| `bench/targets` | Where Studio runs during a browser benchmark: the target interface and the local production-build target (see Benchmark targets). |
+
+Suites add their own folders next to `bench/core` and their own sections
+below.
+
+The benchmark is not part of the published package: `package.json` `files`
+lists only `dist` and `NOTICE`, and nothing under `ui/`, `data/` or `lib/`
+imports `bench/`.
+
+## Heavy dependencies
+
+Dependencies only the benchmark needs, `embedded-postgres` (PostgreSQL server
+binaries, about 310 MB on an arm64 Mac) and DuckDB (about 68 MB, generates the
+TPC-H data), live in the private package
+`bench/package.json` with its own lockfile, not in the root `package.json`,
+so a plain `pnpm install` gets none of them.
+
+- `pnpm bench:install` installs them into `bench/node_modules`
+  (`--frozen-lockfile`, so CI and every machine get the same versions).
+  `pnpm bench:data` runs it first, so the first run installs them.
+- `bench/core/bench-dependencies.ts` loads them at run time. When they are
+  missing it throws `BenchDependenciesMissingError`, which says to run
+  `pnpm bench:install`.
+- Tests that need a real server (`*.postgres.test.ts` under `bench/`) are
+  skipped when the dependencies are missing, so `pnpm test` works without
+  them. CI does not install them, so those tests only run where someone ran
+  `pnpm bench:install`.
+- The Ctrl-C tests (in `bench/core/guard.postgres.test.ts` and
+  `bench/data/interrupt.postgres.test.ts`) also need Bun, and are skipped
+  without it and on Windows. They start the Bun binary itself, which they find by asking
+  `bun` for `process.execPath`. `bun` on the PATH can be a launcher that runs
+  Bun as a child process, such as a version manager's shim or a Node.js or
+  shell script. Ctrl-C reaches the launcher too, and some launchers then end
+  with the signal instead of Bun's exit code 130, such as a Node.js script or
+  a `/bin/sh` script under dash (Ubuntu's `/bin/sh`). They need no
+  particular Bun version, and none is pinned. Bun itself ignores a
+  `.bun-version` file and `engines.bun` (checked with 1.4.5); only tools that
+  install Bun, such as version managers, read a version file. The tests have
+  passed with Bun 1.1.45, 1.2.23, 1.3.14, 1.4.0, 1.4.4 and 1.4.5 on macOS
+  (arm64), and with 1.4.4 and 1.4.5 on Linux (arm64). The x86_64 Linux builds
+  of 1.4.4 and 1.4.5 passed `bench/data/interrupt.postgres.test.ts`, run under
+  Rosetta in an arm64 Linux VM.
+
+## Results format v1
+
+`bench/core/results.schema.json` (JSON Schema 2020-12) is the source of
+truth; `bench/core/format.ts` mirrors it as types. A results file has:
+
+- `schemaVersion: 1` and `suite` (`data` or `ui`).
+- `target`: what was measured (`local`, `console` or `supabase`) and a label.
+- `studio`: package version and git commit (`-dirty` when tracked files had
+  local changes).
+- `environment`: OS, CPU model and count, memory in MB (10^6 bytes), Node and
+  Bun versions, PostgreSQL and browser versions when used, whether it ran in
+  CI and on which runner.
+- `datasets[]`: name, rows, tables, scale and source of each dataset.
+- `startedAt` (ISO 8601 UTC) and `config` (warmup and measured runs).
+- `metrics[]`: one entry per measurement.
+
+Each metric has a stable dotted `id` that starts with the suite, for example
+`data.page.first.rows5m`. Ids are a public contract (the dashboard and other
+targets read them): renaming one is a breaking change and bumps
+`schemaVersion`.
+
+- `kind: "timing"` metrics vary from run to run. They carry every measured
+  `sample` plus `median`, `p95`, `min` and `max`, always in `ms`.
+- `kind: "deterministic"` metrics (rows, bytes, query counts, buffers) should
+  be the same on every run of the same code and data, so any change is a real
+  change. One that belongs to a timing metric uses its id plus one segment,
+  for example `data.page.first.rows5m.bytes`.
+- A lower timing is better. A deterministic metric has no better direction:
+  any change in it is worth a look.
+- `error` marks a scenario that failed (for example a search that hit its
+  timeout). Its samples are the time until it failed.
+- `details` holds context that is not compared, such as EXPLAIN output.
+
+`validateResults()` checks the schema plus the rules the schema cannot
+express: `startedAt` is a real time, dataset names and metric ids are unique,
+ids start with the file's suite, a metric's `dataset` names a listed dataset,
+timing metrics are in ms, `min` and `max` are the smallest and largest sample,
+`median` and `p95` lie between them, and `p95` is not below the median. The
+number of samples is not checked against `measuredRuns`: a suite may record
+fewer, for example when a run fails. Errors name the field, for example
+`/environment must NOT have additional properties: hostname`.
+
+## Statistics
+
+`measureRuns()` runs a scenario strictly one at a time: warmup runs first,
+which are discarded, then the measured runs. `summarizeSamples()` reports the
+median, the p95 (nearest rank: the smallest sample with at least 95 % of
+samples at or below it) and the min and max. With fewer than 20 runs the p95
+is the slowest run.
+
+## Database guard
+
+The harness drops and creates tables, so it refuses any database it did not
+create and that is not marked disposable:
+
+```sql
+COMMENT ON DATABASE studio_bench IS 'prisma-studio-bench: disposable';
+```
+
+- Without `STUDIO_BENCH_DATABASE_URL`, `openBenchDatabase()` starts a
+  throwaway PostgreSQL server from the embedded binaries: a temporary data
+  folder, `127.0.0.1` only, no unix socket, a random password and
+  `scram-sha-256`. It creates `studio_bench`, marks it and deletes everything
+  on `close()`, also when the server has already stopped. On Ctrl-C,
+  embedded-postgres's own exit hook stops the server and exits the process,
+  before or during `close()`, so the folder is also deleted when the process
+  exits. The folder is deleted synchronously, so that exit can't cut a delete
+  short (under Bun 1.4.5, two overlapping recursive deletes can both return
+  and leave the folder). While initdb runs,
+  `os.tmpdir()` (`TMPDIR`, and `TEMP`/`TMP` for Windows) points at that
+  folder, so initdb's password file stays in it; two servers starting at
+  once take turns for that step.
+- With `STUDIO_BENCH_DATABASE_URL`, that database is used only if it carries
+  the comment above. A value that is set but empty (or only whitespace) is
+  refused rather than treated as unset, because it is often a secret that
+  didn't resolve, and a throwaway server would hide that. `openBenchDatabase()` reads the URL only from the
+  environment, never from the command line, so it stays out of shell
+  history and process lists. Before connecting it refuses a URL that is not
+  `postgres://` or `postgresql://`, names no host, several hosts (also
+  written as `%2C`, which postgres.js decodes) or no database, sets the
+  database with `?database=` or `?dbname=`, has a host, user name or
+  password that is not valid percent-encoding, or has a password shorter
+  than 12 characters (see Secrets). A URL without a password uses
+  `PGPASSWORD`, as postgres.js does; the harness writes it into the URL it
+  hands on, so every client uses the password it checked. A failed
+  connection says why, for example `password authentication failed`,
+  without the password.
+- `postgres`, `template0` and `template1` are refused even when marked.
+- The guard checks the database the connection actually reached
+  (`current_database()`), not the name in the URL.
+
+## Secrets
+
+The harness keeps the database password out of results files, logs and
+printed errors:
+
+- `redactSecrets()` removes the known password of the database in use
+  wherever it appears, plus these shapes of other credentials: the user and
+  password in URLs, assignments whose name ends in a secret word
+  (`password=`, `PGPASSWORD=`, `GITHUB_TOKEN:`, `"dbPassword": "..."`) and
+  bearer tokens. A quoted assignment value runs to its closing quote, past
+  escaped quotes and line breaks escaped with a backslash; an unquoted one
+  ends at the next space, `&`, `;`, `,` or quote. `redactDeep()` also replaces the values of keys such as
+  `password`, `accessToken` or `serviceRoleKey`.
+- Because the known password is matched anywhere, a database the harness did
+  not start needs a password of at least 12 characters. A short one, such
+  as `postgres`, would also match ordinary text such as field names, and
+  corrupt the results.
+- `writeResults()` redacts the whole results object, validates it, and
+  refuses to write if the known password is still present anywhere, keys
+  included, as written or as JSON escapes it. Its validation errors are
+  redacted too.
+- Other credentials are only caught in the shapes above. Don't put them in
+  labels or details.
+
+Each run writes `bench-results/<suite>-<UTC timestamp>.json`, adding `-2`,
+`-3` and so on when a run of the same second already wrote that name, so
+no file is ever overwritten. `bench-results/` is ignored by git.
+
+## Summary
+
+`formatSummary()` prints one row per timing metric with its median, p95, min
+and max, and the medians of its deterministic metrics as extra columns (or
+their errors). A deterministic metric without a timing metric gets a row of
+its own. Units
+are metric: ms, B/kB/MB/GB (powers of 1,000) and counts. It does not redact:
+print the summary through `redactSecrets()`.
+
+## Query benchmark (`pnpm bench:data`)
+
+Times the queries Studio sends for a table, with no browser, against a real
+PostgreSQL server. Code: `bench/datasets` (seeding) and `bench/data`
+(scenarios, measuring, the runner).
+
+```sh
+pnpm bench:data                  # full size, embedded PostgreSQL 17
+pnpm bench:data --scale 0.01     # CI size
+pnpm bench:data --only rows5m    # only time scenario ids containing "rows5m"
+```
+
+To run on your own PostgreSQL server instead of the throwaway one, for
+example a CI service container (PostgreSQL 17 or later):
+
+```sh
+psql "$ADMIN_URL" -c "create role bench login createdb password '<password>'" \
+  -c "create database studio_bench owner bench" \
+  -c "comment on database studio_bench is 'prisma-studio-bench: disposable'"
+STUDIO_BENCH_DATABASE_URL="postgres://bench:<password>@localhost:5432/studio_bench" pnpm bench:data
+```
+
+The password must be at least 12 characters long: a common one such as
+`postgres` is refused before connecting (see Secrets). The user must own the
+database, to create the `tpch` schema and the tables in `public`, and needs
+`CREATEDB` for the separate 1,500-table database. Set the URL in the
+environment only; there is no command-line option for it. The benchmark
+refuses servers older than PostgreSQL 17, which added `EXPLAIN (SERIALIZE)`.
+
+`pnpm bench` is the same as `pnpm bench:data` for now. Options: `--scale`
+(default 1, from 0.01 to 10), `--warmup` (default 1), `--runs` (default 5),
+`--only <text>`, `--out <dir>` (default `bench-results/`). `--help` lists
+them. `--only` is checked before anything starts, but it only picks the
+scenarios to time: every dataset is still seeded. Below scale 0.01, TPC-H's
+generator repeats `partsupp` keys. Scales above 1 have not been run; DuckDB
+generates the TPC-H data in memory, so they need memory to match.
+
+Ctrl-C stops the run and deletes the server's folder and the TPC-H CSV
+export, also while the server starts or the data is generated.
+
+### Datasets
+
+All data is generated at run time from row numbers, so the same scale gives
+the same data. Nothing generated is committed.
+
+| Dataset | Table | Rows at scale 1 | What it stresses |
+| --- | --- | --- | --- |
+| `tpch-lineitem` | `tpch.lineitem` (and the other 7 TPC-H tables) | 6,001,215 | A recognised, realistic schema: composite primary key, numeric, date and text columns, foreign keys |
+| `rows5m` | `public.rows_5m` | 5,000,000 | One long app-style table with a `bigint` identity key |
+| `wide71` | `public.wide_71` | 100,000 | 71 columns of 10 different types |
+| `largevalues` | `public.large_values` | 1,000 | ≈100 kB of text and ≈52 kB of JSON in every row |
+| `tables1500` | `public.table_0001`…`table_1500` | 10 per table | 1,500 tables with foreign keys, for introspection |
+
+The 1,500 tables live in their own database, `<main database>_many_tables`,
+so they never slow the other scenarios (Studio introspects the whole
+database). The harness creates and marks it on every run. If it already
+exists from an earlier run, it is dropped and created again, but only when
+it carries the disposable mark. Seeding checks that mark, and that the role
+can create databases (CREATEDB) and owns an existing `_many_tables`
+(directly or through a role it inherits from), before anything is written,
+so a refusal leaves both databases as they were. It then drops and
+re-creates `_many_tables` before writing to the main database. The drop
+also ends any other session on `_many_tables`, and PostgreSQL refuses to
+end some, such as a superuser's when the seeding role is not one; seeding
+then stops with the main database as it was. The main database's name
+may be at most 51 bytes, so the second name fits PostgreSQL's 63-byte
+limit, and may not contain characters a URL must percent-encode, because
+postgres.js does not decode the database name in a connection URL. ASCII
+letters, digits, `_`, `-` and `.` are safe.
+
+**Why TPC-H.** The standard set needs to be recognised, large, generated
+deterministically at any size and free to redistribute as a generator.
+
+- TPC-H fits: its `dbgen` generator is the reference for analytic data,
+  its schema has the column types Studio renders (numeric, date, fixed and
+  variable text), composite keys and foreign keys, and scale factor 1 gives
+  `lineitem` 6 million rows. Its weaknesses: uniform, synthetic values,
+  no JSON and no wide tables, which is why the stress sets exist.
+- TPC-DS is more realistic (skew, 24 tables) but its generator is heavier
+  and its schema is built for joins, not for browsing one table.
+- Sample databases (Pagila, Chinook, Northwind) are recognised but have
+  thousands of rows, not millions.
+- Real dumps (Stack Overflow, IMDb) are realistic but are gigabyte downloads,
+  carry attribution terms, and can't be scaled down for CI.
+- `pgbench` tables are recognised by Postgres users but have three useful
+  columns and filler.
+
+The TPC-H data is generated by DuckDB's `tpch` extension (a port of
+`dbgen`), exported to CSV and loaded with `COPY`. Because it is not an
+audited TPC-H run, it is labelled "derived from TPC-H" everywhere, and no
+result is a TPC-H result. DuckDB downloads the signed extension once
+(about 23 MB) into `bench/node_modules/.cache/duckdb-extensions`, from
+`http://extensions.duckdb.org` over plain HTTP, not HTTPS: fetching it over
+HTTPS would need DuckDB's `httpfs` extension, which comes from the same
+place. So the first TPC-H seeding needs HTTP access to that host, on port 80.
+DuckDB checks the extension's signature when it loads it, and refuses a file
+that was changed. Before the first download, seeding logs that it downloads
+over plain HTTP. Without HTTP access, it stops with an error that gives a
+command to download the file over HTTPS and save it where DuckDB looks for
+it; DuckDB then uses it without downloading anything. A network that refuses
+the connection fails at once, but one that drops the traffic keeps DuckDB
+waiting for minutes before it gives up (4 minutes in a test on Linux).
+
+### Scenarios
+
+Each scenario makes the call the table view makes for a user action, on
+Studio's real adapter: `createPostgresAdapter` over Studio's BFF client
+(`createStudioBFFClient`), connected through an in-process `fetch` to a
+server half that answers like Studio's hosts (`createPostgresJSExecutor`,
+then `JSON.stringify([error, rows])`). So the SQL, its parameters and the
+response body are exactly what Studio sends and receives, minus the
+network. Requests run concurrently on a connection pool, like a host with a
+pool; the repo demo runs one query at a time, so there introspection's two
+parallel queries take turns. Page size is Studio's default, 25 rows; the default order is every
+primary-key column ascending, as in the table view. Studio orders number
+columns by `cast(column as numeric)`, which the primary-key index can't
+serve, so `page.first`, `page.deep` and `sort.pk` read and sort the whole
+table, as `sort.unindexed` does: the scenarios measure Studio as it is.
+
+| Scenario | Datasets | User action |
+| --- | --- | --- |
+| `page.first` | all four tables | Open the table |
+| `page.deep` | `tpch-lineitem`, `rows5m` | Jump to the last page |
+| `sort.pk` | `tpch-lineitem`, `rows5m` | Click the first key column's sort button: that column, descending (the header replaces the default order with the clicked column) |
+| `sort.unindexed` | `tpch-lineitem`, `rows5m` | Click the sort button of a column without an index (`l_shipdate`, `created_at`): that column, ascending |
+| `filter` | `tpch-lineitem`, `rows5m` | Filter a column without an index |
+| `search` | `tpch-lineitem`, `rows5m` | Search the table for a term |
+| `introspect` | `tables1500` | Load the schema (every Studio start) |
+
+### Metrics
+
+For each scenario, two timing metrics in ms:
+
+- `data.<scenario>.<dataset>`: how long Studio waited, from the adapter
+  call to its result.
+- `.server`: how long the server spent on the scenario's queries, also
+  after Studio stopped waiting (see below). It adds up each query's time,
+  so for `introspect`, whose two queries run at the same time, it can be
+  longer than the wait.
+
+And four deterministic metrics, the same on every run:
+
+- `.rows`: rows the database returned.
+- `.bytes`: size of the JSON response body the server sent back.
+- `.queries`: SQL statements the scenario sent.
+- `.buffers`: shared buffers (hit + read) from
+  `EXPLAIN (ANALYZE, BUFFERS, SERIALIZE TEXT)` of the last measured run, so
+  reading large (TOASTed) values counts too.
+
+Three things outside the data reach the response body, and so `.bytes`:
+
+- The session's timezone name, which introspection returns. Studio's
+  connections and EXPLAIN's use UTC, whatever the server's or the
+  machine's timezone, so this does not depend on where the benchmark runs.
+  A `TimeZone` or `timezone` parameter in `STUDIO_BENCH_DATABASE_URL`
+  replaces UTC (postgres.js sends the URL's parameters last); one set with
+  `options=-c timezone=...` does not.
+- The database's name, which introspection also returns. Compare
+  `introspect` results from databases with the same name. The embedded
+  server always uses `studio_bench`, so the 1,500 tables are in
+  `studio_bench_many_tables`.
+- The server's date style, for pages with timestamp columns. With an ISO
+  style, which is what `initdb` sets (in any day order), or `Postgres`, the
+  bytes are the same. A database set to `SQL` or `German` returns
+  fewer bytes for `rows5m` and `wide71`. The harness doesn't set a date
+  style, so compare results only from servers that use one of those.
+
+The timezone doesn't change timestamps: they reach the JSON body as UTC
+strings in any session timezone.
+
+`details` keeps the request, every SQL statement with its parameters, the
+plan node types, the EXPLAIN totals and the plans. EXPLAIN runs once more
+after the measured runs, on a new connection for each scenario: it never
+adds to a timing, and its catalog cache is always cold, so `.buffers` does
+not depend on which scenarios ran before (with `--only`, for example). Plan
+node types are only in `details`, because metrics are numbers.
+
+A scenario that fails is recorded with `error` and the run continues. The
+in-process transport behaves like a browser's `fetch` when Studio aborts a
+request: Studio stops waiting, and the server goes on with the query. So a
+search that Studio gives up on after 5 seconds is recorded with Studio's
+timeout error and about 5,000 ms, which is what a user sees, while
+`.server` keeps the server's full time, so a slower search still shows.
+The abandoned query is marked `abandoned` in `details`, and `.rows` and
+`.bytes` still count what the server returned. The harness waits for that
+leftover work outside the timing, so it never slows the next run.
+
+### Run time and disk (Mac mini M1, 16 GB, PostgreSQL 17.12)
+
+- Scale 0.01: seeding about 9 s; the server's folder peaks at about 340 MB.
+- Scale 1, three runs:
+  - seeding takes about 1 minute (56 to 79 s);
+  - a whole run takes 11 to 13 minutes (674 to 760 s). Most of that is
+    the two searches: Studio gives up after 5 s, but the server spends 25
+    to 50 s on each one, and the harness waits for it between runs;
+  - the server's folder peaked at about 4.8 GB, and the TPC-H CSV export
+    takes about 780 MB more while the data is generated.
+- First run: `pnpm bench:install` downloads about 400 MB into
+  `bench/node_modules`, and the first TPC-H seeding downloads DuckDB's
+  `tpch` extension over plain HTTP (see "Datasets").
+
+### Other databases later
+
+The scenarios only use Studio's `Adapter` interface, so a MySQL or SQLite run
+would add:
+
+- a seeder for that database (the generators are SQL over
+  `generate_series`; MySQL would use a recursive CTE or `LOAD DATA` from the
+  DuckDB CSV export, SQLite a recursive CTE),
+- an adapter from `data/mysql-core` or `data/sqlite-core` with the matching
+  executor,
+- a plan reader: MySQL 8 `EXPLAIN ANALYZE` returns a text tree and has no
+  buffer counts, SQLite `EXPLAIN QUERY PLAN` has neither timings nor buffers,
+  so `.buffers` would be absent there,
+- a guard marker that dialect can store (MySQL and SQLite have no database
+  comments; a one-row marker table would do).
+
+Metric ids would gain the dialect, for example
+`data.page.first.rows5m-mysql`, or a separate `target`.
+
+## Benchmark targets
+
+A target is a place where Studio runs during a browser benchmark: today the
+local production build, later Console Studio or Supabase's table editor.
+Each target implements `BenchTarget` in `bench/targets/types.ts`. Browser
+scenarios drive the app only through the target's `TargetSession` and
+`AppDriver`, so they run unchanged on every target.
+
+### The local target
+
+`bench/targets/local` measures what an embedder ships, never the dev demo.
+
+1. **Build.** `pnpm build` with `CI=true`, as the publish workflow runs it
+   (tsup compiles `process.env.NODE_ENV` from `CI`). The build step receives
+   only the variables it needs to find and run its tools (`PATH`, `HOME` and
+   the like), so settings such as `NODE_ENV` can't change its output. Then
+   esbuild bundles a minimal embedder page (`bench/targets/local/client.tsx`)
+   from `dist/`, minified and with React's production build. The page
+   imports Studio the way an embedder does: `Studio`, `createStudioBFFClient`
+   and `createPostgresAdapter`. The bundle step fails if any Studio source
+   file ends up in the bundle.
+   - `--skip-build` reuses `dist/` only if the benchmark built it from the
+     source checked out now: the committed tree, uncommitted changes (also to
+     files marked `--assume-unchanged` or `--skip-worktree`) and new files,
+     all outside `bench/`. A plain `pnpm build` compiles Studio's
+     development-only checks in, and a build of another commit measures
+     other code.
+   - Runs share the checkout's `dist/`, so run one benchmark per checkout at
+     a time. The end-to-end test below also rebuilds `dist/`.
+2. **Serve.** `bench/targets/local/host.ts` serves the page and answers
+   Studio's BFF requests (`query`, `sequence`, `transaction` and `sql-lint`)
+   with the published postgres.js executor. Unlike the demo host, it runs
+   requests concurrently and cancels a query in PostgreSQL when the browser
+   abandons the request.
+   - Studio's executor sends the cancel through the same connection pool
+     (PRS-1738), so the host runs at most 9 requests at a time on a pool of
+     10 per database and queues the rest. A queued request the browser
+     abandons never runs.
+   - In an abandoned `transaction` request, Studio's executor lets the
+     running statement finish and only skips the ones after it (PRS-1804).
+     Studio sends transactions only to save edits, which the benchmark
+     scenarios never do.
+   - In an abandoned `sql-lint` request, Studio's executor returns at once
+     but doesn't cancel its `EXPLAIN`, which runs until it finishes or
+     reaches the lint's 1-second statement timeout (PRS-1804).
+   - It listens on 127.0.0.1 only. A BFF request needs the per-run token
+     header from the page, a JSON content type, a `Host` header naming the
+     host and a body of at most 1 MB. Anything else gets a 4xx, and a query
+     error is returned in Studio's BFF answer shape, not as an HTTP error.
+3. **Limits.**
+   - The host speaks HTTP/1.1, so Chromium sends it at most 6 requests at a
+     time. A hosted target served over HTTP/2 has no such limit; keep that
+     in mind when comparing targets.
+   - A client that pipelines requests on one connection and then leaves can
+     still have a queued request run. Browsers don't pipeline.
+   - On an abort, the host frees the request's slot as soon as the executor
+     returns, before the executor releases the connection. A burst of
+     aborts while the pool is full could still lose connections
+     (PRS-1737). Benchmark runs stay far below the pool size.
+
+The host's tests against real PostgreSQL run whenever `pnpm bench:install`
+has run. The end-to-end test of the local target also builds the package
+and starts Chromium, so it needs `STUDIO_INCLUDE_HEAVY_LOCAL_TESTS=1` and
+Playwright's Chromium too, and is skipped without them. `pnpm bench:install`
+doesn't install Chromium, so install it once first:
+
+```bash
+pnpm exec playwright install chromium
+pnpm bench:install && STUDIO_INCLUDE_HEAVY_LOCAL_TESTS=1 pnpm vitest run --project bench bench/targets
+```
+
+### Adding a target
+
+There is no Console or Supabase target yet. To add one:
+
+1. Add `bench/targets/<kind>/index.ts` that returns a `BenchTarget`:
+   - `kind`, and a `label` free of credentials;
+   - `capabilities`: what the target can measure, for example `bundle` (only
+     the local target can measure its own build);
+   - `start()`, which returns a `TargetSession`.
+2. In the session:
+   - `newContext(browser)` creates a signed-in browser context, for example
+     from a storage state.
+   - `driver` drives the app. Console embeds the same Studio, so its driver
+     is `createStudioDriver({ urlFor })`, with `urlFor` building Console's
+     URL for a database and Studio's hash. This assumes Console keeps
+     Studio's URL hash state and DOM attributes, at a Studio version close
+     to the one being measured; check that when you add the target.
+     Supabase needs its own `AppDriver` with its own selectors.
+   - `stop()` cleans up.
+3. Read credentials only from environment variables named `STUDIO_BENCH_*`,
+   and add them to the run's secrets so they are redacted (see Secrets).
+4. Seed the target's database with the benchmark's datasets. It must be
+   marked disposable (see Database guard).
