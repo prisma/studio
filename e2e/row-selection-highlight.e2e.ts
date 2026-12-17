@@ -332,6 +332,55 @@ describe.each<View>(["table", "sql"])("selection in the %s view", (view) => {
       }
     });
 
+    // Only the table view can stage edits. The page is closed afterwards, so
+    // the staged edit is discarded and nothing is saved.
+    it.runIf(view === "table")(
+      "keeps an unsaved edit's fill unchanged when its row is selected",
+      async () => {
+        const page = await openGrid(scheme, view);
+        const editedCell = cell(page, PLAIN_ROW, COLUMN);
+
+        // Focus the cell, then click it again to open its editor.
+        await moveTo(page, editedCell);
+        await page.mouse.down();
+        await page.mouse.up();
+        await page.mouse.down();
+        await page.mouse.up();
+        await page.keyboard.press("ControlOrMeta+a");
+        await page.keyboard.type("Staged edit");
+        await page.keyboard.press("Enter");
+        await page.keyboard.press("Escape");
+        await expect
+          .poll(() =>
+            editedCell.evaluate((element) =>
+              element.className.includes("ps-staged-cell"),
+            ),
+          )
+          .toBe(true);
+
+        await page.mouse.move(5, 5, { steps: 12 });
+        await settled(editedCell);
+        const unselected = await paintedFill(page, editedCell);
+
+        await moveTo(page, cell(page, PLAIN_ROW, "__ps_select"));
+        await page.mouse.down();
+        await page.mouse.up();
+        await expect
+          .poll(() =>
+            editedCell.evaluate(
+              (element) => element.closest("tr")?.dataset.rowSelected ?? null,
+            ),
+          )
+          .toBe("true");
+        await page.mouse.move(5, 5, { steps: 12 });
+        await settled(editedCell);
+        await screenshot(page, `staged-selection-${view}-${scheme}`);
+
+        // The edit keeps its own fill rather than mixing with the tint.
+        expect(await paintedFill(page, editedCell)).toEqual(unselected);
+      },
+    );
+
     // Only the table view has cell ranges: in the SQL view's result grid a
     // click doesn't focus a cell and Shift-click doesn't select a range.
     it.runIf(view === "table")(

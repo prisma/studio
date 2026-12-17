@@ -725,8 +725,10 @@
   --chart-3: var(--prism-yellow-300);
   --chart-4: var(--prism-cyan-300);
   --chart-5: var(--prism-red-300);
-  --studio-staged-cell-background: color-mix(in srgb, var(--prism-yellow-300) 16%, transparent);
-  --studio-staged-cell-background-hover: color-mix(in srgb, var(--prism-yellow-300) 22%, transparent);
+  /* Opaque, like light mode's yellow-50: a translucent fill would mix with a
+     selected row's cyan tint into olive. */
+  --studio-staged-cell-background: color-mix(in srgb, var(--prism-yellow-300) 16%, var(--background));
+  --studio-staged-cell-background-hover: color-mix(in srgb, var(--prism-yellow-300) 22%, var(--background));
   /* Redeclared so the mixes use the dark --background and --muted. */
   --studio-row-hover-background: color-mix(
     in oklab,
