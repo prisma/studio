@@ -208,7 +208,7 @@ describe.skipIf(!canRun)("typing scenarios in Chromium", () => {
     await browser?.close();
   });
 
-  it("times each typed key from its keydown to the next paint, so a 120 ms key handler shows in every key and goes over the 50 ms budget", async () => {
+  it("times each typed key from its keydown to the next paint, so a 120 ms key handler shows in every key and goes over the 50 ms target", async () => {
     const fast = await search().run(searchContext(searchPage("")));
     const slow = await search().run(
       searchContext(searchPage(`busy(${SLOW_KEY_MS});`)),
@@ -221,10 +221,8 @@ describe.skipIf(!canRun)("typing scenarios in Chromium", () => {
     expect(slowKeys).toHaveLength(TYPED_TEXT.length);
     expect(summarizeSamples(fastKeys).median).toBeLessThan(SLOW_KEY_MS);
     expect(Math.min(...slowKeys)).toBeGreaterThanOrEqual(SLOW_KEY_MS);
-    expect(getBudgetResult(slowMetric!)).toMatchObject({
-      max: 50,
-      over: true,
-    });
+    expect(getBudgetResult(slowMetric!)?.target).toBe(50);
+    expect(getBudgetResult(slowMetric!)?.tier).not.toBe("meets-target");
   });
 
   it("leaves 150 ms between keys, so work deferred until typing pauses for 100 ms, as the SQL editor's autocomplete is, runs between keys inside the window", async () => {

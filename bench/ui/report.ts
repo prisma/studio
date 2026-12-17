@@ -1,11 +1,11 @@
 /**
  * Turns scenario runs into results-format metrics, and renders the UI summary
- * table with budget flags.
+ * table with budget flags and tiers.
  */
-import type { BenchMetric } from "../core/format";
+import type { BenchMetric, MetricUnit } from "../core/format";
 import { summarizeSamples } from "../core/stats";
 import { formatValue } from "../core/summary";
-import { getBudgetResult } from "./budgets";
+import { type BudgetResult, type BudgetTier, getBudgetResult } from "./budgets";
 import type { RunValues, Scenario } from "./scenario";
 import { roundMs } from "./stats";
 
@@ -83,8 +83,8 @@ export function failedMetric(
 }
 
 /**
- * Plain-text table: one row per metric, grouped by scenario, with the budget
- * and a flag for metrics over it.
+ * Plain-text table: one row per metric, grouped by scenario, with the budget,
+ * and the tier or a flag for metrics over it.
  */
 export function formatUiSummary(
   scenarios: readonly Scenario[],
@@ -118,27 +118,66 @@ export function formatUiSummary(
         formatValue(metric.min, metric.unit),
         formatValue(metric.max, metric.unit),
         String(metric.samples.length),
-        budget
-          ? `${budget.statistic} ${budget.exclusive ? "<" : "<="} ${formatValue(budget.max, metric.unit)}`
-          : "",
-        budget?.over ? "OVER BUDGET" : "",
+        budget ? formatBudget(budget, metric.unit) : "",
+        budget ? formatVerdict(budget) : "",
       ]);
     }
   }
 
   const over = metrics.filter((metric) => getBudgetResult(metric)?.over);
+  const overTarget = metrics.filter(
+    (metric) => getBudgetResult(metric)?.tier === "over-target",
+  );
   const failed = metrics.filter((metric) => metric.error);
 
   return [
     ...formatTable(header, rows),
     "",
-    `${over.length} metric(s) over budget${over.length > 0 ? `: ${over.map((metric) => metric.id).join(", ")}` : "."}`,
+    countLine(
+      "over budget",
+      over.map((metric) =>
+        getBudgetResult(metric)?.tier === "below-floor"
+          ? `${metric.id} (below the floor)`
+          : metric.id,
+      ),
+    ),
+    countLine(
+      "over the target, within the floor",
+      overTarget.map((metric) => metric.id),
+    ),
     ...(failed.length > 0
       ? [
           `${failed.length} metric(s) failed: ${failed.map((metric) => metric.id).join(", ")}`,
         ]
       : []),
   ].join("\n");
+}
+
+const TIER_LABELS: Record<BudgetTier, string> = {
+  "below-floor": "BELOW FLOOR",
+  "meets-target": "meets target",
+  "over-target": "over target",
+};
+
+/** "p95 floor 200 ms, target 50.0 ms", or "max < 50.0 ms" without a target. */
+function formatBudget(budget: BudgetResult, unit: MetricUnit): string {
+  if (budget.target !== undefined) {
+    return `${budget.statistic} floor ${formatValue(budget.max, unit)}, target ${formatValue(budget.target, unit)}`;
+  }
+
+  return `${budget.statistic} ${budget.exclusive ? "<" : "<="} ${formatValue(budget.max, unit)}`;
+}
+
+function formatVerdict(budget: BudgetResult): string {
+  if (budget.tier) {
+    return TIER_LABELS[budget.tier];
+  }
+
+  return budget.over ? "OVER BUDGET" : "";
+}
+
+function countLine(what: string, ids: readonly string[]): string {
+  return `${ids.length} metric(s) ${what}${ids.length > 0 ? `: ${ids.join(", ")}` : "."}`;
 }
 
 function formatTable(header: string[], rows: string[][]): string[] {

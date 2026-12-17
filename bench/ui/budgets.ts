@@ -1,17 +1,57 @@
 /**
- * UI performance budgets. A metric over its budget is flagged in the summary
- * and in the results file (`details.budget`). Flags never fail the run: the
- * benchmark reports them. The CI job (`.github/workflows/bench.yml`) shows
- * them in its log, not in its job summary.
+ * UI performance budgets. A metric over its budget's limit (`max`) is flagged
+ * in the summary and in the results file (`details.budget.over`).
+ *
+ * Interaction and row budgets have two tiers, as Studio's performance goals
+ * do: a floor, which is their limit, and a target. They also report which
+ * tier the metric reached (`details.budget.tier`).
+ *
+ * Flags never fail the run: the benchmark reports them. The CI job
+ * (`.github/workflows/bench.yml`) shows them in its log, not in its job
+ * summary.
  */
 import type { BenchMetric } from "../core/format";
+
+/**
+ * Every click, key press and scroll step paints its result within 200 ms:
+ * the "good" Interaction to Next Paint threshold
+ * (https://web.dev/articles/inp), which the goals apply to scroll steps too,
+ * though INP itself doesn't measure scrolling.
+ */
+export const INTERACTION_FLOOR_MS = 200;
+
+/**
+ * Cell clicks, arrow keys and typing paint their result within about 50 ms,
+ * after the 50 ms the RAIL model gives a page to handle an input
+ * (https://web.dev/articles/rail). Scroll steps share it: the goals ask for
+ * 60 fps scrolling, about 17 ms a frame, so a step over 50 ms is three frames
+ * late.
+ */
+export const INTERACTION_TARGET_MS = 50;
+
+/** Opening a table or turning a page never takes more than 1 s to show rows. */
+export const ROWS_FLOOR_MS = 1000;
+
+/** Opening a table or turning a page shows rows within a few hundred ms. */
+export const ROWS_TARGET_MS = 300;
+
+/**
+ * Where a metric stands against a budget with a target:
+ * - `meets-target`: at or under the target;
+ * - `over-target`: over the target, and at or under the floor;
+ * - `below-floor`: over the floor, the only tier that is over budget.
+ */
+export type BudgetTier = "below-floor" | "meets-target" | "over-target";
 
 export interface Budget {
   /** Metric ids the budget applies to. */
   ids: RegExp;
   statistic: "max" | "median" | "p95";
+  /** The limit. In a budget with a `target`, this is the floor. */
   max: number;
-  /** The statistic must stay under `max`, not merely at or under it. */
+  /** At or under this, the metric meets the target. Below `max`. */
+  target?: number;
+  /** The statistic must stay under `max` and `target`, not merely at or under them. */
   exclusive?: boolean;
   reason: string;
 }
@@ -19,9 +59,13 @@ export interface Budget {
 export interface BudgetResult {
   exclusive?: boolean;
   max: number;
+  /** The statistic is over `max`: below the floor, in a budget with a target. */
   over: boolean;
   reason: string;
   statistic: Budget["statistic"];
+  target?: number;
+  /** Set only in a budget with a target. */
+  tier?: BudgetTier;
 }
 
 export const UI_BUDGETS: readonly Budget[] = [
@@ -32,6 +76,9 @@ export const UI_BUDGETS: readonly Budget[] = [
   // Loading scenarios have no long-task budget: evaluating the bundle or
   // laying out 1,500 tables takes a task over 50 ms on every run, so a flag
   // there would say nothing. Their main metric has a budget instead.
+  // Long tasks stay a signal of their own, apart from the input tiers: an
+  // input's latency ends at the first frame after it, while `max-long-task`
+  // covers the whole measured window, work after that frame included.
   {
     exclusive: true,
     ids: /^ui\.(grid|page)\..+\.max-long-task$/,
@@ -42,26 +89,37 @@ export const UI_BUDGETS: readonly Budget[] = [
   },
   {
     ids: /^ui\.grid\.(arrow-keys|row-click)\.r\d+$|^ui\.grid\.scroll-[xy]\.r\d+\.step-latency$/,
-    max: 100,
-    reason: "Show the result of an input within 100 ms (RAIL response goal).",
+    max: INTERACTION_FLOOR_MS,
+    reason:
+      "Paint the result of a click, key press or scroll step within 200 ms (floor: Interaction to Next Paint's good threshold), and within about 50 ms (target: after RAIL's 50 ms to handle an input).",
     statistic: "p95",
+    target: INTERACTION_TARGET_MS,
   },
   {
     ids: /^ui\.type\.[a-z0-9-]+\.[a-z0-9]+(\.open)?$/,
-    max: 50,
+    max: INTERACTION_FLOOR_MS,
     reason:
-      "Show each typed key within 50 ms (Studio's typing target, about 50 ms per keystroke).",
+      "Show each typed key within 200 ms (floor: Interaction to Next Paint's good threshold), and within about 50 ms (target: Studio's typing target, about 50 ms per keystroke).",
     statistic: "p95",
+    target: INTERACTION_TARGET_MS,
   },
   {
-    ids: /^ui\.(page\.next\.r\d+(\.back)?|open\.large-values|schema\.many-tables)$/,
+    ids: /^ui\.(open\.cold|open\.large-values|page\.next\.r\d+(\.back)?)$/,
+    max: ROWS_FLOOR_MS,
+    reason:
+      "Show rows within a few hundred ms (target: 300 ms) of opening a table or turning a page, and never more than 1 s (floor).",
+    statistic: "median",
+    target: ROWS_TARGET_MS,
+  },
+  {
+    ids: /^ui\.schema\.many-tables$/,
     max: 1000,
     reason:
       "Finish a navigation inside 1 s, so the user keeps their flow (RAIL).",
     statistic: "median",
   },
   {
-    ids: /^ui\.(open\.cold|sidebar\.many-tables)$/,
+    ids: /^ui\.sidebar\.many-tables$/,
     max: 1000,
     reason: "Show first content within 1 s of opening Studio.",
     statistic: "median",
@@ -88,13 +146,25 @@ export function applyBudgets(
     }
 
     const value = metric[budget.statistic];
+    const within = (limit: number) =>
+      budget.exclusive ? value < limit : value <= limit;
+    const over = !within(budget.max);
     const result: BudgetResult = {
       ...(budget.exclusive ? { exclusive: true } : {}),
       max: budget.max,
-      over: budget.exclusive ? value >= budget.max : value > budget.max,
+      over,
       reason: budget.reason,
       statistic: budget.statistic,
     };
+
+    if (budget.target !== undefined) {
+      result.target = budget.target;
+      result.tier = over
+        ? "below-floor"
+        : within(budget.target)
+          ? "meets-target"
+          : "over-target";
+    }
 
     return { ...metric, details: { ...metric.details, budget: result } };
   });
