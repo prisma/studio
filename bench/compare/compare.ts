@@ -69,7 +69,8 @@ export interface MetricComparison {
   unit: MetricUnit;
   kind: MetricKind;
   status: MetricStatus;
-  baseline: { median: number; p95: number } | null;
+  /** The baseline's own unit, which differs from `unit` when incomparable. */
+  baseline: { median: number; p95: number; unit: MetricUnit } | null;
   current: { median: number; p95: number } | null;
   /** current median minus baseline median. */
   delta: number | null;
@@ -219,7 +220,11 @@ export function compareMetric(
     unit: reference.unit,
     kind: reference.kind,
     status: !current ? "missing" : current.error ? "failed" : "new",
-    baseline: usable && { median: usable.median, p95: usable.p95 },
+    baseline: usable && {
+      median: usable.median,
+      p95: usable.p95,
+      unit: usable.unit,
+    },
     current:
       current && !current.error
         ? { median: current.median, p95: current.p95 }
@@ -311,6 +316,7 @@ function describeDifferences(baseline: ResultsFile, current: ResultsFile) {
   const differ = (what: string, before: unknown, after: unknown) =>
     pushDifference(warnings, what, before, after);
   differ("Dataset", datasetLabel(baseline), datasetLabel(current));
+  differ("Dataset source", datasetSources(baseline), datasetSources(current));
   differ(
     "Target",
     `${baseline.target.kind}:${baseline.target.label}`,
@@ -379,11 +385,24 @@ function datasetLabel({ datasets }: ResultsFile) {
   const labels = datasets.map((dataset) => {
     const size = [
       dataset.rows === undefined ? null : `${dataset.rows} rows`,
+      dataset.tables === undefined
+        ? null
+        : `${dataset.tables} ${dataset.tables === 1 ? "table" : "tables"}`,
       dataset.scale === undefined ? null : `scale ${dataset.scale}`,
     ].filter(Boolean);
     return size.length ? `${dataset.name} (${size.join(", ")})` : dataset.name;
   });
   return labels.join(", ") || "no dataset";
+}
+
+/** Where each dataset came from, which can change with its name kept. */
+function datasetSources({ datasets }: ResultsFile) {
+  return (
+    datasets
+      .filter((dataset) => dataset.source !== undefined)
+      .map((dataset) => `${dataset.name}: ${dataset.source}`)
+      .join("; ") || "none recorded"
+  );
 }
 
 function sumCounts(

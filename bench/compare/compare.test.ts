@@ -319,6 +319,37 @@ describe("compareRuns", () => {
     ]);
   });
 
+  it("warns when a dataset's table count or source differs between two CI runs", () => {
+    const dataset = {
+      name: "tables1500",
+      rows: 10,
+      tables: 1_500,
+      scale: 0.01,
+      source: "1,500 tables",
+    };
+    const before = variant({ datasets: [dataset] });
+    expect(
+      compareRuns(
+        [variant({ datasets: [{ ...dataset, tables: 1 }] })],
+        [before],
+      ).suites[0]?.current.dataset,
+    ).toBe("tables1500 (10 rows, 1500 tables, scale 0.01)");
+    expect(
+      compareRuns(
+        [before],
+        [variant({ datasets: [{ ...dataset, tables: 1 }] })],
+      ).suites[0]?.current.dataset,
+    ).toBe("tables1500 (10 rows, 1 table, scale 0.01)");
+    const after = variant({
+      datasets: [{ ...dataset, tables: 1_200, source: "1,200 tables" }],
+    });
+    expect(compareRuns([before], [before]).suites[0]?.warnings).toEqual([]);
+    expect(compareRuns([before], [after]).suites[0]?.warnings).toEqual([
+      "Dataset differs: baseline tables1500 (10 rows, 1500 tables, scale 0.01), current tables1500 (10 rows, 1200 tables, scale 0.01).",
+      "Dataset source differs: baseline tables1500: 1,500 tables, current tables1500: 1,200 tables.",
+    ]);
+  });
+
   it("warns when the browser of two CI runs differs", () => {
     const before = variant({});
     before.environment.browser = "Chromium 148.0.7778.5";
@@ -365,6 +396,7 @@ describe("parseResultsFile", () => {
       suite: string;
       environment: Record<string, unknown>;
       metrics: Record<string, unknown>[];
+      datasets: Record<string, unknown>[];
     };
 
   it.each<[string, (file: ReturnType<typeof raw>) => void, RegExp]>([
@@ -417,6 +449,20 @@ describe("parseResultsFile", () => {
     const file = raw();
     mutate(file);
     expect(() => parseResultsFile(file, "x.json")).toThrow(message);
+  });
+
+  it("keeps each dataset's table count and source", () => {
+    const file = raw();
+    file.datasets = [
+      {
+        name: "tables1500",
+        rows: 10,
+        tables: 1_500,
+        scale: 0.01,
+        source: "Studio stress set: 1,500 tables in their own database",
+      },
+    ];
+    expect(parseResultsFile(file, "x.json").datasets).toEqual(file.datasets);
   });
 
   it("keeps the browser a ui results file ran in", () => {
@@ -483,6 +529,29 @@ describe("renderMarkdown", () => {
     });
     expect(renderMarkdown(comparison)).toContain(
       "more than 1.07× the baseline's or less than 1/1.07 of it (a tolerance of 7 %), and moves by more than 2 ms",
+    );
+  });
+
+  it("shows a small tolerance as the comparison uses it", () => {
+    const comparison = compareRuns([baseline], [baseline], {
+      relative: 0.001,
+      absolute: 2,
+    });
+    expect(renderMarkdown(comparison)).toContain(
+      "more than 1.001× the baseline's or less than 1/1.001 of it (a tolerance of 0.1 %)",
+    );
+  });
+
+  it("formats each median in its own run's unit", () => {
+    const current = variant({});
+    current.metrics = current.metrics.map((m) =>
+      m.id === "data.page.first.rows"
+        ? { ...m, unit: "bytes", median: 3_000, p95: 3_000 }
+        : m,
+    );
+    const markdown = renderMarkdown(compareRuns([baseline], [current]));
+    expect(markdown).toMatch(
+      /\| data\.page\.first\.rows: [^|]* \| 25 \| 3 kB \|/,
     );
   });
 

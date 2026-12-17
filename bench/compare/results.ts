@@ -23,7 +23,9 @@ export interface Metric {
 export interface Dataset {
   name: string;
   rows?: number;
+  tables?: number;
   scale?: number;
+  source?: string;
 }
 
 export interface ResultsFile {
@@ -145,7 +147,9 @@ export function parseResultsFile(value: unknown, source: string): ResultsFile {
       return {
         name: string(dataset.name, `${path}.name`),
         rows: optionalNumber(dataset.rows, `${path}.rows`),
+        tables: optionalNumber(dataset.tables, `${path}.tables`),
         scale: optionalNumber(dataset.scale, `${path}.scale`),
+        source: optionalString(dataset.source, `${path}.source`),
       };
     }),
     startedAt: string(root.startedAt, "startedAt"),

@@ -26,7 +26,9 @@ const LABELS: Record<MetricStatus, string> = {
 export function renderMarkdown(comparison: Comparison): string {
   const { counts, tolerance } = comparison;
   const local = comparison.suites.every((suite) => suite.mode === "local");
-  const factor = Number((1 + tolerance.relative).toFixed(2));
+  // Twelve significant digits keep a small tolerance (1.001) and drop float
+  // noise (1.0700000000000001).
+  const factor = Number((1 + tolerance.relative).toPrecision(12));
   const lines = [
     local
       ? "## Local benchmark comparison (same machine, not CI)"
@@ -39,7 +41,7 @@ export function renderMarkdown(comparison: Comparison): string {
         ? "Use it to measure a change before and after on one machine; its numbers say nothing about CI."
         : "Nothing flagged here fails this job. Plan changes and deterministic changes are the main signal.",
       "A deterministic metric (rows, bytes, counts) is flagged as changed on any difference, in either direction, and a query plan whose node types differ from the baseline's is flagged as a plan change: check that the change was intended.",
-      `Timings are lower-is-better${local ? "" : " and only a rough check"}: one is flagged when its median is more than ${factor}× the baseline's or less than 1/${factor} of it (a tolerance of ${Number((tolerance.relative * 100).toFixed(2))} %), and moves by more than ${tolerance.absolute} ms${local ? "." : ", because the same code can take about twice as long on another CI runner."}`,
+      `Timings are lower-is-better${local ? "" : " and only a rough check"}: one is flagged when its median is more than ${factor}× the baseline's or less than 1/${factor} of it (a tolerance of ${Number((tolerance.relative * 100).toPrecision(12))} %), and moves by more than ${tolerance.absolute} ms${local ? "." : ", because the same code can take about twice as long on another CI runner."}`,
     ].join(" "),
   ];
   for (const note of comparison.notes) lines.push("", `> ${escape(note)}`);
@@ -91,7 +93,7 @@ function table(metrics: MetricComparison[]): string[] {
         "",
         LABELS[m.status],
         `${escape(m.id)}: ${escape(m.scenario)}${m.error ? ` (${escape(m.error)})` : ""}`,
-        m.baseline ? format(m.baseline.median, m.unit) : "–",
+        m.baseline ? format(m.baseline.median, m.baseline.unit) : "–",
         m.current ? format(m.current.median, m.unit) : "–",
         change(m),
         m.current ? format(m.current.p95, m.unit) : "–",
