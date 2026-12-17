@@ -94,6 +94,7 @@ export function toCodeMirrorSqlNamespace(
   dialect: SQLDialect,
   columnTypeNames?: SqlColumnTypeNames,
 ): SQLNamespace {
+  const createNameCompletion = createNameCompleter(dialect);
   const schemas: Record<string, SQLNamespace> = {};
   const sortedSchemaNames = Object.keys(namespace).sort((left, right) =>
     left.localeCompare(right),
@@ -110,7 +111,7 @@ export function toCodeMirrorSqlNamespace(
       const columns = [...(tables[tableName] ?? [])]
         .sort((left, right) => left.localeCompare(right))
         .map((columnName) => {
-          const option = createNameCompletion(columnName, "column", dialect);
+          const option = createNameCompletion(columnName, "column");
           const typeName =
             columnTypeNames?.[schemaName]?.[tableName]?.[columnName];
 
@@ -119,13 +120,13 @@ export function toCodeMirrorSqlNamespace(
 
       normalizedTables[escapeNamespaceKey(tableName)] = {
         children: columns,
-        self: createNameCompletion(tableName, "table", dialect),
+        self: createNameCompletion(tableName, "table"),
       };
     }
 
     schemas[escapeNamespaceKey(schemaName)] = {
       children: normalizedTables,
-      self: createNameCompletion(schemaName, "schema", dialect),
+      self: createNameCompletion(schemaName, "schema"),
     };
   }
 
@@ -185,27 +186,26 @@ export function getSqlCompletionKind(
 
 // Matches lang-sql's own name completions: a name that is not a plain
 // identifier is inserted quoted.
-function createNameCompletion(
-  label: string,
-  kind: SqlCompletionKind,
+function createNameCompleter(
   dialect: SQLDialect,
-): Completion {
+): (label: string, kind: SqlCompletionKind) => Completion {
   const identifierQuote = dialect.spec.identifierQuotes?.[0] ?? '"';
+  const closingQuote = identifierQuote === "[" ? "]" : identifierQuote;
   const plainIdentifier = new RegExp(
     "^[a-z_][a-z_\\d]*$",
     dialect.spec.caseInsensitiveIdentifiers ? "i" : "",
   );
 
-  if (plainIdentifier.test(label)) {
-    return { label, type: kind };
-  }
+  return (label, kind) => {
+    if (plainIdentifier.test(label)) {
+      return { label, type: kind };
+    }
 
-  const closingQuote = identifierQuote === "[" ? "]" : identifierQuote;
-
-  return {
-    apply: identifierQuote + label + closingQuote,
-    label,
-    type: kind,
+    return {
+      apply: identifierQuote + label + closingQuote,
+      label,
+      type: kind,
+    };
   };
 }
 
