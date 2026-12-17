@@ -275,6 +275,8 @@ describe("runUiBench", () => {
             close: () => Promise.resolve(),
             version: () => "0.0 (stand-in)",
           } as unknown as Browser),
+        // No real SIGINT listener in the test process.
+        onInterrupt: () => () => undefined,
         openDatabase: () => Promise.resolve(database),
         scenarios: [leaky],
         seed: () =>
@@ -343,6 +345,7 @@ describe("runUiBench", () => {
             ],
             version: () => "0.0 (stand-in)",
           } as unknown as Browser),
+        onInterrupt: () => () => undefined,
         openDatabase: () =>
           Promise.resolve({
             close: () => Promise.resolve(),
@@ -412,7 +415,7 @@ describe("runUiBench", () => {
     async function runScenarios(
       scenarios: Scenario[],
       ctrlC: ReturnType<typeof createCtrlC>,
-      runs = 1,
+      { runs = 1, runTimeoutMs = 200, seed = () => undefined as void } = {},
     ) {
       const out = await tempFolder();
       const lines: string[] = [];
@@ -464,13 +467,15 @@ describe("runUiBench", () => {
               postgresVersion: "17.0",
               secrets: ["pw"],
             }),
-          runTimeoutMs: 200,
+          runTimeoutMs,
           scenarios,
-          seed: () =>
-            Promise.resolve({
+          seed: () => {
+            seed();
+            return Promise.resolve({
               connectionStrings: { main: url, manyTables: url },
               info: [],
-            }),
+            });
+          },
           write: (line) => lines.push(line),
         },
       );
@@ -532,10 +537,10 @@ describe("runUiBench", () => {
           }),
         ],
         ctrlC,
+        // Longer than the test may take: waiting for the run times it out.
+        { runTimeoutMs: 60_000 },
       );
 
-      // Not "did not finish a run within 0.2 s": the run was not waited for.
-      expect(run.log).not.toContain("did not finish");
       expect(started).toEqual(["check.interrupted"]);
       expect(run.files).toEqual([]);
       expect(run.code).toBe(130);
@@ -554,10 +559,31 @@ describe("runUiBench", () => {
           }),
         ],
         ctrlC,
-        3,
+        { runs: 3 },
       );
 
       expect(runs).toBe(1);
+      expect(run.files).toEqual([]);
+      expect(run.code).toBe(130);
+    });
+
+    it("starts no scenario after Ctrl-C before the first one", async () => {
+      const ctrlC = createCtrlC();
+      const started: string[] = [];
+      const run = await runScenarios(
+        [
+          scenario("check.first", () => {
+            started.push("check.first");
+            return Promise.resolve({ "": 12 });
+          }),
+        ],
+        ctrlC,
+        // Pressed while the datasets are seeded.
+        { seed: () => ctrlC.press() },
+      );
+
+      expect(started).toEqual([]);
+      expect(run.log).not.toContain("running");
       expect(run.files).toEqual([]);
       expect(run.code).toBe(130);
     });

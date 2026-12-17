@@ -286,7 +286,10 @@ export interface UiBenchDependencies {
   openDatabase: (options: {
     log: (line: string) => void;
   }) => Promise<OpenedDatabase>;
-  /** Calls `listener` on Ctrl-C until the function it returns is called. */
+  /**
+   * Calls `listener` on the first Ctrl-C, unless the function it returns was
+   * called first. A second Ctrl-C does what it would without the listener.
+   */
   onInterrupt: (listener: () => void) => () => void;
   /** Longest one scenario run may take before it fails. */
   runTimeoutMs: number;
@@ -309,7 +312,7 @@ function defaultDependencies(): UiBenchDependencies {
       }
     },
     onInterrupt(listener) {
-      process.on("SIGINT", listener);
+      process.once("SIGINT", listener);
       return () => process.off("SIGINT", listener);
     },
     openDatabase: (options) => openBenchDatabase(options),
