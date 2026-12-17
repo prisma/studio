@@ -635,8 +635,8 @@ which watches for the first row and the first sidebar link from the start
 of the page. Waiting for them after `page.goto` would add the time until
 the page's load event.
 
-The `open.sidebar.*` scenarios time what "time to first rows" means for
-most of a session: switching tables in a Studio that is already open.
+The `open.sidebar.*` scenarios time the "time to first rows" people meet
+most often: switching tables in a Studio that is already open.
 Every run starts in a fresh browser context, so Studio's row cache starts
 empty, and the order of visits sets its state:
 
