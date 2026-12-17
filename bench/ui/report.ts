@@ -30,7 +30,10 @@ export function toMetrics(
             : [value];
       })
       .map((value) =>
-        spec.unit === "ms" ? roundMs(value) : Math.round(value),
+        // A percent keeps one decimal, as a time does.
+        spec.unit === "ms" || spec.unit === "percent"
+          ? roundMs(value)
+          : Math.round(value),
       );
     const base = {
       id: metricId(scenario, spec.name),
@@ -49,8 +52,40 @@ export function toMetrics(
       };
     }
 
-    return { ...base, samples, ...summarizeSamples(samples) };
+    return {
+      ...base,
+      samples,
+      ...summarizeSamples(samples),
+      ...(spec.details ? { details: runDetails(spec.details, runs) } : {}),
+    };
   });
+}
+
+/**
+ * Each named run value, one per run, rounded to 0.01. Throws when a run has
+ * no number for one of them, so a misnamed detail fails its scenario instead
+ * of leaving details that don't line up with the samples.
+ */
+function runDetails(
+  names: readonly string[],
+  runs: readonly RunValues[],
+): Record<string, number[]> {
+  return Object.fromEntries(
+    names.map((name) => [
+      name,
+      runs.map((run, index) => {
+        const value = run[name];
+
+        if (typeof value !== "number") {
+          throw new Error(
+            `Run ${index + 1} has no number for the detail "${name}"`,
+          );
+        }
+
+        return Math.round(value * 100) / 100;
+      }),
+    ]),
+  );
 }
 
 /**

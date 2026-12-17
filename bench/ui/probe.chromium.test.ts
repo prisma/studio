@@ -202,7 +202,12 @@ describe.skipIf(!canRun)("Probe in Chromium", () => {
     await expect(probe.waitForSelector("#never", 1_000)).rejects.toThrow(
       /did not appear/,
     );
-  }, 20_000);
+    await expect(probe.measureRefreshInterval(40, 1_000)).rejects.toThrow(
+      /refresh interval/,
+    );
+    await probe.begin({ frames: true });
+    await expect(probe.stopFrames(1_000)).rejects.toThrow(/did not paint/);
+  }, 30_000);
 
   it("settles at the first frame painted after the page's last long task", async () => {
     const { page, probe } = await openPage(`

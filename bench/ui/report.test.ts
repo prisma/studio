@@ -49,6 +49,77 @@ describe("toMetrics", () => {
     expect(validateResults(asUiResults(metrics)).valid).toBe(true);
   });
 
+  it("keeps a percent to one decimal, as it does a time", () => {
+    const metrics = toMetrics(
+      {
+        ...scenario,
+        metrics: [
+          { kind: "timing", name: "", unit: "ms" },
+          { kind: "timing", name: "slow-frames", unit: "percent" },
+        ],
+      },
+      [{ "": 15.6, "slow-frames": 100 / 7 }],
+      "rows5m",
+    );
+
+    expect(metrics[1]).toMatchObject({ samples: [14.3], unit: "percent" });
+    expect(validateResults(asUiResults(metrics)).valid).toBe(true);
+  });
+
+  it("records the run values a spec names in its details, one per measured run", () => {
+    const metrics = toMetrics(
+      {
+        ...scenario,
+        metrics: [
+          { kind: "timing", name: "", unit: "ms" },
+          {
+            details: ["refreshIntervalMs", "refreshHz"],
+            kind: "timing",
+            name: "slow-frames",
+            unit: "percent",
+          },
+        ],
+      },
+      [
+        {
+          "": 15.6,
+          refreshHz: 72.04,
+          refreshIntervalMs: 13.881,
+          "slow-frames": 0,
+        },
+        {
+          "": 15.8,
+          refreshHz: 71.94,
+          refreshIntervalMs: 13.9,
+          "slow-frames": 2.5,
+        },
+      ],
+      "rows5m",
+    );
+
+    expect(metrics[0]).not.toHaveProperty("details");
+    expect(metrics[1]!.details).toEqual({
+      refreshHz: [72.04, 71.94],
+      refreshIntervalMs: [13.88, 13.9],
+    });
+    expect(validateResults(asUiResults(metrics)).valid).toBe(true);
+  });
+
+  it("fails the scenario when a run has no number for a detail its spec names, instead of leaving it out", () => {
+    expect(() =>
+      toMetrics(
+        {
+          ...scenario,
+          metrics: [
+            { details: ["refreshHz"], kind: "timing", name: "", unit: "ms" },
+          ],
+        },
+        [{ "": 15.6, refreshHz: 72.04 }, { "": 15.8 }],
+        "rows5m",
+      ),
+    ).toThrow('Run 2 has no number for the detail "refreshHz"');
+  });
+
   it("marks a metric no run produced as failed, keeping the file valid", () => {
     const metrics = toMetrics(scenario, [{ "": 30 }], undefined);
 

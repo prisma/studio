@@ -7,6 +7,7 @@
 import type { Page } from "playwright";
 
 import type { BundleFile } from "../targets/types";
+import { frameStats } from "./frames";
 import type { Probe, WindowResult } from "./probe";
 import {
   type MetricSpec,
@@ -16,6 +17,8 @@ import {
   type RunValues,
   type Scenario,
   type ScenarioContext,
+  scrollGesture,
+  sendOnSchedule,
   type UiTable,
   withPage,
 } from "./scenario";
@@ -26,6 +29,19 @@ const KEY_PRESSES_PER_DIRECTION = 8;
 const ROW_CLICKS = 6;
 const SCROLL_STEPS = 20;
 const SCROLL_STEP_PX = 300;
+/**
+ * Continuous scrolling covers the same 6,000 px as the stepped scroll in one
+ * scroll gesture at 2,500 px/s, which takes about 2.4 s.
+ */
+const CONTINUOUS_SCROLL_PX = SCROLL_STEPS * SCROLL_STEP_PX;
+const CONTINUOUS_SCROLL_SPEED = 2_500;
+/** Keydowns per held key: the press, then the repeats. */
+const HELD_KEY_PRESSES = 40;
+/**
+ * Key repeat about 30 times a second, Windows' default rate. The initial
+ * delay before the first repeat is left out: nothing is drawn in it.
+ */
+const KEY_REPEAT_INTERVAL_MS = 33;
 /** Large data sets can keep the page busy far longer than the default. */
 const SLOW_SETTLE = { timeoutMs: 180_000 };
 /**
@@ -55,6 +71,62 @@ function windowValues(result: WindowResult): RunValues {
     "main-thread": result.mainThreadMs,
     "max-long-task": result.maxLongTaskMs,
     tbt: result.totalBlockingTimeMs,
+  };
+}
+
+/**
+ * `inputDetail` is the run value about the input itself that `slow-frames`
+ * records in its details next to the display's refresh interval.
+ */
+function frameMetrics(inputDetail: string): MetricSpec[] {
+  return [
+    { kind: "timing", name: "", unit: "ms" },
+    { kind: "timing", name: "longest-frame", unit: "ms" },
+    {
+      details: ["refreshIntervalMs", "refreshHz", inputDetail],
+      kind: "timing",
+      name: "slow-frames",
+      unit: "percent",
+    },
+    { kind: "timing", name: "max-long-task", unit: "ms" },
+    { kind: "timing", name: "tbt", unit: "ms" },
+    { kind: "deterministic", name: "dom-nodes", unit: "count" },
+  ];
+}
+
+/**
+ * Records every frame while `sendInput` runs: p95 frame time as the main
+ * metric, the longest frame, and the percent of frames slower than 60 fps,
+ * with the display's refresh interval measured on the idle page first.
+ * `sendInput` resolves with run values about the input itself, such as how
+ * long it took.
+ */
+async function measureFrames(
+  probe: Probe,
+  sendInput: () => Promise<RunValues>,
+): Promise<{ result: WindowResult; values: RunValues }> {
+  const refreshIntervalMs = await probe.measureRefreshInterval();
+
+  await probe.begin({ frames: true });
+  const inputValues = await sendInput();
+  await probe.stopFrames();
+  await probe.settle({ quietFrames: 2 });
+  const result = await probe.end();
+  const stats = frameStats(result.frameDurationsMs, refreshIntervalMs);
+
+  return {
+    result,
+    values: {
+      "": stats.p95Ms,
+      "dom-nodes": result.domNodes,
+      ...inputValues,
+      "longest-frame": stats.longestMs,
+      "max-long-task": result.maxLongTaskMs,
+      refreshHz: 1000 / refreshIntervalMs,
+      refreshIntervalMs,
+      "slow-frames": stats.slowPercent,
+      tbt: result.totalBlockingTimeMs,
+    },
   };
 }
 
@@ -338,6 +410,113 @@ function scroll(axis: "X" | "Y"): Scenario {
       });
     },
     title: `${SCROLL_STEPS} ${axis === "X" ? "horizontal" : "vertical"} wheel steps of ${SCROLL_STEP_PX} px, ${rowsPerPage} rows per page (main-thread time)`,
+  };
+}
+
+function continuousScroll(axis: "X" | "Y"): Scenario {
+  const rowsPerPage = 500;
+
+  return {
+    dataset: (datasets) => datasets.wide.dataset,
+    id: `grid.scroll-${axis.toLowerCase()}-continuous.r${rowsPerPage}`,
+    metrics: frameMetrics("gestureMs"),
+    async run(context) {
+      const { driver } = context;
+
+      return await withPage(context, async (page, probe) => {
+        await openTable(
+          context,
+          page,
+          probe,
+          context.datasets.wide,
+          rowsPerPage,
+        );
+        const scroller = driver.gridScroller(page);
+        await pointAt(page, scroller);
+        await probe.settle();
+
+        const position = () =>
+          scroller.evaluate(
+            (element, horizontal) =>
+              horizontal ? element.scrollLeft : element.scrollTop,
+            axis === "X",
+          );
+        const start = await position();
+        let scrolled = 0;
+        const { values } = await measureFrames(probe, async () => {
+          const gestureMs = await scrollGesture(page, scroller, {
+            speed: CONTINUOUS_SCROLL_SPEED,
+            x: axis === "X" ? CONTINUOUS_SCROLL_PX : 0,
+            y: axis === "Y" ? CONTINUOUS_SCROLL_PX : 0,
+          });
+          // Read as the gesture ends, so a grid that hasn't caught up with
+          // it fails the check instead of ending the frames early.
+          scrolled = (await position()) - start;
+
+          return { gestureMs };
+        });
+
+        // Less 1 px: the end can be fractional, the position rounded.
+        expectState(
+          scrolled >= CONTINUOUS_SCROLL_PX - 1,
+          `grid scrolled ${CONTINUOUS_SCROLL_PX} px (${scrolled} px)`,
+        );
+
+        return values;
+      });
+    },
+    title: `Continuous ${axis === "X" ? "horizontal" : "vertical"} scrolling, one ${CONTINUOUS_SCROLL_PX} px scroll gesture at ${CONTINUOUS_SCROLL_SPEED} px/s, ${rowsPerPage} rows per page (p95 frame time)`,
+  };
+}
+
+function heldArrowKeys(rowsPerPage: number): Scenario {
+  return {
+    dataset: (datasets) => datasets.wide.dataset,
+    id: `grid.arrow-keys-held.r${rowsPerPage}`,
+    metrics: frameMetrics("inputLateMs"),
+    async run(context) {
+      const { driver } = context;
+
+      return await withPage(context, async (page, probe) => {
+        await openTable(
+          context,
+          page,
+          probe,
+          context.datasets.wide,
+          rowsPerPage,
+        );
+        await pointAndClick(page, driver.cell(page, 0, 1));
+        // Past the grid's typing-to-edit grace period after a focusing click.
+        await page.waitForTimeout(400);
+        await probe.settle();
+
+        const { values } = await measureFrames(probe, async () => {
+          let maxLateMs = 0;
+
+          for (const key of ["ArrowDown", "ArrowRight"]) {
+            // Pressing a key that is already down sends a repeat keydown
+            // (`repeat: true`), as holding it does.
+            const lateMs = await sendOnSchedule(
+              HELD_KEY_PRESSES,
+              KEY_REPEAT_INTERVAL_MS,
+              () => page.keyboard.down(key),
+            );
+            maxLateMs = Math.max(maxLateMs, lateMs);
+            await page.keyboard.up(key);
+          }
+
+          return { inputLateMs: maxLateMs };
+        });
+
+        expectState(
+          (await driver.focusedRowIndex(page)) === HELD_KEY_PRESSES,
+          `focus moved down ${HELD_KEY_PRESSES} rows`,
+        );
+
+        return values;
+      });
+    },
+    title: `Held arrow keys, repeating every ${KEY_REPEAT_INTERVAL_MS} ms, down then right, ${rowsPerPage} rows per page (p95 frame time)`,
   };
 }
 
@@ -794,6 +973,9 @@ export function createScenarios(): Scenario[] {
     ...ROWS_PER_PAGE.map(rowClicks),
     scroll("X"),
     scroll("Y"),
+    continuousScroll("X"),
+    continuousScroll("Y"),
+    heldArrowKeys(500),
     openLargeValues,
     ...SIDEBAR_OPEN_TABLES.flatMap((spec) => [
       sidebarOpen(spec, "cold"),

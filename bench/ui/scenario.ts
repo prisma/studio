@@ -39,6 +39,11 @@ export interface MetricSpec {
   name: string;
   unit: MetricUnit;
   kind: MetricKind;
+  /**
+   * Run values recorded in the metric's `details` instead of as metrics of
+   * their own: one entry per measured run under each name.
+   */
+  details?: readonly string[];
 }
 
 export type RunValues = Record<string, number | number[]>;
@@ -118,6 +123,90 @@ export async function pointAndClick(
   });
   await page.mouse.down();
   await page.mouse.up();
+}
+
+/**
+ * Sends `count` inputs `intervalMs` apart on a fixed clock, as a held key
+ * repeats: each goes out on time whether or not the page has handled the
+ * one before. Awaiting each would slow the
+ * input down to the page's pace whenever the page is busy, hiding the jank
+ * it should show. Resolves once the page has received every input, with the
+ * most any input went out past its slot, in ms: a starved benchmark
+ * process sends late inputs in a burst, so the frames would describe
+ * different input.
+ */
+export async function sendOnSchedule(
+  count: number,
+  intervalMs: number,
+  send: () => Promise<void>,
+): Promise<number> {
+  const sent: Promise<void>[] = [];
+  const start = performance.now();
+  let maxLateMs = 0;
+
+  for (let index = 0; index < count; index++) {
+    const due = start + index * intervalMs;
+    const wait = due - performance.now();
+
+    if (wait > 0) {
+      await new Promise((resolve) => setTimeout(resolve, wait));
+    }
+
+    maxLateMs = Math.max(maxLateMs, performance.now() - due);
+    const input = send();
+    // Handled by Promise.all below; this keeps an early failure from being
+    // reported as unhandled while later inputs are still being sent.
+    input.catch(() => undefined);
+    sent.push(input);
+  }
+
+  await Promise.all(sent);
+
+  return maxLateMs;
+}
+
+/**
+ * Scrolls `scroller` by `x` and `y` px with one synthetic scroll gesture from
+ * its middle, at `speed` px/s, and resolves with how long the gesture took,
+ * in ms. Chromium sends the gesture's wheel events itself: it paces them at
+ * the display's frame rate and merges them while the page is busy, as it
+ * does for a trackpad, so the page sees one scroll rather than a queue of
+ * separate wheel scrolls. The gesture has no momentum. The call returns once
+ * Chromium has handled the whole gesture, so a busy page makes it take
+ * longer.
+ */
+export async function scrollGesture(
+  page: Page,
+  scroller: Locator,
+  { speed, x, y }: { speed: number; x: number; y: number },
+): Promise<number> {
+  const box = await scroller.boundingBox();
+
+  if (!box) {
+    throw new Error("Scroll target is not visible");
+  }
+
+  const cdp = await page.context().newCDPSession(page);
+
+  try {
+    const start = performance.now();
+
+    await cdp.send("Input.synthesizeScrollGesture", {
+      gestureSourceType: "mouse",
+      preventFling: true,
+      speed,
+      x: box.x + box.width / 2,
+      // A gesture's distances point the way the content moves, the opposite
+      // of the scroll.
+      xDistance: -x,
+      y: box.y + box.height / 2,
+      yDistance: -y,
+    });
+
+    return performance.now() - start;
+  } finally {
+    await cdp.detach().catch(() => undefined);
+  }
 }
 
 /** Moves the pointer onto the middle of `target` in steps, without clicking. */
