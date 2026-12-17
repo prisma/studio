@@ -194,11 +194,16 @@ export function DataGridPagination(props: DataGridPaginationProps) {
           // place. The switch line is h-8, as tall as the page controls, so a
           // one-line footer is the same height with or without them. The
           // footer aligns to the bottom (`items-end`) and the row count is
-          // h-8 too, so the row count shares the switch's line.
-          <div className="flex flex-wrap-reverse items-center gap-2">
+          // h-8 too, so the row count shares the switch's line. The switch
+          // and its label never shrink or wrap; when the line runs out of
+          // room, the row count gives way and ends in an ellipsis, with the
+          // full count in its tooltip. `flex-1` (basis 0) makes this row take
+          // the free space first and shrink only to its own minimum width, so
+          // the row count is cut only when the controls cannot shrink further.
+          <div className="flex flex-1 flex-wrap-reverse items-center gap-2">
             <div
               className={cn(
-                "flex h-8 items-center gap-2 px-1 font-sans text-xs",
+                "flex h-8 shrink-0 items-center gap-2 px-1 font-sans text-xs",
                 shouldBlockInteraction && "opacity-70",
               )}
             >
@@ -217,7 +222,7 @@ export function DataGridPagination(props: DataGridPaginationProps) {
                 }}
               />
               <Label
-                className="cursor-pointer font-sans text-xs font-normal text-muted-foreground"
+                className="cursor-pointer whitespace-nowrap font-sans text-xs font-normal text-muted-foreground"
                 htmlFor={infiniteScrollControlId}
                 onMouseDown={handleBlockedMouseDown}
               >
@@ -465,8 +470,9 @@ export function DataGridPagination(props: DataGridPaginationProps) {
         )}
         {rowCountLabel == null ? null : (
           <span
-            className="flex h-8 shrink-0 items-center px-2 font-sans text-xs text-muted-foreground tabular-nums"
+            className="block h-8 min-w-0 truncate px-2 font-sans text-xs leading-8 text-muted-foreground tabular-nums"
             data-testid="data-grid-row-count"
+            title={rowCountLabel}
           >
             {rowCountLabel}
           </span>

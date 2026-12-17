@@ -62,6 +62,20 @@ const infiniteScrollSwitch = (): Locator =>
   page.getByRole("switch", { name: "Infinite scroll" });
 const rowCountLabel = (): Locator => page.getByTestId("data-grid-row-count");
 
+/** How many lines the "Infinite scroll" label's text is laid out on. */
+function infiniteScrollLabelLineCount(): Promise<number> {
+  return page
+    .locator("label")
+    .filter({ hasText: /^Infinite scroll$/ })
+    .evaluate((label) => {
+      const range = document.createRange();
+      range.selectNodeContents(label);
+      return new Set(
+        [...range.getClientRects()].map((rect) => Math.round(rect.top)),
+      ).size;
+    });
+}
+
 /** Runs SQL through the demo's own query endpoint and returns the rows. */
 async function runSql<Row = Record<string, unknown>>(
   sql: string,
@@ -272,6 +286,14 @@ describe("the table footer with infinite scroll", () => {
         controlsBox!.y + controlsBox!.height <= switchBox!.y ||
           switchBox!.y + switchBox!.height <= controlsBox!.y,
       ).toBe(true);
+      await expect(infiniteScrollLabelLineCount()).resolves.toBe(1);
+      // At 700px there is room for the whole row count next to the wrapped
+      // page controls, so it must not be cut short.
+      if (width >= 700) {
+        await expect(
+          rowCountLabel().evaluate((el) => el.scrollWidth <= el.clientWidth),
+        ).resolves.toBe(true);
+      }
 
       await page.mouse.move(switchCenter.x + 150, switchCenter.y - 200, {
         steps: 5,
@@ -290,6 +312,20 @@ describe("the table footer with infinite scroll", () => {
         switchBox,
       );
       await expect(rowCountOffset()).resolves.toBeLessThan(1);
+      // The label stays on one line; the row count gives way instead, and
+      // keeps its full text in a tooltip.
+      await expect(infiniteScrollLabelLineCount()).resolves.toBe(1);
+      await expect(rowCountLabel().getAttribute("title")).resolves.toBe(
+        "120 rows",
+      );
+      const [labelBox, countBox] = await Promise.all([
+        page
+          .locator("label")
+          .filter({ hasText: /^Infinite scroll$/ })
+          .boundingBox(),
+        rowCountLabel().boundingBox(),
+      ]);
+      expect(countBox!.x).toBeGreaterThanOrEqual(labelBox!.x + labelBox!.width);
       await screenshot(`infinite-scroll-footer-${width}px-on`);
 
       // A second click on the same spot turns infinite scroll off again.
