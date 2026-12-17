@@ -3,8 +3,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 /**
- * Dependencies only the benchmark needs, such as `embedded-postgres` (about
- * 310 MB of PostgreSQL binaries on an arm64 Mac). They live in
+ * Dependencies only the benchmark needs: `embedded-postgres` (about 310 MB of
+ * PostgreSQL binaries on an arm64 Mac) and DuckDB (about 68 MB, generates the
+ * TPC-H data). They live in
  * `bench/package.json` with their own lockfile instead of the root package,
  * so a plain `pnpm install` never downloads them. `pnpm bench:install`
  * installs them into `bench/node_modules`.
@@ -16,7 +17,10 @@ import { fileURLToPath } from "node:url";
 
 const BENCH_PACKAGE_DIRECTORY = fileURLToPath(new URL("../", import.meta.url));
 
-export const BENCH_DEPENDENCIES = ["embedded-postgres"] as const;
+export const BENCH_DEPENDENCIES = [
+  "embedded-postgres",
+  "@duckdb/node-api",
+] as const;
 
 export type BenchDependency = (typeof BENCH_DEPENDENCIES)[number];
 
@@ -76,6 +80,30 @@ export async function loadEmbeddedPostgres(): Promise<EmbeddedPostgresConstructo
   }>("embedded-postgres");
 
   return module.default;
+}
+
+export interface DuckDBConnection {
+  run(sql: string): Promise<unknown>;
+  runAndReadAll(sql: string): Promise<{ getRowObjectsJson(): unknown[] }>;
+  closeSync(): void;
+}
+
+export interface DuckDBInstance {
+  connect(): Promise<DuckDBConnection>;
+  closeSync(): void;
+}
+
+export interface DuckDBModule {
+  DuckDBInstance: {
+    create(
+      path: string,
+      options?: Record<string, string>,
+    ): Promise<DuckDBInstance>;
+  };
+}
+
+export async function loadDuckDB(): Promise<DuckDBModule> {
+  return await importBenchDependency<DuckDBModule>("@duckdb/node-api");
 }
 
 /** Imports a benchmark dependency, or says how to install it. */

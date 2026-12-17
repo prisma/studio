@@ -9,6 +9,7 @@ import type { Sql } from "postgres";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { isBenchDependencyInstalled } from "./bench-dependencies";
+import { findBunBinary, writeBunLauncher } from "./bun-binary";
 import {
   DISPOSABLE_DATABASE_COMMENT,
   NotDisposableDatabaseError,
@@ -21,9 +22,21 @@ import {
 } from "./postgres";
 
 const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
-const hasBun = spawnSync("bun", ["--version"]).status === 0;
 /** Ctrl-C reaches a process group, which only POSIX systems have. */
-const canSendCtrlC = hasBun && process.platform !== "win32";
+const canSendCtrlC =
+  findBunBinary() !== undefined && process.platform !== "win32";
+
+/** PostgreSQL uses System V shared memory on POSIX systems; `ipcs` lists it. */
+const canCheckSharedMemory =
+  process.platform !== "win32" && spawnSync("ipcs", ["-m"]).status === 0;
+
+/** Whether System V shared memory segment `id` exists (`ipcs -m`). */
+function sharedMemorySegmentExists(id: string): boolean {
+  // Both macOS and Linux print the segment id in the second column.
+  return spawnSync("ipcs", ["-m"], { encoding: "utf8" })
+    .stdout.split("\n")
+    .some((line) => line.trim().split(/\s+/)[1] === id);
+}
 
 /**
  * Runs against a real PostgreSQL server that the harness starts from the
@@ -121,34 +134,76 @@ describe.skipIf(!isBenchDependencyInstalled("embedded-postgres"))(
         log: (line) => lines.push(line),
       });
       const folder = /server in (.+)$/.exec(lines[0] ?? "")?.[1] ?? "";
-      const postmasterPid = Number(
-        readFileSync(path.join(folder, "data", "postmaster.pid"), "utf8").split(
-          "\n",
-        )[0],
-      );
+      const postmasterLines = readFileSync(
+        path.join(folder, "data", "postmaster.pid"),
+        "utf8",
+      ).split("\n");
+      const postmasterPid = Number(postmasterLines[0]);
+      // Line 7 holds the shared memory key and id.
+      const segmentId = postmasterLines[6]?.trim().split(/\s+/)[1] ?? "";
 
-      // Like a crash: the server is gone before the harness stops it.
-      process.kill(postmasterPid, "SIGKILL");
-      await vi.waitFor(
-        () => expect(() => process.kill(postmasterPid, 0)).toThrow(),
-        { timeout: 10_000 },
-      );
+      try {
+        // Like a crash: the server is gone before the harness stops it.
+        process.kill(postmasterPid, "SIGKILL");
+        await vi.waitFor(
+          () => expect(() => process.kill(postmasterPid, 0)).toThrow(),
+          { timeout: 10_000 },
+        );
 
-      await database.close();
-      expect(existsSync(folder)).toBe(false);
+        await database.close();
+        expect(existsSync(folder)).toBe(false);
+      } finally {
+        // A killed server can't remove its System V shared memory segment,
+        // and macOS allows only 32, so every run of this test would use one
+        // up. Remove it, as the server does when it stops normally.
+        if (canCheckSharedMemory && /^\d+$/.test(segmentId)) {
+          spawnSync("ipcrm", ["-m", segmentId]);
+        }
+      }
+
+      if (canCheckSharedMemory) {
+        // Without the id, the check below would pass without checking.
+        expect(segmentId).toMatch(/^\d+$/);
+        // ipcrm only marks a segment that the server's other processes still
+        // have attached; it goes once they have exited.
+        await vi.waitFor(
+          () => expect(sharedMemorySegmentExists(segmentId)).toBe(false),
+          { timeout: 10_000 },
+        );
+      }
     }, 30_000);
 
     // A terminal sends SIGINT to the whole process group. embedded-postgres's
     // own exit hook then stops its servers and exits the process, whether or
     // not close() has run or finished.
-    async function foldersLeftAfterCtrlC(script: string): Promise<string[]> {
+    async function foldersLeftAfterCtrlC(
+      script: string,
+      options: { pathPrefix?: string } = {},
+    ): Promise<string[]> {
       const tmp = await mkdtemp(path.join(os.tmpdir(), "studio-bench-ctrl-c-"));
 
       try {
-        const child = spawn("bun", ["-e", script], {
+        const env = {
+          ...process.env,
+          PATH: [options.pathPrefix, process.env.PATH]
+            .filter(Boolean)
+            .join(path.delimiter),
+          TMPDIR: tmp,
+          TEMP: tmp,
+          TMP: tmp,
+        };
+        // Bun itself, as `bun` on this PATH runs it: a launcher in between
+        // can end with the signal, and its exit is not the run's.
+        const bun = findBunBinary(env);
+
+        if (bun === undefined) {
+          throw new Error(`bun on ${env.PATH} did not report its binary.`);
+        }
+
+        const child = spawn(bun, ["-e", script], {
           cwd: REPO_ROOT,
           detached: true,
-          env: { ...process.env, TMPDIR: tmp, TEMP: tmp, TMP: tmp },
+          env,
           stdio: ["ignore", "pipe", "pipe"],
         });
         let output = "";
@@ -212,6 +267,35 @@ describe.skipIf(!isBenchDependencyInstalled("embedded-postgres"))(
             'import { openBenchDatabase } from "./bench/core/postgres.ts"; const database = await openBenchDatabase({ env: {} }); process.once("SIGINT", () => { void database.close().finally(() => process.exit(130)); }); console.log("ready"); setInterval(() => {}, 1000);',
           ),
         ).toEqual([]);
+      },
+      60_000,
+    );
+
+    it.skipIf(!canSendCtrlC)(
+      "deletes its folder when Ctrl-C arrives, with a launcher as bun on PATH",
+      async () => {
+        const launcherFolder = await mkdtemp(
+          path.join(os.tmpdir(), "studio-bench-ctrl-c-"),
+        );
+
+        try {
+          const launcherRan = await writeBunLauncher(
+            launcherFolder,
+            findBunBinary()!,
+          );
+
+          expect(
+            await foldersLeftAfterCtrlC(
+              'import { openBenchDatabase } from "./bench/core/postgres.ts"; const database = await openBenchDatabase({ env: {} }); process.once("SIGINT", () => { void database.close().finally(() => process.exit(130)); }); console.log("ready"); setInterval(() => {}, 1000);',
+              { pathPrefix: launcherFolder },
+            ),
+          ).toEqual([]);
+          // It answered the question for Bun's binary, so it was first on
+          // the PATH and could run.
+          expect(existsSync(launcherRan)).toBe(true);
+        } finally {
+          await rm(launcherFolder, { force: true, recursive: true });
+        }
       },
       60_000,
     );

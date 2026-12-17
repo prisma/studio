@@ -8,7 +8,10 @@ export function createSampleResults(
     schemaVersion: 1,
     suite: "data",
     target: { kind: "local", label: "PostgreSQL 17.12 (embedded)" },
-    studio: { version: "0.38.0", commit: "0dc3dd5" },
+    studio: {
+      version: "0.38.0",
+      commit: "0dc3dd55768d652220d5732bae2d2c8409c11531",
+    },
     environment: {
       os: "Darwin 27.2.0 arm64",
       cpuModel: "Apple M1",
