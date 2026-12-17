@@ -683,9 +683,9 @@ main metric has the 1 s budget.
 
 ## CI reporting job
 
-`.github/workflows/bench.yml` runs the data benchmark on every pull request and every push to `main`, against a real PostgreSQL 17 service container on an `ubuntu-24.04` runner. It compares the results with the committed baseline (`pnpm bench:compare`), writes the comparison to the job summary and uploads the JSON results as an artifact.
+`.github/workflows/bench.yml` runs on every pull request and every push to `main`, on an `ubuntu-24.04` runner. It first runs the benchmark's own real-server tests (`pnpm vitest run --project bench`), which skip in `pnpm test` because that doesn't install the bench package. It then runs the data benchmark against a real PostgreSQL 17 service container, compares the results with the committed baseline (`pnpm bench:compare`), writes the comparison to the job summary and uploads the JSON results as an artifact.
 
-The job only reports. Nothing it flags fails it, so it never blocks a pull request. It goes red only when the benchmark or the comparison can't run, or when a results file contains the database password or a symbolic link; then nothing is printed or uploaded.
+The job only reports. Nothing it flags fails it, so it never blocks a pull request. It goes red only when the benchmark's real-server tests fail, when the benchmark or the comparison can't run, or when a results file contains the database password or a symbolic link. When the tests fail, the benchmark doesn't run. When a results file contains the password or a link, nothing is printed or uploaded.
 
 It runs on `pull_request`, never `pull_request_target`, with `permissions: contents: read` and no secrets, so a fork PR runs it with the same read-only token. It reports in the job summary rather than a PR comment for the same reason: a comment needs a write token. A fork PR controls the code that produces its own numbers, so its summary is advisory.
 

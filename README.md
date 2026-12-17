@@ -710,7 +710,8 @@ CI yet; run it locally for browser behaviour changes.
 `.github/workflows/bench.yml` runs the benchmark on the same triggers and compares
 it with the baseline in `bench/baselines/`. Its `bench (report only)` check writes
 the comparison to the job summary and never fails because of what it flags; see
-[Architecture/benchmark.md](Architecture/benchmark.md).
+[Architecture/benchmark.md](Architecture/benchmark.md). It also runs the
+benchmark's real-server tests, which `pnpm test` skips, and fails when one fails.
 
 ## Compute Preview Deploys
 

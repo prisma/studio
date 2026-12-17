@@ -104,8 +104,15 @@ jobs:
           -c "create database studio_bench"
           -c "comment on database studio_bench is 'prisma-studio-bench: disposable'"
 
-      # TODO(part 1): command and env for the real-server guard tests. They
-      # skip in `pnpm test` without the bench package, so they run only here.
+      # The benchmark's real-server tests: the database guard, seeding and its
+      # refusals, Ctrl-C cleanup and a full run at scale 0.01. Each file starts
+      # its own throwaway server from the embedded-postgres binaries, so this
+      # step uses neither the service container nor STUDIO_BENCH_DATABASE_URL:
+      # don't set it here, not even empty. They skip in `pnpm test`, which
+      # doesn't install the bench package, so they run only here. These check
+      # correctness, not timings, so a failure fails the job.
+      - name: Run the benchmark's real-server tests
+        run: pnpm vitest run --project bench
 
       # Scale 0.01 is the CI size of every dataset. The URL reaches the harness
       # only through the environment. Its password is public (it is in this
