@@ -1,7 +1,8 @@
-# Runs the benchmark on every pull request and every push to main, compares the
-# results with the baseline committed in bench/baselines/, and writes the
-# comparison to the job summary. It only reports: a flagged regression never
-# fails the job. See "CI reporting job" in Architecture/benchmark.md.
+# Runs the query and browser benchmarks on every pull request and every push
+# to main, compares the results with the baselines committed in
+# bench/baselines/, and writes the comparison to the job summary. It only
+# reports: a flagged regression never fails the job. See "CI reporting job" in
+# Architecture/benchmark.md.
 #
 # Security: this runs on `pull_request` (never `pull_request_target`), uses no
 # secrets and only reads the repository, so fork PRs get the same read-only
@@ -83,6 +84,12 @@ jobs:
       - name: Install the benchmark dependencies
         run: pnpm bench:install
 
+      # The browser benchmark and its Chromium tests use Playwright's Chromium,
+      # at the version the root package's Playwright pins. --with-deps also
+      # installs the system libraries it needs on Ubuntu.
+      - name: Install Chromium
+        run: pnpm exec playwright install --with-deps chromium
+
       # A PR is compared with its base branch's baseline, so a PR that edits
       # bench/baselines/ can't hide its own change. A run on main uses its own.
       - name: Pick the baseline
@@ -105,12 +112,15 @@ jobs:
           -c "comment on database studio_bench is 'prisma-studio-bench: disposable'"
 
       # The benchmark's real-server tests: the database guard, seeding and its
-      # refusals, Ctrl-C cleanup and a full run at scale 0.01. Each file starts
-      # its own throwaway server from the embedded-postgres binaries, so this
-      # step uses neither the service container nor STUDIO_BENCH_DATABASE_URL:
-      # don't set it here, not even empty. They skip in `pnpm test`, which
-      # doesn't install the bench package, so they run only here. These check
-      # correctness, not timings, so a failure fails the job.
+      # refusals, Ctrl-C cleanup and a full query benchmark at scale 0.01, plus
+      # the browser probe's checks in Chromium. Each real-server file starts its
+      # own throwaway server from the embedded-postgres binaries, so this step
+      # uses neither the service container nor STUDIO_BENCH_DATABASE_URL: don't
+      # set it here, not even empty. They skip in `pnpm test`, which doesn't
+      # install the bench package or Chromium, so they run only here. The heavy
+      # tests (STUDIO_INCLUDE_HEAVY_LOCAL_TESTS) stay off: they build Studio
+      # again, and the browser benchmark below runs every scenario anyway.
+      # These check correctness, not timings, so a failure fails the job.
       - name: Run the benchmark's real-server tests
         run: pnpm vitest run --project bench
 
@@ -118,9 +128,19 @@ jobs:
       # only through the environment. Its password is public (it is in this
       # file), but the check below would catch the harness writing it out.
       - name: Run the data benchmark
+        id: data
         env:
           STUDIO_BENCH_DATABASE_URL: postgres://bench:${{ env.DB_PASSWORD }}@127.0.0.1:5432/studio_bench
         run: pnpm bench:data --scale 0.01
+
+      # Builds Studio for production, as the publish workflow does, and measures
+      # it in headless Chromium on the same database. It also runs when the
+      # data benchmark failed, so one broken suite doesn't hide the other.
+      - name: Run the browser benchmark
+        if: ${{ !cancelled() && (steps.data.outcome == 'success' || steps.data.outcome == 'failure') }}
+        env:
+          STUDIO_BENCH_DATABASE_URL: postgres://bench:${{ env.DB_PASSWORD }}@127.0.0.1:5432/studio_bench
+        run: pnpm bench:ui --scale 0.01
 
       # Runs before anything prints or uploads the results, also after a failed
       # benchmark. Symbolic links are refused because the upload follows them.
