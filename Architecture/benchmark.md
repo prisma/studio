@@ -728,7 +728,9 @@ Bundle sizes, `load.script` and the scroll scenarios' total main-thread
 time have no budget: there is no agreed target for them, so they are meant
 to be tracked against earlier runs instead. The CI job reports them without
 a comparison for now (see CI reporting job). The scroll scenarios' per-step
-latency has the 100 ms input budget.
+latency has the 100 ms input budget. The typing scenarios' `max-long-task`
+is recorded without a budget of its own: the 50 ms target applies to their
+per-key times.
 
 Loading scenarios (`open.cold`, `open.large-values`, the sidebar and the
 schema visualizer) have no long-task budget. Evaluating the bundle, or
