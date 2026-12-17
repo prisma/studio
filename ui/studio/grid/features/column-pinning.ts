@@ -23,8 +23,8 @@ export function getColumnPinningStyles(
   const cellHoverClass =
     kind === "cell" && !options.isRowSelected
       ? isPinnedCell
-        ? "group-hover:!bg-muted"
-        : "group-hover:bg-muted"
+        ? "group-hover:!bg-table-row-hover"
+        : "group-hover:bg-table-row-hover"
       : undefined;
   const regularCellLayerClass =
     kind === "cell" && !isPinned ? "relative z-0" : undefined;

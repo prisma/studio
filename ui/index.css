@@ -363,8 +363,10 @@
   --color-studio-background: var(--background);
   --color-table-cell-odd: var(--background);
   --color-table-cell-even: var(--background);
+  --color-table-row-hover: var(--studio-row-hover-background);
   --color-table-row-selected-odd: var(--studio-row-selected-background);
   --color-table-row-selected-even: var(--studio-row-selected-background);
+  --color-table-row-selected-edge: var(--studio-row-selected-edge);
   --color-table-head: var(--background);
   --color-table-border: var(--border-weak);
 
@@ -637,13 +639,22 @@
   --studio-cell-height: 38px;
   --studio-staged-cell-background: var(--prism-yellow-50);
   --studio-staged-cell-background-hover: var(--prism-yellow-100);
-  /* Selected grid rows: a --primary tint over --background, stronger than the
-     row hover tint (--muted) and keeping muted text at >= 4.5:1. */
+  /* Grid row under the pointer: --muted at half strength (Eclipse Table's
+     muted/50), opaque so pinned cells stay solid. Kept quieter than a
+     selected row. */
+  --studio-row-hover-background: color-mix(
+    in oklab,
+    var(--background) 50%,
+    var(--muted) 50%
+  );
+  /* Selected grid rows: a light cyan (Prisma Postgres accent) tint, marked
+     by --studio-row-selected-edge on the row's tick cell. */
   --studio-row-selected-background: color-mix(
     in oklab,
     var(--background) 90%,
-    var(--primary) 10%
+    var(--prism-cyan-500) 10%
   );
+  --studio-row-selected-edge: var(--prism-cyan-600);
   --text-xs: 0.75rem;
   --chart-background: #ffffff;
   --chart-foreground: #3a3b3c;
@@ -717,13 +728,18 @@
   --chart-5: var(--prism-red-300);
   --studio-staged-cell-background: color-mix(in srgb, var(--prism-yellow-300) 16%, transparent);
   --studio-staged-cell-background-hover: color-mix(in srgb, var(--prism-yellow-300) 22%, transparent);
-  /* Dark mode needs a stronger tint: at 10% the selected row was darker than
-     a hovered row (--muted) and barely differed from unselected rows. */
+  /* Redeclared so the mixes use the dark --background and --muted. */
+  --studio-row-hover-background: color-mix(
+    in oklab,
+    var(--background) 50%,
+    var(--muted) 50%
+  );
   --studio-row-selected-background: color-mix(
     in oklab,
-    var(--background) 80%,
-    var(--primary) 20%
+    var(--background) 86%,
+    var(--prism-cyan-400) 14%
   );
+  --studio-row-selected-edge: var(--prism-cyan-400);
   --chart-background: var(--popover);
   --chart-foreground: var(--muted-foreground);
   --chart-foreground-muted: var(--muted-foreground);
