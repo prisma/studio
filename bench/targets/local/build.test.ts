@@ -5,7 +5,14 @@ import {
 } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { existsSync, readFileSync } from "node:fs";
-import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
+import {
+  appendFile,
+  mkdir,
+  mkdtemp,
+  rm,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, posix, resolve, sep, win32 } from "node:path";
 import { PassThrough } from "node:stream";
@@ -234,12 +241,24 @@ describe("assertBenchBuild", () => {
     await utimes(indexJs(repo), builtAt, builtAt);
     await writeBenchBuildStamp(repo, "source-a");
 
-    await writeFile(indexJs(repo), "export {};");
+    await writeFile(indexJs(repo), "export {z}");
     await utimes(indexJs(repo), builtAt + 60, builtAt + 60);
 
     await expect(assertBenchBuild(repo, "source-a")).rejects.toThrow(
       "Run without --skip-build",
     );
+  });
+
+  // The stamp hashes content: the same bytes are the build it recorded.
+  it("accepts a dist/ rewritten since with the same bytes", async () => {
+    const repo = await fakeRepo();
+    await utimes(indexJs(repo), builtAt, builtAt);
+    await writeBenchBuildStamp(repo, "source-a");
+
+    await writeFile(indexJs(repo), "export {};");
+    await utimes(indexJs(repo), builtAt + 60, builtAt + 60);
+
+    await expect(assertBenchBuild(repo, "source-a")).resolves.toBeUndefined();
   });
 
   it("refuses a dist/ rebuilt since, even with the same time", async () => {
@@ -249,6 +268,77 @@ describe("assertBenchBuild", () => {
 
     await writeFile(indexJs(repo), "export { dev };");
     await utimes(indexJs(repo), builtAt, builtAt);
+
+    await expect(assertBenchBuild(repo, "source-a")).rejects.toThrow(
+      "Run without --skip-build",
+    );
+  });
+
+  /** A `dist/` with the other files the local target loads, then stamped. */
+  async function stampedRepo() {
+    const repo = await fakeRepo();
+    await mkdir(join(repo, "dist/data/bff"), { recursive: true });
+    await writeFile(join(repo, "dist/data/bff/index.js"), "export {};");
+    await writeFile(join(repo, "dist/ui/index.css"), "body {}");
+    await writeFile(join(repo, "dist/chunk-a.js"), "export {};");
+    await writeBenchBuildStamp(repo, "source-a");
+    return repo;
+  }
+
+  it("refuses a dist/ with any other file edited since", async () => {
+    const repo = await stampedRepo();
+
+    await appendFile(join(repo, "dist/data/bff/index.js"), "// edit\n");
+
+    await expect(assertBenchBuild(repo, "source-a")).rejects.toThrow(
+      "Run without --skip-build",
+    );
+  });
+
+  it("refuses a dist/ with an edit that keeps a file's size and time", async () => {
+    const repo = await stampedRepo();
+    const bff = join(repo, "dist/data/bff/index.js");
+    await utimes(bff, builtAt, builtAt);
+    await writeBenchBuildStamp(repo, "source-a");
+
+    await writeFile(bff, "export {y}");
+    await utimes(bff, builtAt, builtAt);
+
+    await expect(assertBenchBuild(repo, "source-a")).rejects.toThrow(
+      "Run without --skip-build",
+    );
+  });
+
+  it("refuses a dist/ with a file added since", async () => {
+    const repo = await stampedRepo();
+
+    await writeFile(join(repo, "dist/chunk-x.js"), "export {};");
+
+    await expect(assertBenchBuild(repo, "source-a")).rejects.toThrow(
+      "Run without --skip-build",
+    );
+  });
+
+  it("refuses a dist/ with a file removed since", async () => {
+    const repo = await stampedRepo();
+
+    await rm(join(repo, "dist/ui/index.css"));
+
+    await expect(assertBenchBuild(repo, "source-a")).rejects.toThrow(
+      "Run without --skip-build",
+    );
+  });
+
+  it("refuses a stamp written before it recorded every file", async () => {
+    const repo = await stampedRepo();
+    const stampPath = join(
+      repo,
+      "node_modules/.cache/studio-bench/build-stamp.json",
+    );
+    await writeFile(
+      stampPath,
+      JSON.stringify({ mtimeMs: 0, size: 10, source: "source-a" }),
+    );
 
     await expect(assertBenchBuild(repo, "source-a")).rejects.toThrow(
       "Run without --skip-build",
