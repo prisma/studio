@@ -6,7 +6,8 @@
  * none of them applied. These tests open a 120-row table, turn infinite
  * scroll on, scroll to the end, and check that the footer shows the switch
  * and the row count without page controls, and that the page controls come
- * back when infinite scroll is turned off, with the switch staying in place.
+ * back when infinite scroll is turned off, with the switch staying in place,
+ * also in a narrow window where the paged footer wraps onto two lines.
  *
  * They use their own table (`infinite_footer_e2e_<random id>`), created once
  * and dropped at the end, so no other table is touched. Nothing is written to
@@ -82,9 +83,9 @@ async function runSql<Row = Record<string, unknown>>(
   return rows;
 }
 
-async function openTable() {
+async function openTable(width = 1440) {
   context = await browser.newContext({
-    viewport: { height: 900, width: 1440 },
+    viewport: { height: 900, width },
   });
   page = await context.newPage();
   await page.goto(`${baseUrl}/#table=${table.name}&schema=public&view=table`);
@@ -232,4 +233,81 @@ describe("the table footer with infinite scroll", () => {
     await page.getByRole("button", { name: "Go to next page" }).click();
     await expect.poll(() => cell(0, "n").textContent()).toBe("26");
   });
+
+  // In a narrow window the paged footer wraps onto two lines. The footer
+  // sits at the bottom of the grid, so if the switch were on the top line,
+  // dropping the page controls would move it down, and a second click on
+  // the same spot would land on the grid instead.
+  it.each([420, 700])(
+    "keeps the switch in place in a %dpx window, where the paged footer wraps",
+    async (width) => {
+      await openTable(width);
+      const footerHeight = () =>
+        rowCountLabel()
+          .locator("..")
+          .boundingBox()
+          .then((box) => box!.height);
+      const pagedFooterHeight = await footerHeight();
+      const switchBox = await infiniteScrollSwitch().boundingBox();
+      const switchCenter = {
+        x: switchBox!.x + switchBox!.width / 2,
+        y: switchBox!.y + switchBox!.height / 2,
+      };
+
+      // The page controls must have wrapped onto their own line, or this
+      // width does not test the wrapped footer.
+      const controlsBox = await pageControls().boundingBox();
+      expect(
+        controlsBox!.y + controlsBox!.height <= switchBox!.y ||
+          switchBox!.y + switchBox!.height <= controlsBox!.y,
+      ).toBe(true);
+
+      await page.mouse.move(switchCenter.x + 150, switchCenter.y - 200, {
+        steps: 5,
+      });
+      await page.mouse.move(switchCenter.x, switchCenter.y, { steps: 5 });
+      await page.mouse.down();
+      await page.mouse.up();
+      await expect.poll(() => pageControls().count()).toBe(0);
+      await expect(
+        infiniteScrollSwitch().getAttribute("aria-checked"),
+      ).resolves.toBe("true");
+      // The footer is now one line, so it is shorter, but the switch has
+      // not moved.
+      await expect(footerHeight()).resolves.toBeLessThan(pagedFooterHeight);
+      await expect(infiniteScrollSwitch().boundingBox()).resolves.toEqual(
+        switchBox,
+      );
+      await screenshot(`infinite-scroll-footer-${width}px-on`);
+
+      // A second click on the same spot turns infinite scroll off again.
+      await page.mouse.down();
+      await page.mouse.up();
+      await expect.poll(() => pageControls().count()).toBe(1);
+      await expect(
+        infiniteScrollSwitch().getAttribute("aria-checked"),
+      ).resolves.toBe("false");
+      await expect(infiniteScrollSwitch().boundingBox()).resolves.toEqual(
+        switchBox,
+      );
+      await expect(footerHeight()).resolves.toBe(pagedFooterHeight);
+      await screenshot(`infinite-scroll-footer-${width}px-off`);
+
+      // From the keyboard, focus stays on the switch while the controls
+      // drop and come back.
+      await page.keyboard.press("Space");
+      await expect.poll(() => pageControls().count()).toBe(0);
+      await expect(
+        infiniteScrollSwitch().evaluate((el) => el === document.activeElement),
+      ).resolves.toBe(true);
+      await page.keyboard.press("Space");
+      await expect.poll(() => pageControls().count()).toBe(1);
+      await expect(
+        infiniteScrollSwitch().evaluate((el) => el === document.activeElement),
+      ).resolves.toBe(true);
+      await expect(infiniteScrollSwitch().boundingBox()).resolves.toEqual(
+        switchBox,
+      );
+    },
+  );
 });

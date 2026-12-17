@@ -126,7 +126,7 @@ export function DataGridPagination(props: DataGridPaginationProps) {
 
   return (
     <div className="rounded-b-lg overflow-visible sticky bottom-0 left-0 border-t-0 w-full z-20 p-0">
-      <div className="flex items-center justify-between gap-2 py-2 px-3 border-t border-table-border rounded-b-[calc(var(--radius-lg)-1px)] backdrop-blur-sm bg-background/90">
+      <div className="flex items-end justify-between gap-2 py-2 px-3 border-t border-table-border rounded-b-[calc(var(--radius-lg)-1px)] backdrop-blur-sm bg-background/90">
         {variant === "basic" ? (
           <div className="flex items-center gap-2">
             <Button
@@ -187,10 +187,18 @@ export function DataGridPagination(props: DataGridPaginationProps) {
             </Button>
           </div>
         ) : (
-          <div className="flex min-h-8 flex-wrap items-center gap-2">
+          // The footer sits at the bottom of the grid, so when this row wraps
+          // on a narrow screen, `flex-wrap-reverse` keeps the switch on the
+          // bottom line and moves the page controls above it. Dropping them
+          // then shrinks the footer from the top and the switch stays in
+          // place. The switch line is h-8, as tall as the page controls, so a
+          // one-line footer is the same height with or without them. The
+          // footer aligns to the bottom (`items-end`) and the row count is
+          // h-8 too, so the row count shares the switch's line.
+          <div className="flex flex-wrap-reverse items-center gap-2">
             <div
               className={cn(
-                "flex h-7 items-center gap-2 px-1 font-sans text-xs",
+                "flex h-8 items-center gap-2 px-1 font-sans text-xs",
                 shouldBlockInteraction && "opacity-70",
               )}
             >
@@ -219,7 +227,8 @@ export function DataGridPagination(props: DataGridPaginationProps) {
             {/*
               Infinite scroll loads rows by scrolling, so page controls do not
               apply; the footer keeps only the switch and the row count. The
-              switch comes first so it stays in place when they are dropped.
+              switch comes first so it stays in place when they are dropped
+              on a wide screen.
             */}
             {infiniteScrollEnabled ? null : (
               <div
@@ -456,7 +465,7 @@ export function DataGridPagination(props: DataGridPaginationProps) {
         )}
         {rowCountLabel == null ? null : (
           <span
-            className="shrink-0 px-2 font-sans text-xs text-muted-foreground tabular-nums"
+            className="flex h-8 shrink-0 items-center px-2 font-sans text-xs text-muted-foreground tabular-nums"
             data-testid="data-grid-row-count"
           >
             {rowCountLabel}
