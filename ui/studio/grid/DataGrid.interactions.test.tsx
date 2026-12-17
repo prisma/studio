@@ -2392,10 +2392,10 @@ describe("DataGrid interactions", () => {
     // The pinned selector cell's `!important` hover tint would beat the
     // selected tint while the pointer is over the row.
     expect(getCell(1, "__ps_select").className).not.toContain(
-      "group-hover:!bg-muted",
+      "group-hover:!bg-table-row-hover",
     );
     expect(getCell(0, "__ps_select").className).toContain(
-      "group-hover:!bg-muted",
+      "group-hover:!bg-table-row-hover",
     );
 
     cleanup();

@@ -23,6 +23,27 @@ afterEach(() => {
  */
 describe("openBenchDatabase with STUDIO_BENCH_DATABASE_URL", () => {
   it.each([
+    ["empty", ""],
+    ["only whitespace", "  "],
+  ])(
+    "refuses a variable that is set but %s, instead of starting a throwaway server",
+    async (_, value) => {
+      // A secret that didn't resolve often arrives as an empty string.
+      const attempt = openBenchDatabase({
+        env: { [DATABASE_URL_ENV]: value },
+      }).then(async (database) => {
+        await database.close();
+        return "started a throwaway server";
+      });
+
+      await expect(attempt).rejects.toThrow(
+        "STUDIO_BENCH_DATABASE_URL is set but empty, so the benchmark won't start a throwaway server in its place. Set it to the connection string of a disposable database, or unset it.",
+      );
+    },
+    30_000,
+  );
+
+  it.each([
     ["postgres", "postgres://postgres:postgres@127.0.0.1:1/studio_bench"],
     ["a short password", "postgres://bench:Sh0rt-pw@127.0.0.1:1/studio_bench"],
   ])(

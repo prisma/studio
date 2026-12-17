@@ -269,6 +269,9 @@ devDependencies:
   happy-dom:
     specifier: 20.8.9
     version: 20.8.9
+  lucide:
+    specifier: 0.562.0
+    version: 0.562.0
   lucide-react:
     specifier: 0.562.0
     version: 0.562.0(react@19.2.4)
@@ -9293,6 +9296,10 @@ packages:
       react: ^16.5.1 || ^17.0.0 || ^18.0.0 || ^19.0.0
     dependencies:
       react: 19.2.4
+    dev: true
+
+  /lucide@0.562.0:
+    resolution: {integrity: sha512-k1Fb8ZMnRQovWRlea7Jr0b9UKA29IM7/cu79+mJrhVohvA2YC/Ti3Sk+G+h/SIu3IlrKT4RAbWMHUBBQd1O6XA==}
     dev: true
 
   /magic-string@0.30.21:

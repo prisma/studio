@@ -60,6 +60,12 @@ Expected impact: lower baseline render cost.
 
 Expected impact: prevents future regressions.
 
+Status: the query side exists. `pnpm bench:data` (see `benchmark.md`) times
+the queries the table view sends on large and wide tables against a real
+PostgreSQL server and writes a versioned results file. Still to come: the
+browser scenario with long-task budgets on `all_data_types` (PRS-1726) and
+the CI job that compares results against a baseline (PRS-1727).
+
 ## Column Virtualization Update Model (implemented)
 
 Center-column virtualization is driven by scroll events, not render-time state:

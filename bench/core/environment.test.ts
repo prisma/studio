@@ -6,6 +6,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { captureEnvironment, captureStudioInfo } from "./environment";
+import { createSampleResults } from "./sample-results";
 
 describe("captureStudioInfo", () => {
   let repo: string;
@@ -63,5 +64,11 @@ describe("captureEnvironment", () => {
       os: `${os.type()} ${os.release()} ${os.arch()}`,
     });
     expect(environment.cpuCount).toBeGreaterThanOrEqual(1);
+  });
+});
+
+describe("createSampleResults", () => {
+  it("records a full 40-character commit, as captureStudioInfo does", () => {
+    expect(createSampleResults().studio.commit).toMatch(/^[0-9a-f]{40}$/);
   });
 });
