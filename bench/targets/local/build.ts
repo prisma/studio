@@ -204,16 +204,21 @@ async function hashDistFiles(repoRoot: string): Promise<BuildStamp["files"]> {
   async function visit(dir: string): Promise<void> {
     for (const entry of await readdir(dir, { withFileTypes: true })) {
       const path = join(dir, entry.name);
+      const name = relative(distDir, path).split(sep).join("/");
 
       if (entry.isDirectory()) {
         await visit(path);
-      } else {
+      } else if (entry.isFile()) {
         files.push([
-          relative(distDir, path).split(sep).join("/"),
+          name,
           createHash("sha256")
             .update(await readFile(path))
             .digest("hex"),
         ]);
+      } else {
+        // `pnpm build` writes only files. Reading a named pipe would wait for
+        // a writer, and a link could point anywhere.
+        throw new Error(`dist/${name} is not a regular file`);
       }
     }
   }

@@ -433,12 +433,12 @@ scenarios drive the app only through the target's `TargetSession` and
    and `createPostgresAdapter`. The bundle step fails if any Studio source
    file ends up in the bundle.
    - `--skip-build` reuses `dist/` only if the benchmark built it from the
-     source checked out now (the committed tree, uncommitted changes, also to
-     files marked `--assume-unchanged` or `--skip-worktree`, and new files,
-     all outside `bench/`) and no file under `dist/` was edited, added or
-     removed since. The build stamp records the SHA-256 of every file under
-     `dist/`, so an edit that keeps a file's size and modification time
-     still counts, and a file rewritten with the same bytes doesn't. A plain
+     source checked out now: the committed tree, uncommitted changes (also to
+     files marked `--assume-unchanged` or `--skip-worktree`) and new files,
+     all outside `bench/`. No file under `dist/` may have been edited, added
+     or removed since: the build stamp records the SHA-256 of every file
+     there, so an edit that keeps a file's size and modification time still
+     counts, and a file rewritten with the same bytes doesn't. A plain
      `pnpm build` compiles Studio's development-only checks in, a build of
      another commit measures other code, and a partly rewritten `dist/`
      measures neither.
