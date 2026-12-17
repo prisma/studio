@@ -110,11 +110,13 @@ describe.skipIf(!canRun)("pnpm bench:ui on PostgreSQL", () => {
       );
     expect(empty).toEqual([]);
     // Each typing scenario times every key it typed: one sample per key.
+    // In the cell editor, the key that opens the editor is timed apart.
     const typing = results.metrics
-      .filter((metric) => /^ui\.type\.[^.]+\.[^.]+$/.test(metric.id))
+      .filter((metric) => /^ui\.type\.[^.]+\.[^.]+(\.open)?$/.test(metric.id))
       .map((metric) => `${metric.id} ${metric.samples.length}`);
     expect(typing).toEqual([
-      `ui.type.cell-editor.r500 ${TYPED_TEXT.length}`,
+      `ui.type.cell-editor.r500 ${TYPED_TEXT.length - 1}`,
+      "ui.type.cell-editor.r500.open 1",
       `ui.type.search.r500 ${TYPED_TEXT.length}`,
       `ui.type.sql-editor.rows1k ${TYPED_TEXT.length}`,
     ]);

@@ -164,7 +164,7 @@ export function createStudioDriver(options: StudioDriverOptions): AppDriver {
         return null;
       }
 
-      // "10000 row(s) returned in 42ms"
+      // "1000 row(s) returned in 42ms"
       const match = /^(\d+) row/.exec((await summary.innerText()).trim());
 
       return match ? Number(match[1]) : null;

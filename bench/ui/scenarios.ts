@@ -29,9 +29,10 @@ const SCROLL_STEP_PX = 300;
 /** Large data sets can keep the page busy far longer than the default. */
 const SLOW_SETTLE = { timeoutMs: 180_000 };
 /**
- * What the typing scenarios type, one key at a time. Lowercase letters and
- * digits need no modifier on any keyboard layout, and the first is a letter,
- * which opens a focused cell's editor.
+ * What the typing scenarios type, one key at a time. Playwright types with
+ * its own US layout, where lowercase letters and digits need no modifier.
+ * The first key opens a focused cell's editor, as any printable key but
+ * Space does.
  */
 export const TYPED_TEXT = "orders42";
 /** Rows of `rows_5m` in the SQL result: the table has 50,000 at scale 0.01. */
@@ -622,7 +623,11 @@ function typeInCellEditor(rowsPerPage: number): Scenario {
   return {
     dataset: (datasets) => datasets.wide.dataset,
     id: `type.cell-editor.r${rowsPerPage}`,
-    metrics: [{ kind: "timing", name: "", unit: "ms" }, ...WINDOW_METRICS],
+    metrics: [
+      { kind: "timing", name: "", unit: "ms" },
+      { kind: "timing", name: "open", unit: "ms" },
+      ...WINDOW_METRICS,
+    ],
     async run(context) {
       const { driver } = context;
 
@@ -642,10 +647,17 @@ function typeInCellEditor(rowsPerPage: number): Scenario {
         await page.waitForTimeout(400);
         await probe.settle();
 
-        // The first key opens the editor with that key in it; the rest go
-        // into the editor.
-        const { keys, result } = await typeText(page, probe);
         const editor = driver.cellEditor(page);
+        expectState(
+          (await editor.count()) === 0,
+          "no editor is open before typing",
+        );
+
+        // The first key opens the editor with that key in it; the rest go
+        // into the editor. They are timed apart, so opening the editor
+        // doesn't hide the time of typing in it.
+        const { keys, result } = await typeText(page, probe);
+        const [open, ...typed] = keys;
         const draft = await editor.inputValue();
 
         // Leave without saving: Escape drops the draft.
@@ -662,10 +674,10 @@ function typeInCellEditor(rowsPerPage: number): Scenario {
           "the cell still shows its stored value",
         );
 
-        return { "": keys, ...windowValues(result) };
+        return { "": typed, open: open!, ...windowValues(result) };
       });
     },
-    title: `Type ${TYPED_TEXT.length} keys into a text cell's editor (type to edit, then Escape), ${rowsPerPage} rows per page`,
+    title: `Type to edit a text cell: ${TYPED_TEXT.length} keys, the first opens the editor (\`open\`), then Escape; ${rowsPerPage} rows per page`,
   };
 }
 
@@ -688,6 +700,9 @@ function typeInSearch(rowsPerPage: number): Scenario {
         await pointAndClick(page, driver.searchControl(page));
         const input = driver.searchInput(page);
         await input.waitFor();
+        // Past the search box's 200 ms opening transition, which changes
+        // layout every frame without making the page busy.
+        await page.waitForTimeout(300);
         await probe.settle();
         expectState(
           await input.evaluate((element) => element === document.activeElement),

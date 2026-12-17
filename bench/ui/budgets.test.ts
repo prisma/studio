@@ -89,6 +89,26 @@ describe("UI budgets", () => {
     expect(getBudgetResult(fast!)).toMatchObject({ max: 50, over: false });
   });
 
+  it("holds the typing scenarios' keys and the cell editor's opening key to the typing budget, and none of their other metrics", () => {
+    const keys = [
+      "ui.type.cell-editor.r500",
+      "ui.type.cell-editor.r500.open",
+      "ui.type.search.r500",
+      "ui.type.sql-editor.rows1k",
+    ];
+    const others = [
+      "ui.type.cell-editor.r500.max-long-task",
+      "ui.type.search.r500.tbt",
+      "ui.type.search.r500.main-thread",
+      "ui.type.sql-editor.rows1k.dom-nodes",
+      "ui.type.sql-editor.rows1k.data-requests",
+      "ui.type.sql-editor.rows1k.data-bytes",
+    ];
+
+    expect(keys.map((id) => findBudget(id)?.max)).toEqual([50, 50, 50, 50]);
+    expect(others.filter((id) => findBudget(id))).toEqual([]);
+  });
+
   it("has a budget for every main timing metric", () => {
     const ids = [
       "ui.open.cold",

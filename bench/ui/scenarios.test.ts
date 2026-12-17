@@ -147,6 +147,7 @@ ui.schema.many-tables.data-requests count deterministic
 ui.schema.many-tables.data-bytes bytes deterministic
 ui.schema.many-tables.nodes count deterministic
 ui.type.cell-editor.r500 ms timing
+ui.type.cell-editor.r500.open ms timing
 ui.type.cell-editor.r500.max-long-task ms timing
 ui.type.cell-editor.r500.tbt ms timing
 ui.type.cell-editor.r500.main-thread ms timing

@@ -37,11 +37,13 @@ describe("createStudioDriver", () => {
     await driver.gotoTable(page, table);
     await driver.gotoSchema(page, "manyTables");
     await driver.gotoDatabase(page, "main");
+    await driver.gotoSql(page, "main");
 
     expect(urls).toEqual([
       "http://host/main#schema=public&table=rows_5m&view=table",
       "http://host/manyTables#view=schema",
       "http://host/main#",
+      "http://host/main#view=sql",
     ]);
   });
 
