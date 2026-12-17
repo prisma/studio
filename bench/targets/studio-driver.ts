@@ -52,6 +52,12 @@ export function createStudioDriver(options: StudioDriverOptions): AppDriver {
       await page.goto(options.urlFor(database, ""));
     },
 
+    async gotoSql(page, database) {
+      await page.goto(
+        options.urlFor(database, buildStudioHash({ view: "sql" })),
+      );
+    },
+
     cell(page, rowIndex, columnIndex) {
       return dataCells(page, rowIndex).nth(columnIndex);
     },
@@ -123,6 +129,45 @@ export function createStudioDriver(options: StudioDriverOptions): AppDriver {
             Number((cell as HTMLElement).dataset.gridRowIndex),
           ),
         );
+    },
+
+    cellEditor(page) {
+      return page.locator(
+        '[data-studio-cell-editor="true"] :is(input, textarea)',
+      );
+    },
+
+    stagedCells(page) {
+      return page.locator("td.ps-staged-cell");
+    },
+
+    searchControl(page) {
+      return page.getByRole("button", { name: "Global search" });
+    },
+
+    searchInput(page) {
+      return page.getByRole("textbox", { name: "Global search" });
+    },
+
+    sqlEditor(page) {
+      return page.locator(".cm-content");
+    },
+
+    runSqlControl(page) {
+      return page.getByRole("button", { name: "Run SQL" });
+    },
+
+    async sqlResultRowCount(page) {
+      const summary = page.getByTestId("sql-result-summary");
+
+      if ((await summary.count()) === 0) {
+        return null;
+      }
+
+      // "10000 row(s) returned in 42ms"
+      const match = /^(\d+) row/.exec((await summary.innerText()).trim());
+
+      return match ? Number(match[1]) : null;
     },
 
     sidebarTables(page) {

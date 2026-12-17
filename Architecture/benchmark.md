@@ -534,8 +534,8 @@ There is no Console or Supabase target yet. To add one:
 
 The browser benchmark measures how quickly Studio's UI responds to what
 people do on large databases: opening a table, turning pages, clicking
-rows, moving with the arrow keys, scrolling, opening a page of large
-values, and the sidebar and schema visualizer with 1,500 tables. It
+rows, moving with the arrow keys, scrolling, typing, opening a page of
+large values, and the sidebar and schema visualizer with 1,500 tables. It
 measures the production build that users get, on real PostgreSQL.
 
 ```bash
@@ -610,7 +610,7 @@ and has run with Bun 1.4.5 on macOS (arm64).
 | --- | --- |
 | `max-long-task`, `tbt` | A Long Tasks API observer in the page. It sees only tasks over 50 ms, so `max-long-task` is 0 when there were none. Chromium reports durations in whole milliseconds, so a 50.4 ms task reads 50. Total blocking time is the sum of each task's time over 50 ms, as in Lighthouse. A browser without the Long Tasks API fails the scenario rather than report no long tasks. |
 | First paint of an element or of new text (`open.cold`, `sidebar.many-tables`, the first row's text after a page turn, `open.large-values`, `open.sidebar.*`, the schema's first node) | Checked in every animation frame. The time is taken in the first task after the frame it was first painted in, so tasks queued before that, such as React effects, count too. |
-| Input latency (`row-click`, `arrow-keys`, scroll `step-latency`) | From the input event's `timeStamp` to the first frame painted after it (`requestAnimationFrame`, then a `MessageChannel` message). A click counts from `pointerdown`, so it includes the few milliseconds between pressing and releasing the button. A scroll step counts from the last wheel event before the scroll, so a wheel event that scrolled nothing isn't counted into the next step. Input is real: the pointer moves to its target in steps, and keys and the wheel go through Playwright. |
+| Input latency (`row-click`, `arrow-keys`, `type.*`, scroll `step-latency`) | From the input event's `timeStamp` to the first frame painted after it (`requestAnimationFrame`, then a `MessageChannel` message). A click counts from `pointerdown`, so it includes the few milliseconds between pressing and releasing the button. A scroll step counts from the last wheel event before the scroll, so a wheel event that scrolled nothing isn't counted into the next step. Input is real: the pointer moves to its target in steps, and keys and the wheel go through Playwright. |
 | `main-thread` | Chrome DevTools Protocol (CDP) `Performance.getMetrics`: the change in `TaskDuration` over the measured window. |
 | `data-requests`, `data-bytes`, `asset-bytes` | CDP `Network` events. |
 | `dom-nodes` | The page's element count at the end of the window. |
@@ -661,6 +661,9 @@ outside the page, so a page that stops painting fails its scenario.
 | `open.sidebar.wide71.warm`, `open.sidebar.rows5m.warm` | The same, but returning to a table opened earlier in the page, whose rows Studio still has cached |
 | `sidebar.many-tables` | Open the 1,500-table database, until the frame the first sidebar table was painted in |
 | `schema.many-tables` | Open the schema visualizer with 1,500 tables, until its nodes are laid out and the page is quiet (the first frame after its last task over 50 ms) |
+| `type.cell-editor.r500` | Type 8 keys into the editor of a text cell on the 71-column table, 500 rows per page: the first key opens the editor (type to edit), the rest go into it, then Escape |
+| `type.search.r500` | Type 8 keys into the table's search box on the 71-column table, 500 rows per page, then Escape |
+| `type.sql-editor.rows1k` | Type 8 keys on a new line in the SQL editor while a 1,000-row result from the 5M-row table is showing (`select * … limit 1000`, nine columns) |
 
 `open.cold` and `sidebar.many-tables` read the frame from the probe,
 which watches for the first row and the first sidebar link from the start
@@ -697,12 +700,23 @@ Every scenario except `bundle` and `load.script` also records
 the two scroll scenarios record `main-thread`, `data-requests` and
 `data-bytes` too.
 
+The typing scenarios press the keys of `orders42` one at a time with
+Playwright's keyboard, waiting for three quiet frames after each, as the
+arrow-key scenarios do. Their main metric holds one input-to-next-paint
+time per key. Their window ends a few frames after the last key, before
+the work a pause in typing starts later: the search's query (350 ms) and
+the SQL editor's lint (500 ms). They change no data: the cell editor is
+left with Escape, and the scenario fails if an edit is staged or the cell
+shows a different value; the search is closed with Escape before its
+query runs; the typed SQL line is never run.
+
 ### Budgets (`bench/ui/budgets.ts`)
 
 | Metrics | Statistic | Budget | Why |
 | --- | --- | --- | --- |
 | `max-long-task` of grid interactions and page turns | max | under 50 ms | No main-thread task over 50 ms in any run (`Architecture/wide-grid-performance.md` acceptance criterion). Every reported task is over 50 ms, even one that reads 50, so any is flagged. |
 | row clicks, arrow keys, scroll steps | p95 | 100 ms | RAIL: respond to input within 100 ms |
+| typed keys (`type.*`) | p95 | 50 ms | Studio's typing target: about 50 ms per keystroke |
 | page turns, large values, schema visualizer | median | 1 s | RAIL: keep a navigation within 1 s |
 | cold open, sidebar | median | 1 s | Show first content within 1 s |
 

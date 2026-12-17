@@ -28,6 +28,14 @@ const SCROLL_STEPS = 20;
 const SCROLL_STEP_PX = 300;
 /** Large data sets can keep the page busy far longer than the default. */
 const SLOW_SETTLE = { timeoutMs: 180_000 };
+/**
+ * What the typing scenarios type, one key at a time. Lowercase letters and
+ * digits need no modifier on any keyboard layout, and the first is a letter,
+ * which opens a focused cell's editor.
+ */
+export const TYPED_TEXT = "orders42";
+/** Rows of `rows_5m` in the SQL result: the table has 50,000 at scale 0.01. */
+const SQL_RESULT_ROWS = 1000;
 
 const WINDOW_METRICS: MetricSpec[] = [
   { kind: "timing", name: "max-long-task", unit: "ms" },
@@ -59,6 +67,34 @@ function expectState(condition: boolean, message: string): void {
   if (!condition) {
     throw new Error(`Scenario did not reach the expected state: ${message}`);
   }
+}
+
+/**
+ * Types `TYPED_TEXT` into whatever has focus, one real key press at a time,
+ * and returns the measured window with one latency per key. The window ends
+ * a few quiet frames after the last key, before any debounced work a pause
+ * in typing starts (the search's 350 ms, the SQL lint's 500 ms).
+ */
+async function typeText(
+  page: Page,
+  probe: Probe,
+): Promise<{ keys: number[]; result: WindowResult }> {
+  await probe.begin();
+  for (const key of TYPED_TEXT) {
+    await page.keyboard.press(key);
+    await probe.settle({ quietFrames: 3 });
+  }
+  const result = await probe.end();
+  const keys = result.interactions
+    .filter((interaction) => interaction.type === "key")
+    .map((interaction) => interaction.latencyMs);
+
+  expectState(
+    keys.length === TYPED_TEXT.length,
+    `${TYPED_TEXT.length} key presses were timed (${keys.length})`,
+  );
+
+  return { keys, result };
 }
 
 const coldOpen: Scenario = {
@@ -582,6 +618,149 @@ const scriptStart: Scenario = {
     "Script start: main-thread compile and evaluate time while the page loads",
 };
 
+function typeInCellEditor(rowsPerPage: number): Scenario {
+  return {
+    dataset: (datasets) => datasets.wide.dataset,
+    id: `type.cell-editor.r${rowsPerPage}`,
+    metrics: [{ kind: "timing", name: "", unit: "ms" }, ...WINDOW_METRICS],
+    async run(context) {
+      const { driver } = context;
+
+      return await withPage(context, async (page, probe) => {
+        await openTable(
+          context,
+          page,
+          probe,
+          context.datasets.wide,
+          rowsPerPage,
+        );
+        // The first row's text column.
+        const cell = driver.cell(page, 0, 1);
+        const value = await cell.textContent();
+        await pointAndClick(page, cell);
+        // Past the grid's typing-to-edit grace period after a focusing click.
+        await page.waitForTimeout(400);
+        await probe.settle();
+
+        // The first key opens the editor with that key in it; the rest go
+        // into the editor.
+        const { keys, result } = await typeText(page, probe);
+        const editor = driver.cellEditor(page);
+        const draft = await editor.inputValue();
+
+        // Leave without saving: Escape drops the draft.
+        await page.keyboard.press("Escape");
+        await editor.waitFor({ state: "detached" });
+
+        expectState(draft === TYPED_TEXT, `the editor holds "${TYPED_TEXT}"`);
+        expectState(
+          (await driver.stagedCells(page).count()) === 0,
+          "Escape left no edit staged",
+        );
+        expectState(
+          (await cell.textContent()) === value,
+          "the cell still shows its stored value",
+        );
+
+        return { "": keys, ...windowValues(result) };
+      });
+    },
+    title: `Type ${TYPED_TEXT.length} keys into a text cell's editor (type to edit, then Escape), ${rowsPerPage} rows per page`,
+  };
+}
+
+function typeInSearch(rowsPerPage: number): Scenario {
+  return {
+    dataset: (datasets) => datasets.wide.dataset,
+    id: `type.search.r${rowsPerPage}`,
+    metrics: [{ kind: "timing", name: "", unit: "ms" }, ...WINDOW_METRICS],
+    async run(context) {
+      const { driver } = context;
+
+      return await withPage(context, async (page, probe) => {
+        await openTable(
+          context,
+          page,
+          probe,
+          context.datasets.wide,
+          rowsPerPage,
+        );
+        await pointAndClick(page, driver.searchControl(page));
+        const input = driver.searchInput(page);
+        await input.waitFor();
+        await probe.settle();
+        expectState(
+          await input.evaluate((element) => element === document.activeElement),
+          "the search box has focus",
+        );
+
+        const { keys, result } = await typeText(page, probe);
+        const typed = await input.inputValue();
+
+        // Close the search before its debounce runs a query, so the next
+        // run starts with the database idle.
+        await page.keyboard.press("Escape");
+        await input.waitFor({ state: "hidden" });
+
+        expectState(
+          typed === TYPED_TEXT,
+          `the search box holds "${TYPED_TEXT}"`,
+        );
+
+        return { "": keys, ...windowValues(result) };
+      });
+    },
+    title: `Type ${TYPED_TEXT.length} keys into the table's search box, ${rowsPerPage} rows per page`,
+  };
+}
+
+const typeInSqlEditor: Scenario = {
+  dataset: (datasets) => datasets.big.dataset,
+  id: `type.sql-editor.rows${SQL_RESULT_ROWS / 1000}k`,
+  metrics: [{ kind: "timing", name: "", unit: "ms" }, ...WINDOW_METRICS],
+  async run(context) {
+    const { driver } = context;
+    const { big } = context.datasets;
+    const query = `select * from ${big.schema}.${big.table} order by id limit ${SQL_RESULT_ROWS}`;
+
+    return await withPage(context, async (page, probe) => {
+      await driver.gotoSql(page, big.database);
+      const editor = driver.sqlEditor(page);
+      await editor.waitFor({ timeout: 60_000 });
+      await pointAndClick(page, editor);
+      // Setup, not measured: the query goes in as one insertion.
+      await page.keyboard.insertText(query);
+      await pointAndClick(page, driver.runSqlControl(page));
+      await driver.cell(page, 0, 0).waitFor({ timeout: SLOW_SETTLE.timeoutMs });
+      await probe.settle(SLOW_SETTLE);
+      expectState(
+        (await driver.sqlResultRowCount(page)) === SQL_RESULT_ROWS,
+        `the result has ${SQL_RESULT_ROWS} rows`,
+      );
+
+      // Type on a new line below the query, with the result showing.
+      await pointAndClick(page, editor);
+      await page.keyboard.press("ControlOrMeta+End");
+      await page.keyboard.press("Enter");
+      await probe.settle();
+
+      const { keys, result } = await typeText(page, probe);
+
+      expectState(
+        (await editor.innerText()) === `${query}\n${TYPED_TEXT}`,
+        `the editor holds the query, then "${TYPED_TEXT}" on its own line`,
+      );
+      expectState(
+        (await driver.sqlResultRowCount(page)) === SQL_RESULT_ROWS,
+        "the result is still showing",
+      );
+
+      return { "": keys, ...windowValues(result) };
+    });
+  },
+  title: `Type ${TYPED_TEXT.length} keys into the SQL editor with a ${SQL_RESULT_ROWS.toLocaleString("en-US")}-row result showing`,
+};
+
 export function createScenarios(): Scenario[] {
   return [
     bundleSizes,
@@ -599,5 +778,8 @@ export function createScenarios(): Scenario[] {
     ]),
     sidebarManyTables,
     schemaManyTables,
+    typeInCellEditor(500),
+    typeInSearch(500),
+    typeInSqlEditor,
   ];
 }

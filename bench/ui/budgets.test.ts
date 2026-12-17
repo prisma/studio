@@ -75,6 +75,20 @@ describe("UI budgets", () => {
     });
   });
 
+  it("holds each typed key to 50 ms at p95, so a 120 ms keystroke is flagged", () => {
+    const [slow, fast] = applyBudgets([
+      metric("ui.type.search.r500", [20, 22, 25, 30, 120]),
+      metric("ui.type.sql-editor.rows1k", [12, 15, 18, 20, 40]),
+    ]);
+
+    expect(getBudgetResult(slow!)).toMatchObject({
+      max: 50,
+      over: true,
+      statistic: "p95",
+    });
+    expect(getBudgetResult(fast!)).toMatchObject({ max: 50, over: false });
+  });
+
   it("has a budget for every main timing metric", () => {
     const ids = [
       "ui.open.cold",
@@ -87,6 +101,9 @@ describe("UI budgets", () => {
       "ui.open.large-values",
       "ui.sidebar.many-tables",
       "ui.schema.many-tables",
+      "ui.type.cell-editor.r500",
+      "ui.type.search.r500",
+      "ui.type.sql-editor.rows1k",
     ];
 
     expect(ids.filter((id) => !findBudget(id))).toEqual([]);
