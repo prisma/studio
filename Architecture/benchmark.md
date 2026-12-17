@@ -20,6 +20,7 @@ files.
 | `bench/datasets` | Generates and seeds the datasets (see Query benchmark). |
 | `bench/data` | The query benchmark: scenarios, measuring, EXPLAIN and the `pnpm bench:data` runner. |
 | `bench/package.json` | A private package for the heavy dependencies (see below). Never published. |
+| `bench/targets` | Where Studio runs during a browser benchmark: the target interface and the local production-build target (see Benchmark targets). |
 
 Suites add their own folders next to `bench/core` and their own sections
 below.
@@ -409,3 +410,98 @@ would add:
 
 Metric ids would gain the dialect, for example
 `data.page.first.rows5m-mysql`, or a separate `target`.
+
+## Benchmark targets
+
+A target is a place where Studio runs during a browser benchmark: today the
+local production build, later Console Studio or Supabase's table editor.
+Each target implements `BenchTarget` in `bench/targets/types.ts`. Browser
+scenarios drive the app only through the target's `TargetSession` and
+`AppDriver`, so they run unchanged on every target.
+
+### The local target
+
+`bench/targets/local` measures what an embedder ships, never the dev demo.
+
+1. **Build.** `pnpm build` with `CI=true`, as the publish workflow runs it
+   (tsup compiles `process.env.NODE_ENV` from `CI`). The build step receives
+   only the variables it needs to find and run its tools (`PATH`, `HOME` and
+   the like), so settings such as `NODE_ENV` can't change its output. Then
+   esbuild bundles a minimal embedder page (`bench/targets/local/client.tsx`)
+   from `dist/`, minified and with React's production build. The page
+   imports Studio the way an embedder does: `Studio`, `createStudioBFFClient`
+   and `createPostgresAdapter`. The bundle step fails if any Studio source
+   file ends up in the bundle.
+   - `--skip-build` reuses `dist/` only if the benchmark built it from the
+     source checked out now: the committed tree, uncommitted changes (also to
+     files marked `--assume-unchanged` or `--skip-worktree`) and new files,
+     all outside `bench/`. A plain `pnpm build` compiles Studio's
+     development-only checks in, and a build of another commit measures
+     other code.
+   - Runs share the checkout's `dist/`, so run one benchmark per checkout at
+     a time. The end-to-end test below also rebuilds `dist/`.
+2. **Serve.** `bench/targets/local/host.ts` serves the page and answers
+   Studio's BFF requests (`query`, `sequence`, `transaction` and `sql-lint`)
+   with the published postgres.js executor. Unlike the demo host, it runs
+   requests concurrently and cancels a query in PostgreSQL when the browser
+   abandons the request.
+   - Studio's executor sends the cancel through the same connection pool
+     (PRS-1738), so the host runs at most 9 requests at a time on a pool of
+     10 per database and queues the rest. A queued request the browser
+     abandons never runs.
+   - In an abandoned `transaction` request, Studio's executor lets the
+     running statement finish and only skips the ones after it (PRS-1804).
+     Studio sends transactions only to save edits, which the benchmark
+     scenarios never do.
+   - In an abandoned `sql-lint` request, Studio's executor returns at once
+     but doesn't cancel its `EXPLAIN`, which runs until it finishes or
+     reaches the lint's 1-second statement timeout (PRS-1804).
+   - It listens on 127.0.0.1 only. A BFF request needs the per-run token
+     header from the page, a JSON content type, a `Host` header naming the
+     host and a body of at most 1 MB. Anything else gets a 4xx, and a query
+     error is returned in Studio's BFF answer shape, not as an HTTP error.
+3. **Limits.**
+   - The host speaks HTTP/1.1, so Chromium sends it at most 6 requests at a
+     time. A hosted target served over HTTP/2 has no such limit; keep that
+     in mind when comparing targets.
+   - A client that pipelines requests on one connection and then leaves can
+     still have a queued request run. Browsers don't pipeline.
+   - On an abort, the host frees the request's slot as soon as the executor
+     returns, before the executor releases the connection. A burst of
+     aborts while the pool is full could still lose connections
+     (PRS-1737). Benchmark runs stay far below the pool size.
+
+The host's tests against real PostgreSQL run whenever `pnpm bench:install`
+has run. The end-to-end test of the local target also builds the package
+and starts Chromium, so it needs `STUDIO_INCLUDE_HEAVY_LOCAL_TESTS=1` and
+Playwright's Chromium too, and is skipped without them. `pnpm bench:install`
+doesn't install Chromium, so install it once first:
+
+```bash
+pnpm exec playwright install chromium
+pnpm bench:install && STUDIO_INCLUDE_HEAVY_LOCAL_TESTS=1 pnpm vitest run --project bench bench/targets
+```
+
+### Adding a target
+
+There is no Console or Supabase target yet. To add one:
+
+1. Add `bench/targets/<kind>/index.ts` that returns a `BenchTarget`:
+   - `kind`, and a `label` free of credentials;
+   - `capabilities`: what the target can measure, for example `bundle` (only
+     the local target can measure its own build);
+   - `start()`, which returns a `TargetSession`.
+2. In the session:
+   - `newContext(browser)` creates a signed-in browser context, for example
+     from a storage state.
+   - `driver` drives the app. Console embeds the same Studio, so its driver
+     is `createStudioDriver({ urlFor })`, with `urlFor` building Console's
+     URL for a database and Studio's hash. This assumes Console keeps
+     Studio's URL hash state and DOM attributes, at a Studio version close
+     to the one being measured; check that when you add the target.
+     Supabase needs its own `AppDriver` with its own selectors.
+   - `stop()` cleans up.
+3. Read credentials only from environment variables named `STUDIO_BENCH_*`,
+   and add them to the run's secrets so they are redacted (see Secrets).
+4. Seed the target's database with the benchmark's datasets. It must be
+   marked disposable (see Database guard).
