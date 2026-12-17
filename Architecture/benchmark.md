@@ -20,7 +20,7 @@ files.
 | `bench/datasets` | Generates and seeds the datasets (see Query benchmark). |
 | `bench/data` | The query benchmark: scenarios, measuring, EXPLAIN and the `pnpm bench:data` runner. |
 | `bench/compare` | `pnpm bench:compare`: compares a results file with a baseline (see CI reporting job). |
-| `bench/baselines` | The committed CI baseline, one file per suite (see Updating the baseline). |
+| `bench/baselines` | The committed CI baseline of the query benchmark (see Updating the baseline). |
 | `bench/package.json` | A private package for the heavy dependencies (see below). Never published. |
 | `bench/targets` | Where Studio runs during a browser benchmark: the target interface and the local production-build target (see Benchmark targets). |
 | `bench/ui` | The browser benchmark, `pnpm bench:ui`: the in-page probe, the scenarios, the UI budgets and the runner (see Browser benchmark). |
@@ -665,9 +665,10 @@ A metric over its budget is flagged in the summary and in
 when a scenario fails.
 
 Bundle sizes, `load.script` and the scroll scenarios' total main-thread
-time have no budget: there is no agreed target for them, so they are
-tracked against earlier runs instead (the CI job in PRS-1727). The scroll
-scenarios' per-step latency has the 100 ms input budget.
+time have no budget: there is no agreed target for them, so they are meant
+to be tracked against earlier runs instead. The CI job reports them without
+a comparison for now (see CI reporting job). The scroll scenarios' per-step
+latency has the 100 ms input budget.
 
 Loading scenarios (`open.cold`, `open.large-values`, the sidebar and the
 schema visualizer) have no long-task budget. Evaluating the bundle, or
@@ -694,9 +695,9 @@ main metric has the 1 s budget.
 
 ## CI reporting job
 
-`.github/workflows/bench.yml` runs on every pull request and every push to `main`, on an `ubuntu-24.04` runner. It first runs the benchmark's own real-server tests (`pnpm vitest run --project bench`), which skip in `pnpm test` because that doesn't install the bench package. It then runs the data benchmark against a real PostgreSQL 17 service container, compares the results with the committed baseline (`pnpm bench:compare`), writes the comparison to the job summary and uploads the JSON results as an artifact. The job takes about 2 minutes.
+`.github/workflows/bench.yml` runs on every pull request and every push to `main`, on an `ubuntu-24.04` runner. It installs Playwright's Chromium, then runs the benchmark's own tests (`pnpm vitest run --project bench`): the real-server tests and the browser probe's Chromium tests, which skip in `pnpm test` because that installs neither the bench package nor Chromium. The heavy tests (`STUDIO_INCLUDE_HEAVY_LOCAL_TESTS=1`) stay off: they build Studio again, and the browser benchmark runs every scenario anyway. It then runs the data benchmark and the browser benchmark (`pnpm bench:ui`, which builds Studio for production) against a real PostgreSQL 17 service container, compares the query benchmark's results with the committed baseline (`pnpm bench:compare`), writes the comparison to the job summary and uploads the JSON results as an artifact. The browser benchmark's results are reported without a comparison for now (see Updating the baseline). The job takes 11 to 14 minutes, 8.5 to 11 of them in the browser benchmark.
 
-The job only reports. Nothing it flags fails it, so it never blocks a pull request. It goes red only when the benchmark's real-server tests fail, when the benchmark or the comparison can't run, or when a results file contains the database password or a symbolic link. When the tests fail, the benchmark doesn't run. When a results file contains the password or a link, nothing is printed or uploaded.
+The job only reports. Nothing it flags fails it, so it never blocks a pull request. It goes red only when the benchmark's tests fail, when a benchmark or the comparison can't run, when a browser scenario fails, or when a results file contains the database password or a symbolic link. `pnpm bench:ui` exits with 1 when a scenario fails; a failed query scenario only shows as failed in the summary. When the tests fail, the benchmarks don't run. The browser benchmark also runs when the data benchmark failed, so one broken suite doesn't hide the other. When a results file contains the password or a link, nothing is printed or uploaded.
 
 It runs on `pull_request`, never `pull_request_target`, with `permissions: contents: read` and no secrets, so a fork PR runs it with the same read-only token. It reports in the job summary rather than a PR comment for the same reason: a comment needs a write token. A fork PR controls the code that produces its own numbers, so its summary is advisory.
 
@@ -706,10 +707,10 @@ It runs on `pull_request`, never `pull_request_target`, with `permissions: conte
 - The table under each suite lists only the flagged metrics: baseline median, current median, the change, and the current p95. The full list is under "All metrics".
 - **Plan changes and deterministic changes are the main signal.** They were identical in ten runs of one commit on five CPU models, so a difference comes from the code or the data. A Studio change that makes its queries slower usually changes the SQL it sends, so it shows up there.
 - A **timing** (`kind: "timing"`) is lower-is-better and only a rough check on CI. It is flagged as a regression or an improvement when its median moves by more than 140 % of the baseline median (2.4 times) **and** by more than 7 ms. GitHub's runners mix CPU models, and the same code can take about twice as long on one as on another, so CI timings only flag slowdowns of about 2.4 times or more. See "Tolerances measured on CI".
-- A **deterministic** metric (`kind: "deterministic"`: rows, bytes, query counts, buffers) is flagged as **changed** on any difference, in either direction. Fewer bytes can be a fix and fewer rows a bug, so check that the change was intended.
+- A **deterministic** metric (`kind: "deterministic"`: rows, bytes, query counts and buffers; in the browser benchmark, bundle sizes, DOM node counts, requests and bytes) is flagged as **changed** on any difference, in either direction. Fewer bytes can be a fix and fewer rows a bug, so check that the change was intended.
 - A **plan change** means the node types in a scenario's query plans (`details.planNodeTypes`, from `EXPLAIN`) differ from the baseline's, for example a `Seq Scan` where there was an `Index Scan`. It is flagged on any difference and listed under "Query plans that changed", with the node types added and removed. It is counted apart from the timing's own status, so a query can show both a regression and a plan change. A plan that only one of the two runs recorded (for example because `EXPLAIN` failed) also counts as a change.
 - **Failed** means the scenario reported an error; its numbers are not compared. **Missing** means the baseline has the metric and this run doesn't. **Incomparable** means the metric's unit or kind changed. **New** means the baseline doesn't have it yet.
-- The line under each suite's heading names the commit, the runner and its CPU model for both runs. Warnings above the table say when the comparison is weaker than usual: no baseline yet, or the dataset, target, CPU, PostgreSQL version or number of measured runs differs from the baseline's.
+- The line under each suite's heading names the commit, the runner and its CPU model for both runs. Warnings above the table say when the comparison is weaker than usual: no baseline yet, or the dataset, target, CPU, PostgreSQL version, browser version or number of measured runs differs from the baseline's.
 - On a pull request the job compares with the baseline on the base branch, so a PR that edits `bench/baselines/` still sees its numbers against the old baseline.
 - CI results are compared only with a CI baseline. `bench:compare` refuses to compare a local results file with a CI one, in either direction: local timings come from different hardware, so the comparison would flag noise.
 
@@ -717,19 +718,23 @@ When a timing is flagged, re-run the job once: shared runners vary. If it stays 
 
 ### Comparing two local runs
 
-To measure a performance change on your own machine, run `pnpm bench:data` before and after it, then compare the two results files:
+To measure a performance change on your own machine, run `pnpm bench:data` or `pnpm bench:ui` before and after it, then compare the two results files:
 
 ```bash
 pnpm bench:compare --baseline <before.json> --current <after.json>
 ```
 
-`bench:compare` compares two local files only when they come from the same environment: the same OS, CPU (model and count), memory and PostgreSQL version. Otherwise it refuses with the fields that differ. Results files don't record a host name, so two identical machines also pass. The summary is titled "Local benchmark comparison (same machine, not CI)" and names the machine. The rules are the same as on CI, and so are the default tolerances, which are set for CI's mixed runners. To use others, pass `--relative` (a fraction of the baseline median, `0.2` for 20 %) and `--absolute` (ms).
+`bench:compare` compares two local files only when they come from the same environment: the same OS, CPU (model and count), memory, PostgreSQL version and, for the browser benchmark, Chromium version. Otherwise it refuses with the fields that differ. Results files don't record a host name, so two identical machines also pass. The summary is titled "Local benchmark comparison (same machine, not CI)" and names the machine. The rules are the same as on CI, and so are the default tolerances, which are set for CI's mixed runners. To use others, pass `--relative` (a fraction of the baseline median, `0.2` for 20 %) and `--absolute` (ms).
 
 A local file is never a baseline for CI: `pnpm test` fails when a file in `bench/baselines/` has `environment.ci: false`.
 
 ### Updating the baseline
 
-The baseline is one file per suite in `bench/baselines/<suite>.json`, committed to the repository. It always comes from a run of this workflow on GitHub Actions, never from a laptop. `pnpm test` fails when a file in `bench/baselines/` has `environment.ci: false`, and `bench:compare` refuses to compare CI results with a local baseline. Both catch a local results file copied by mistake; the field is self-reported, so it is no proof of where a file came from. Take the baseline from a push run on `main`. The first baseline came from the pull request that added the workflow, because `main` couldn't run it yet.
+The baseline is one file per suite in `bench/baselines/<suite>.json`, committed to the repository. Only the query benchmark has one, `data.json`.
+
+The browser benchmark (`ui`) has no committed baseline on purpose, so the summary lists its metrics as new, with their numbers and no comparison. Its bundle sizes and DOM node counts change with almost every pull request that touches `ui/`. A committed file would go stale after each such merge, and later pull requests would see changes they didn't make. PRS-2017 plans to compare it with the newest successful `main` run instead.
+
+The rest of this section is about the query benchmark's baseline. It always comes from a run of this workflow on GitHub Actions, never from a laptop. `pnpm test` fails when a file in `bench/baselines/` has `environment.ci: false`, and `bench:compare` refuses to compare CI results with a local baseline. Both catch a local results file copied by mistake; the field is self-reported, so it is no proof of where a file came from. Take the baseline from a push run on `main`. The first baseline came from the pull request that added the workflow, because `main` couldn't run it yet.
 
 Update it in its own pull request when a change on `main` moved a metric on purpose (a performance fix), when a scenario is added, renamed or removed, when the CI scale or a dataset changes, or when the runner's Ubuntu release or the PostgreSQL image changes:
 
@@ -747,11 +752,17 @@ Why a committed file and not the latest `main` artifact: a committed baseline ch
 
 ### Tolerances measured on CI
 
-Measured on 2026-12-17 from ten attempts of one run of this workflow on one commit, on `ubuntu-24.04` with PostgreSQL 17.12 at `--scale 0.01`. GitHub gave those attempts five CPU models: AMD EPYC 7763 (3 runs), AMD EPYC 9V45 (3), AMD EPYC 9V74 (2), Intel Xeon Platinum 8370C (1) and Intel Xeon 6973P-C (1). Each attempt took between 1 min 32 s and 2 min.
+The query benchmark was measured on 2026-12-17 from ten attempts of one run of this workflow on one commit, on `ubuntu-24.04` with PostgreSQL 17.12 at `--scale 0.01`. GitHub gave those attempts five CPU models: AMD EPYC 7763 (3 runs), AMD EPYC 9V45 (3), AMD EPYC 9V74 (2), Intel Xeon Platinum 8370C (1) and Intel Xeon 6973P-C (1). Each attempt took between 1 min 32 s and 2 min.
 
 - The query plans and all 60 deterministic metrics were identical in every run.
 - Every timing varied: its slowest median was 1.9 to 3.6 times its fastest. Most of that is the CPU model. A run is faster or slower as a whole, between 0.61 and 1.24 times the median run, and on runs with the same CPU model the largest difference was 45 %.
 - The tolerance is the smallest round pair, in steps of 10 % and 1 ms, that flags none of the 45 pairs of runs against each other: **140 % and 7 ms**. 130 % flagged `data.sort.unindexed.rows5m.server`, and a 6 ms floor flagged `data.page.first.wide71`, whose median was 3.3 ms on one run and 9.7 ms on another.
 - So CI timings only catch slowdowns of about 2.4 times or more. Dividing out each run's overall speed would bring the tolerance down to about 50 %, but it would also divide out a change that slows every query, such as an extra count, so `bench:compare` doesn't do it.
+
+The browser benchmark was measured on 2026-12-17 in six runs of the same Studio code at `--scale 0.01`, with Chromium 148.0.7778.96, on four CPU models: AMD EPYC 9V45 (1 run), AMD EPYC 7763 (2), Intel Xeon Platinum 8573C (2) and Intel Xeon Platinum 8370C (1).
+
+- All 47 deterministic metrics were identical in every run.
+- Its timings varied much less than the query benchmark's: the typical metric's slowest median was 1.38 times its fastest, and the largest 2.19 times. The exceptions are three metrics near Chromium's 50 ms long-task cut-off, which are 0 when no task took over 50 ms: `ui.grid.row-click.r25.max-long-task` (0 to 65 ms), `ui.grid.row-click.r25.tbt` (0 to 27 ms) and `ui.grid.arrow-keys.r25.tbt` (2 to 76 ms). 140 % and 7 ms would flag those three between unchanged runs.
+- These runs are the input for PRS-2017. That ticket proposes a 75 ms floor for those three metrics and 140 % and 7 ms for every other UI timing. That rule flags nothing between any two of these runs.
 
 For a failing gate: don't fail on CI timings with these runners. A gate could fail on plan changes, deterministic changes and failed or missing metrics, which didn't vary between runs. Comparing timings precisely needs fixed hardware, such as a runner with one CPU model, or a history of runs per CPU model.

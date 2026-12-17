@@ -709,11 +709,14 @@ A new push to a PR cancels that PR's older run. The workflow needs no secrets an
 only reads the repository. The browser e2e suite (`pnpm test:e2e`) does not run in
 CI yet; run it locally for browser behaviour changes.
 
-`.github/workflows/bench.yml` runs the benchmark on the same triggers and compares
-it with the baseline in `bench/baselines/`. Its `bench (report only)` check writes
-the comparison to the job summary and never fails because of what it flags; see
+`.github/workflows/bench.yml` runs the query and browser benchmarks on the same
+triggers. It compares the query benchmark with the baseline in
+`bench/baselines/`, and reports the browser benchmark without a comparison for
+now (PRS-2017). Its `bench (report only)` check writes the comparison to the job
+summary and never fails because of what it flags; see
 [Architecture/benchmark.md](Architecture/benchmark.md). It also runs the
-benchmark's real-server tests, which `pnpm test` skips, and fails when one fails.
+benchmark's real-server and Chromium tests, which `pnpm test` skips, and fails
+when one fails.
 
 ## Compute Preview Deploys
 
