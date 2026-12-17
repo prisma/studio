@@ -1,0 +1,497 @@
+import { spawnSync } from "node:child_process";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import type { BenchResults } from "../core/format";
+import { createSampleResults } from "../core/sample-results";
+import {
+  HistoryError,
+  type HistoryIndex,
+  recordRun,
+  type RunContext,
+  STORE_BUDGET_BYTES,
+} from "./store";
+
+const COMMIT = "1582eaabd1e760c1f48be3a2c135d172dda7a092";
+const OTHER_COMMIT = "0dc3dd55768d652220d5732bae2d2c8409c11531";
+
+let root: string;
+let store: string;
+let results: string;
+
+beforeEach(() => {
+  root = mkdtempSync(path.join(os.tmpdir(), "studio-bench-history-"));
+  store = path.join(root, "store");
+  results = path.join(root, "results");
+  mkdirSync(store);
+  mkdirSync(results);
+});
+
+afterEach(() => {
+  rmSync(root, { force: true, recursive: true });
+});
+
+function context(overrides: Partial<RunContext> = {}): RunContext {
+  return {
+    repository: "prisma/studio",
+    runId: "50160215174",
+    runAttempt: "1",
+    commit: COMMIT,
+    committedAt: "2026-12-17T22:00:00+01:00",
+    branch: "main",
+    event: "schedule",
+    result: "success",
+    outcomes: {},
+    recordedAt: new Date("2026-12-18T03:40:00.000Z"),
+    ...overrides,
+  };
+}
+
+function ciResults(overrides: Partial<BenchResults> = {}): BenchResults {
+  const sample = createSampleResults();
+  return {
+    ...sample,
+    studio: { version: "0.39.0", commit: COMMIT },
+    target: { kind: "local", label: "PostgreSQL 17.12 (CI service)" },
+    environment: {
+      ...sample.environment,
+      cpuModel: "AMD EPYC 9V45 96-Core Processor",
+      cpuCount: 4,
+      ci: true,
+      runner: "github_actions",
+    },
+    datasets: [
+      { name: "rows5m", rows: 50_000, scale: 0.01 },
+      { name: "wide71", rows: 1_000, scale: 0.01 },
+    ],
+    startedAt: "2026-12-18T03:21:34.188Z",
+    ...overrides,
+  };
+}
+
+function writeResults(name: string, value: unknown): Buffer {
+  const text = typeof value === "string" ? value : JSON.stringify(value);
+  writeFileSync(path.join(results, name), text);
+  return Buffer.from(text);
+}
+
+function readIndex(): HistoryIndex {
+  return JSON.parse(
+    readFileSync(path.join(store, "index.json"), "utf8"),
+  ) as HistoryIndex;
+}
+
+function listStore(): string[] {
+  return readdirSync(store, { recursive: true }).map(String).sort();
+}
+
+describe("recordRun", () => {
+  it("creates the store and lists the run with its commit, date and files", () => {
+    const data = writeResults("data-20261218T032134Z.json", ciResults());
+    const ui = writeResults(
+      "ui-20261218T032150Z.json",
+      ciResults({ suite: "ui", startedAt: "2026-12-18T03:21:50.720Z" }),
+    );
+
+    expect(recordRun({ store, results, context: context() }).status).toBe(
+      "recorded",
+    );
+
+    const file = {
+      schemaVersion: 1,
+      target: { kind: "local", label: "PostgreSQL 17.12 (CI service)" },
+      scale: 0.01,
+      environment: {
+        cpuModel: "AMD EPYC 9V45 96-Core Processor",
+        cpuCount: 4,
+        runner: "github_actions",
+      },
+    };
+    expect(readIndex()).toEqual({
+      schemaVersion: 1,
+      runs: [
+        {
+          id: "50160215174-1",
+          commit: COMMIT,
+          committedAt: "2026-12-17T21:00:00.000Z",
+          branch: "main",
+          event: "schedule",
+          result: "success",
+          recordedAt: "2026-12-18T03:40:00.000Z",
+          ciRun:
+            "https://github.com/prisma/studio/actions/runs/50160215174/attempts/1",
+          files: [
+            {
+              suite: "data",
+              path: "runs/2026/12/50160215174-1/data.json",
+              bytes: data.length,
+              startedAt: "2026-12-18T03:21:34.188Z",
+              ...file,
+            },
+            {
+              suite: "ui",
+              path: "runs/2026/12/50160215174-1/ui.json",
+              bytes: ui.length,
+              startedAt: "2026-12-18T03:21:50.720Z",
+              ...file,
+            },
+          ],
+        },
+      ],
+    });
+    const run = path.join(store, "runs/2026/12/50160215174-1");
+    expect(readFileSync(path.join(run, "data.json"))).toEqual(data);
+    expect(readFileSync(path.join(run, "ui.json"))).toEqual(ui);
+    expect(readFileSync(path.join(store, "README.md"), "utf8")).toContain(
+      "Architecture/benchmark.md",
+    );
+  });
+
+  it("appends later runs after earlier ones and leaves those unchanged", () => {
+    writeResults("data-1.json", ciResults());
+    recordRun({ store, results, context: context() });
+    const first = readIndex().runs[0];
+
+    writeResults(
+      "data-1.json",
+      ciResults({ studio: { version: "0.39.0", commit: OTHER_COMMIT } }),
+    );
+    recordRun({
+      store,
+      results,
+      context: context({
+        runId: "50170000001",
+        commit: OTHER_COMMIT,
+        event: "push",
+        recordedAt: new Date("2027-01-02T10:00:00.000Z"),
+      }),
+    });
+
+    const index = readIndex();
+    expect(index.runs[0]).toEqual(first);
+    expect(index.runs[1]).toMatchObject({
+      id: "50170000001-1",
+      commit: OTHER_COMMIT,
+      files: [{ path: "runs/2027/01/50170000001-1/data.json" }],
+    });
+  });
+
+  it("changes nothing when the same run attempt is recorded again", () => {
+    writeResults("data-1.json", ciResults());
+    recordRun({ store, results, context: context() });
+    const before = readFileSync(path.join(store, "index.json"));
+    const files = listStore();
+
+    expect(recordRun({ store, results, context: context() }).status).toBe(
+      "already-recorded",
+    );
+    expect(readFileSync(path.join(store, "index.json"))).toEqual(before);
+    expect(listStore()).toEqual(files);
+  });
+
+  it("keeps the results of a failed run and says which benchmark failed", () => {
+    writeResults("data-1.json", ciResults());
+    writeResults("ui-1.json", ciResults({ suite: "ui" }));
+    const outcomes = { tests: "success", data: "success", ui: "failure" };
+
+    recordRun({
+      store,
+      results,
+      context: context({ result: "failure", outcomes }),
+    });
+
+    expect(readIndex().runs[0]).toMatchObject({
+      result: "failure",
+      reason: "The browser benchmark failed.",
+      files: [{ suite: "data" }, { suite: "ui" }],
+    });
+  });
+
+  it.each([
+    [
+      { outcomes: { tests: "failure", data: "skipped" } },
+      "The benchmark's own tests failed, so neither benchmark ran.",
+    ],
+    [
+      { outcomes: { credentials: "failure" } },
+      "A results file looked like it contained a credential, so no results were kept.",
+    ],
+    [
+      { outcomes: { data: "failure", ui: "failure" } },
+      "Both benchmarks failed.",
+    ],
+    [{ outcomes: { data: "failure" } }, "The data benchmark failed."],
+    [{ outcomes: {} }, "The benchmark job failed."],
+    [{ result: "cancelled" }, "The run was cancelled."],
+  ])(
+    "records a run without results, with the reason, for %o",
+    (overrides, reason) => {
+      recordRun({
+        store,
+        context: context({ result: "failure", ...overrides }),
+      });
+
+      expect(readIndex().runs[0]).toMatchObject({ reason, files: [] });
+    },
+  );
+
+  it("refuses a successful run that left no results", () => {
+    expect(() => recordRun({ store, results, context: context() })).toThrow(
+      "The benchmark job succeeded but left no results files, so nothing was recorded.",
+    );
+    expect(listStore()).toEqual([]);
+  });
+
+  const metric = createSampleResults().metrics[0]!;
+
+  it.each([
+    [
+      "is from another commit",
+      ciResults({ studio: { version: "1", commit: OTHER_COMMIT } }),
+      "was measured on a different commit than this run's",
+    ],
+    [
+      "has local changes",
+      ciResults({ studio: { version: "1", commit: `${COMMIT}-dirty` } }),
+      "was measured on a different commit than this run's",
+    ],
+    [
+      "was not written on CI",
+      ciResults({ environment: { ...ciResults().environment, ci: false } }),
+      "was not written on CI",
+    ],
+    [
+      "is another results format",
+      { ...ciResults(), schemaVersion: 2 },
+      "is not results format v1",
+    ],
+    [
+      "has a suite name that leaves its folder",
+      { ...ciResults(), suite: "../../index" },
+      "has an invalid suite name",
+    ],
+    [
+      "has a start time that is not UTC",
+      ciResults({ startedAt: "2026-12-18T04:21:34+01:00" }),
+      "has an invalid startedAt",
+    ],
+    [
+      "is over 1 MB",
+      ciResults({
+        metrics: [{ ...metric, details: { x: "x".repeat(1_000_001) } }],
+      }),
+      "is larger than 1 MB",
+    ],
+    ["is not JSON", "::error::not json", "is not valid JSON"],
+    [
+      "holds a connection string with a password",
+      ciResults({
+        target: {
+          kind: "local",
+          label: "postgres://bench:hunter2hunter2@db:5432/bench",
+        },
+      }),
+      "looks like it contains a credential",
+    ],
+    [
+      "holds a password assignment",
+      ciResults({
+        metrics: [{ ...metric, details: { note: "password=hunter2hunter2" } }],
+      }),
+      "looks like it contains a credential",
+    ],
+  ])(
+    "refuses a results file that %s, writes nothing and doesn't quote it",
+    (_name, file, problem) => {
+      writeResults("data-1.json", file);
+
+      expect(() => recordRun({ store, results, context: context() })).toThrow(
+        new HistoryError(`data-1.json ${problem}, so nothing was recorded.`),
+      );
+      expect(listStore()).toEqual([]);
+    },
+  );
+
+  it("never overwrites a file the store already holds", () => {
+    const folder = path.join(store, "runs/2026/12/50160215174-1");
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(path.join(folder, "data.json"), "earlier");
+    writeResults("data-1.json", ciResults());
+
+    expect(() => recordRun({ store, results, context: context() })).toThrow(
+      /EEXIST/,
+    );
+    expect(readFileSync(path.join(folder, "data.json"), "utf8")).toBe(
+      "earlier",
+    );
+    expect(listStore()).not.toContain("index.json");
+  });
+
+  it("refuses two files for the same suite", () => {
+    writeResults("data-1.json", ciResults());
+    writeResults("data-2.json", ciResults());
+
+    expect(() => recordRun({ store, results, context: context() })).toThrow(
+      "Two results files are for the data suite",
+    );
+    expect(listStore()).toEqual([]);
+  });
+
+  it.each([
+    [
+      "a symbolic link",
+      () => symlinkSync("/etc/hosts", path.join(results, "data-1.json")),
+    ],
+    ["a folder", () => mkdirSync(path.join(results, "nested.json"))],
+    ["a file that is not JSON", () => writeResults("notes.txt", "x")],
+    ["a name with unexpected characters", () => writeResults("a b.json", "{}")],
+  ])("refuses %s among the results", (_name, create) => {
+    writeResults("ui-1.json", ciResults({ suite: "ui" }));
+    create();
+
+    expect(() => recordRun({ store, results, context: context() })).toThrow(
+      /^The results folder holds something other than results files/,
+    );
+    expect(listStore()).toEqual([]);
+  });
+
+  it.each<[string, Partial<RunContext>]>([
+    ["a short commit", { commit: "1582eaa" }],
+    ["a pull request", { event: "pull_request" }],
+    ["an unknown result", { result: "neutral" }],
+    ["a run id that is not a number", { runId: "1;rm" }],
+    ["an attempt that is not a number", { runAttempt: "0" }],
+    ["an invalid repository", { repository: "prisma/../x" }],
+    ["an invalid commit date", { committedAt: "2026-13-45T99:00:00Z" }],
+    ["an invalid branch", { branch: "main\nx" }],
+    ["an unknown step outcome", { outcomes: { data: "maybe" } }],
+  ])("refuses a run with %s", (_name, overrides) => {
+    expect(() =>
+      recordRun({
+        store,
+        context: context({ result: "failure", ...overrides }),
+      }),
+    ).toThrow(HistoryError);
+    expect(listStore()).toEqual([]);
+  });
+
+  it.each([
+    ["is not JSON", "{"],
+    ["has another version", JSON.stringify({ schemaVersion: 2, runs: [] })],
+    ["has no runs", JSON.stringify({ schemaVersion: 1 })],
+  ])("leaves an index alone that %s", (_name, content) => {
+    writeFileSync(path.join(store, "index.json"), content);
+    writeResults("data-1.json", ciResults());
+
+    expect(() => recordRun({ store, results, context: context() })).toThrow(
+      "The store's index.json is not a history index v1, so nothing was recorded.",
+    );
+    expect(listStore()).toEqual(["index.json"]);
+    expect(readFileSync(path.join(store, "index.json"), "utf8")).toBe(content);
+  });
+
+  it("reports the store's size and whether it is over the budget", () => {
+    const bytes = writeResults("data-1.json", ciResults()).length;
+
+    expect(recordRun({ store, results, context: context() })).toMatchObject({
+      runCount: 1,
+      storeBytes: bytes,
+      overBudget: false,
+    });
+
+    const index = readIndex();
+    index.runs[0]!.files[0]!.bytes = STORE_BUDGET_BYTES;
+    writeFileSync(path.join(store, "index.json"), JSON.stringify(index));
+
+    expect(
+      recordRun({ store, results, context: context({ runId: "50160215175" }) }),
+    ).toMatchObject({
+      runCount: 2,
+      storeBytes: STORE_BUDGET_BYTES + bytes,
+      overBudget: true,
+    });
+  });
+});
+
+describe("bench/history/cli.ts", () => {
+  // Plain Node with no flags, as the record job runs it: no dependencies.
+  function cli(...extra: string[]) {
+    return spawnSync(
+      process.execPath,
+      [
+        path.join(import.meta.dirname, "cli.ts"),
+        ...["--store", store, "--repository", "prisma/studio"],
+        ...["--run-id", "50160215174", "--run-attempt", "2"],
+        ...["--commit", COMMIT, "--committed-at", "2026-12-17T21:00:00Z"],
+        ...["--branch", "main", "--event", "workflow_dispatch"],
+        ...extra,
+      ],
+      { encoding: "utf8", env: { PATH: process.env.PATH ?? "" } },
+    );
+  }
+
+  it("records a run and prints what it recorded", () => {
+    writeResults("data-1.json", ciResults());
+
+    const run = cli(
+      "--results",
+      results,
+      "--result",
+      "success",
+      "--outcome",
+      "data=success",
+    );
+
+    expect(run.stderr).toBe("");
+    expect(run.status).toBe(0);
+    expect(run.stdout).toContain(
+      "Recorded run 50160215174-2 (commit 1582eaa, workflow_dispatch, success) with 1 results files",
+    );
+    expect(readIndex().runs.map((entry) => entry.id)).toEqual([
+      "50160215174-2",
+    ]);
+  });
+
+  it.each([
+    [
+      ["--result", "success", "--results", "<results>"],
+      "bench-history: data-1.json looks like it contains a credential, so nothing was recorded.\n",
+    ],
+    [
+      ["--result", "success", "--nope"],
+      /^bench-history: Unknown option '--nope'[^\n]*\n$/,
+    ],
+    [
+      ["--result", "failure", "--outcome", "data=maybe"],
+      "bench-history: A step outcome is invalid, so nothing was recorded.\n",
+    ],
+  ])(
+    "fails with one line on stderr and writes nothing: %j",
+    (extra, stderr) => {
+      writeResults(
+        "data-1.json",
+        ciResults({ target: { kind: "local", label: "token=abcdefghijkl" } }),
+      );
+
+      const run = cli(
+        ...extra.map((arg) => (arg === "<results>" ? results : arg)),
+      );
+
+      expect(run.status).toBe(1);
+      expect(run.stdout).toBe("");
+      expect(run.stderr).toMatch(stderr);
+      expect(listStore()).toEqual([]);
+    },
+  );
+});
