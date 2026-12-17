@@ -572,6 +572,15 @@ from a flag (see Credentials).
    test `bench/ui/run.postgres.test.ts` checks that no scenario's page
    contacts any host but the benchmark's.
 
+Ctrl-C stops the run. Playwright closes Chromium and the throwaway
+server's exit hook stops PostgreSQL, and from then on the runner starts no
+scenario or run, stops waiting for the one in progress, and writes no
+results file: scenarios failing on a closed browser would read like a real
+failed run. A results file has no field that marks a run as cut short, so
+`validateResults()` and a later comparison couldn't tell one apart. The run
+cleans up as on any other exit and exits with 130. The heavy test
+`bench/ui/interrupt.postgres.test.ts` presses Ctrl-C during a scenario.
+
 ### What is measured (`bench/ui/probe.ts`)
 
 | Metric | How |

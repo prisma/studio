@@ -186,19 +186,22 @@ export async function prepareResultsDirectory(
 const RUN_TIMEOUT_MS = 10 * 60_000;
 /** How long closing a hung run's pages may take before the run goes on. */
 const CLOSE_TIMEOUT_MS = 10_000;
+/** A run stopped by Ctrl-C exits as a shell reports SIGINT: 128 + 2. */
+const INTERRUPTED_EXIT_CODE = 130;
 
 async function runScenario(
   scenario: Scenario,
   context: ScenarioContext,
   options: UiBenchOptions,
   runTimeoutMs: number,
+  interrupt: AbortSignal,
 ): Promise<RunValues[]> {
   const warmup = scenario.runs?.warmup ?? options.warmupRuns;
   const measured = scenario.runs?.measured ?? options.measuredRuns;
   const runs: RunValues[] = [];
 
   for (let index = 0; index < warmup + measured; index++) {
-    const values = await runWithin(scenario, context, runTimeoutMs);
+    const values = await runWithin(scenario, context, runTimeoutMs, interrupt);
 
     if (index >= warmup) {
       runs.push(values);
@@ -211,32 +214,50 @@ async function runScenario(
 /**
  * One run of `scenario`, failed if it takes longer than `timeoutMs`. A run
  * that times out leaves its page open, so every page in the browser is
- * closed before the next scenario starts.
+ * closed before the next scenario starts. After Ctrl-C (`interrupt`), no
+ * run starts and the one in progress is not waited for.
  */
 async function runWithin(
   scenario: Scenario,
   context: ScenarioContext,
   timeoutMs: number,
+  interrupt: AbortSignal,
 ): Promise<RunValues> {
+  if (interrupt.aborted) {
+    throw new Error(`${scenario.id} was interrupted`);
+  }
+
   const TIMED_OUT = Symbol("timed out");
+  const INTERRUPTED = Symbol("interrupted");
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const run = scenario.run(context);
-  // A run given up on may still fail later. Nothing listens then.
-  run.catch(() => undefined);
+  let onInterrupt = (): void => undefined;
+  const interrupted = new Promise<typeof INTERRUPTED>((resolve) => {
+    onInterrupt = () => resolve(INTERRUPTED);
+  });
+  interrupt.addEventListener("abort", onInterrupt, { once: true });
 
   try {
+    const run = scenario.run(context);
+    // A run given up on may still fail later. Nothing listens then.
+    run.catch(() => undefined);
     const outcome = await Promise.race([
       run,
       new Promise<typeof TIMED_OUT>((resolve) => {
         timer = setTimeout(() => resolve(TIMED_OUT), timeoutMs);
       }),
+      interrupted,
     ]);
+
+    if (outcome === INTERRUPTED) {
+      throw new Error(`${scenario.id} was interrupted`);
+    }
 
     if (outcome !== TIMED_OUT) {
       return outcome;
     }
   } finally {
     clearTimeout(timer);
+    interrupt.removeEventListener("abort", onInterrupt);
   }
 
   await closeAllPages(context.browser);
@@ -265,6 +286,8 @@ export interface UiBenchDependencies {
   openDatabase: (options: {
     log: (line: string) => void;
   }) => Promise<OpenedDatabase>;
+  /** Calls `listener` on Ctrl-C until the function it returns is called. */
+  onInterrupt: (listener: () => void) => () => void;
   /** Longest one scenario run may take before it fails. */
   runTimeoutMs: number;
   scenarios: readonly Scenario[];
@@ -285,6 +308,10 @@ function defaultDependencies(): UiBenchDependencies {
         );
       }
     },
+    onInterrupt(listener) {
+      process.on("SIGINT", listener);
+      return () => process.off("SIGINT", listener);
+    },
     openDatabase: (options) => openBenchDatabase(options),
     runTimeoutMs: RUN_TIMEOUT_MS,
     scenarios: createScenarios(),
@@ -295,8 +322,9 @@ function defaultDependencies(): UiBenchDependencies {
 
 /**
  * Runs the selected scenarios and writes the results file. Returns the exit
- * code: 1 when a scenario failed, 0 otherwise (also when metrics are over
- * budget). Errors it throws are redacted.
+ * code: 130 when Ctrl-C stopped the run, which then writes no results file,
+ * 1 when a scenario failed, 0 otherwise (also when metrics are over budget).
+ * Errors it throws are redacted.
  */
 export async function runUiBench(
   options: UiBenchOptions,
@@ -341,6 +369,13 @@ async function measure(
     const browser = await dependencies.launchBrowser({
       headless: !options.headed,
     });
+    // On Ctrl-C, Playwright closes Chromium and the throwaway server's exit
+    // hook stops PostgreSQL, and each then exits the process. Until then the
+    // run must not go on: scenarios would fail one by one on the closed
+    // browser, and a results file of those failures reads like a real
+    // failed run.
+    const interrupt = new AbortController();
+    const stopListening = dependencies.onInterrupt(() => interrupt.abort());
 
     try {
       const seeded = await dependencies.seed(db, {
@@ -366,6 +401,10 @@ async function measure(
         };
 
         for (const scenario of scenarios) {
+          if (interrupt.signal.aborted) {
+            break;
+          }
+
           const dataset = scenario.dataset(UI_DATASETS);
 
           if (
@@ -388,9 +427,15 @@ async function measure(
               context,
               options,
               dependencies.runTimeoutMs,
+              interrupt.signal,
             );
             metrics.push(...toMetrics(scenario, runs, dataset));
           } catch (error: unknown) {
+            // Ctrl-C, not the scenario, ended the run.
+            if (interrupt.signal.aborted) {
+              break;
+            }
+
             const message = failureMessage(error, secrets);
             log(`${scenario.id} failed: ${message}`);
             metrics.push(
@@ -406,6 +451,11 @@ async function measure(
           log(
             `${scenario.id} took ${((performance.now() - scenarioStartedAt) / 1000).toFixed(1)} s`,
           );
+        }
+
+        if (interrupt.signal.aborted) {
+          log("interrupted: no results file written");
+          return INTERRUPTED_EXIT_CODE;
         }
 
         log(`host: ${JSON.stringify(session.diagnostics?.() ?? {})}`);
@@ -450,6 +500,7 @@ async function measure(
         await session.stop();
       }
     } finally {
+      stopListening();
       await browser.close();
     }
   } finally {
