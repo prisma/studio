@@ -25,6 +25,13 @@ import {
 import { Input } from "@/ui/components/ui/input";
 import { Label } from "@/ui/components/ui/label";
 import { Switch } from "@/ui/components/ui/switch";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@/ui/components/ui/tooltip";
+import { useIsTruncated } from "@/ui/hooks/use-is-truncated";
 import { cn } from "@/ui/lib/utils";
 
 export interface DataGridPaginationProps {
@@ -468,17 +475,69 @@ export function DataGridPagination(props: DataGridPaginationProps) {
             )}
           </div>
         )}
-        {rowCountLabel == null ? null : (
-          <span
-            className="block h-8 min-w-0 truncate px-2 font-sans text-xs leading-8 text-muted-foreground tabular-nums"
-            data-testid="data-grid-row-count"
-            title={rowCountLabel}
-          >
-            {rowCountLabel}
-          </span>
-        )}
+        {rowCountLabel == null ? null : <RowCount label={rowCountLabel} />}
       </div>
     </div>
+  );
+}
+
+/**
+ * The footer's row count. When the footer is too narrow for it, it ends in an
+ * ellipsis and becomes a Tab stop with a tooltip that shows the full count on
+ * hover, keyboard focus or a tap. While the whole count fits, it is plain text
+ * and adds nothing to the Tab order.
+ */
+function RowCount(props: { label: string }) {
+  const { label } = props;
+  const [ref, isTruncated] = useIsTruncated<HTMLSpanElement>(label);
+  // Controlled, so the tooltip closes when the count fits again and a tap
+  // can open it (Radix opens tooltips only on hover and keyboard focus).
+  const [isOpen, setIsOpen] = useState(false);
+
+  useEffect(() => {
+    if (!isTruncated) {
+      setIsOpen(false);
+    }
+  }, [isTruncated]);
+
+  return (
+    <TooltipProvider delayDuration={300}>
+      <Tooltip
+        open={isTruncated && isOpen}
+        onOpenChange={(open) => setIsOpen(open && isTruncated)}
+      >
+        <TooltipTrigger asChild>
+          {/* Plain text, not a button: it has no action. It is focusable only
+              while it is cut short, so keyboard users can open its tooltip
+              (see Architecture/non-standard-ui.md). Its click handler only
+              lets a tap open the tooltip; keyboard focus already opens it. */}
+          {/* eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions */}
+          <span
+            ref={ref}
+            className="block h-8 min-w-0 truncate rounded-sm px-2 font-sans text-xs leading-8 text-muted-foreground tabular-nums outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+            data-testid="data-grid-row-count"
+            onClick={(event) => {
+              if (!isTruncated) {
+                return;
+              }
+
+              // Radix closes a tooltip when its trigger is clicked, which
+              // would close the one a tap just opened. Preventing the event
+              // skips that handler; a tap or click elsewhere still closes it.
+              event.preventDefault();
+              setIsOpen(true);
+            }}
+            // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
+            tabIndex={isTruncated ? 0 : undefined}
+          >
+            {label}
+          </span>
+        </TooltipTrigger>
+        <TooltipContent side="top" className="text-xs tabular-nums">
+          {label}
+        </TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
   );
 }
 

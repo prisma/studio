@@ -61,6 +61,13 @@ const pageCount = (): Locator =>
 const infiniteScrollSwitch = (): Locator =>
   page.getByRole("switch", { name: "Infinite scroll" });
 const rowCountLabel = (): Locator => page.getByTestId("data-grid-row-count");
+const rowCountTooltip = (): Locator =>
+  page.getByRole("tooltip").filter({ hasText: /^120 rows$/ });
+const isRowCountFocused = (): Promise<boolean> =>
+  rowCountLabel().evaluate((el) => el === document.activeElement);
+/** Whether the row count is cut short with an ellipsis. */
+const isRowCountTruncated = (): Promise<boolean> =>
+  rowCountLabel().evaluate((el) => el.scrollWidth > el.clientWidth);
 
 /** How many lines the "Infinite scroll" label's text is laid out on. */
 function infiniteScrollLabelLineCount(): Promise<number> {
@@ -97,8 +104,9 @@ async function runSql<Row = Record<string, unknown>>(
   return rows;
 }
 
-async function openTable(width = 1440) {
+async function openTable(width = 1440, options: { hasTouch?: boolean } = {}) {
   context = await browser.newContext({
+    hasTouch: options.hasTouch ?? false,
     viewport: { height: 900, width },
   });
   page = await context.newPage();
@@ -313,11 +321,9 @@ describe("the table footer with infinite scroll", () => {
       );
       await expect(rowCountOffset()).resolves.toBeLessThan(1);
       // The label stays on one line; the row count gives way instead, and
-      // keeps its full text in a tooltip.
+      // keeps its full text for screen readers.
       await expect(infiniteScrollLabelLineCount()).resolves.toBe(1);
-      await expect(rowCountLabel().getAttribute("title")).resolves.toBe(
-        "120 rows",
-      );
+      await expect(rowCountLabel().textContent()).resolves.toBe("120 rows");
       const [labelBox, countBox] = await Promise.all([
         page
           .locator("label")
@@ -359,4 +365,73 @@ describe("the table footer with infinite scroll", () => {
       );
     },
   );
+
+  describe("a row count cut short in a 420px window", () => {
+    async function turnOnInfiniteScroll() {
+      await infiniteScrollSwitch().click();
+      await expect.poll(() => pageControls().count()).toBe(0);
+      await expect.poll(isRowCountTruncated).toBe(true);
+    }
+
+    it("shows its full value when reached with Tab", async () => {
+      await openTable(420);
+      await turnOnInfiniteScroll();
+
+      // The switch has focus after the click; the count is the next stop.
+      await page.keyboard.press("Tab");
+      await expect.poll(isRowCountFocused).toBe(true);
+      await expect.poll(() => rowCountTooltip().isVisible()).toBe(true);
+      await screenshot("infinite-scroll-footer-420px-count-focused");
+
+      // Escape closes the tooltip, and focus stays on the count.
+      await page.keyboard.press("Escape");
+      await expect.poll(() => rowCountTooltip().count()).toBe(0);
+      await expect(isRowCountFocused()).resolves.toBe(true);
+
+      // Shift+Tab goes back to the switch, as before.
+      await page.keyboard.press("Shift+Tab");
+      await expect(
+        infiniteScrollSwitch().evaluate((el) => el === document.activeElement),
+      ).resolves.toBe(true);
+    });
+
+    it("shows its full value when the pointer moves onto it", async () => {
+      await openTable(420);
+      await turnOnInfiniteScroll();
+      const box = (await rowCountLabel().boundingBox())!;
+
+      await page.mouse.move(box.x + box.width / 2, box.y - 300, { steps: 5 });
+      await expect.poll(() => rowCountTooltip().count()).toBe(0);
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, {
+        steps: 5,
+      });
+      await expect.poll(() => rowCountTooltip().isVisible()).toBe(true);
+    });
+
+    it("shows its full value when tapped", async () => {
+      await openTable(420, { hasTouch: true });
+      await infiniteScrollSwitch().tap();
+      await expect.poll(() => pageControls().count()).toBe(0);
+      await expect.poll(isRowCountTruncated).toBe(true);
+
+      await rowCountLabel().tap();
+      await expect.poll(() => rowCountTooltip().isVisible()).toBe(true);
+      // The tap did not change the switch.
+      await expect(
+        infiniteScrollSwitch().getAttribute("aria-checked"),
+      ).resolves.toBe("true");
+    });
+  });
+
+  it("adds no Tab stop while the whole row count fits", async () => {
+    await openTable(1440);
+    await infiniteScrollSwitch().click();
+    await expect.poll(() => pageControls().count()).toBe(0);
+    await expect(isRowCountTruncated()).resolves.toBe(false);
+    await expect(rowCountLabel().getAttribute("tabindex")).resolves.toBeNull();
+
+    await page.keyboard.press("Tab");
+    await expect(isRowCountFocused()).resolves.toBe(false);
+    await expect.poll(() => page.getByRole("tooltip").count()).toBe(0);
+  });
 });
