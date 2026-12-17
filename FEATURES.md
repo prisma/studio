@@ -524,10 +524,10 @@ Matching substrings are highlighted in the grid, and timeout errors explain that
 
 ## SQL Editor Intelligence
 
-The SQL view uses a full CodeMirror editor with dialect-aware syntax highlighting and schema-aware autocomplete for schemas, tables, and columns.
+The SQL view uses a full CodeMirror editor with dialect-aware syntax highlighting and schema-aware autocomplete for schemas, tables, and columns, alongside SQL keywords and types.
 A new SQL tab opens empty with a `Write SQL...` placeholder and the cursor ready, so it shows no lint error before you type, and Run SQL stays disabled until there is a query to run. A saved draft from an earlier visit is restored instead.
 Highlighting uses Prisma brand colours (cyan keywords, yellow strings, red literals, indigo types and built-ins) through per-theme `--code-*` tokens, so code stays legible in both light and dark mode.
-Autocomplete is built from live introspection metadata, so suggestions track the current database structure without manual refresh workflows. Each suggestion has a small icon for its kind, for example `𝑘` for SQL keywords, `𝑡` for schemas, tables and types, `□` for columns and `𝑥` for built-in commands. The key icon is kept for primary and foreign keys elsewhere in Studio, so a keyword never looks like a key column.
+Autocomplete is built from live introspection metadata, so suggestions track the current database structure without manual refresh workflows. Each suggestion names its kind with an icon and a word, as described in SQL Autocomplete Kinds and Column Types.
 The active schema selector is also used as the default SQL namespace, so unqualified queries like `select * from order_items` run and lint against the selected schema instead of always resolving through `public`.
 PostgreSQL, MySQL, and SQLite linting runs asynchronously through guarded parse/plan `EXPLAIN` paths and shows inline diagnostics while preserving the normal run/cancel query flow.
 Diagnostics underline the offending name (for example the missing table, also when its schema qualifier is quoted), comment markers inside quoted names and strings are not read as comments, and comments are never flagged, so a query that starts with a `--` note lints the same as one without it.
@@ -536,6 +536,12 @@ The same lint transport also validates saved table-level SQL filter pills in the
 Keyboard execution supports `Cmd/Ctrl+Enter`, and in multi-statement scripts it runs only the top-level statement at the current cursor. Statement boundaries follow the active dialect's quoting and comment rules, so MySQL backslash escapes, backtick identifiers, and `#` comments do not split or merge statements.
 Large SQL result sets stay responsive while you keep editing the query because result-grid rendering is isolated from editor keystrokes unless the executed result itself changes.
 Long SQL lines wrap inside the editor instead of stretching the overall page wider, so writing large queries stays readable on narrow viewports.
+
+## SQL Autocomplete Kinds and Column Types
+
+Each SQL autocomplete suggestion says what it is, so people who barely know SQL can tell a table from a keyword or a SQL type before they pick it. A lucide icon on the left and a word on the right name the kind: `Keyword`, `SQL type`, `Schema`, `Table`, `Column`, `Alias` (a table alias in the current query), or `Command` (the MySQL and SQLite command-line client words that CodeMirror also suggests).
+Column suggestions also show the column's type, named as the grid's column header names it (for example `timestamptz` or an enum's own name), so the right value can be written without opening the table.
+The icons follow Prisma Console's icon set and are drawn in one muted colour as inline SVG, so they read the same in light and dark mode and need no CSS images that a host page's content security policy could block. This works on PostgreSQL, MySQL, and SQLite.
 
 ## Resizable SQL Editor
 

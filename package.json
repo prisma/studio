@@ -254,6 +254,7 @@
     "eslint-plugin-vitest": "0.5.4",
     "globals": "15.9.0",
     "happy-dom": "20.8.9",
+    "lucide": "0.562.0",
     "lucide-react": "0.562.0",
     "motion": "12.27.1",
     "motion-plus": "0.1.6",

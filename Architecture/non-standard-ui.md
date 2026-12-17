@@ -322,6 +322,19 @@ It deliberately excludes:
   - The editor keeps a pixel height persisted in Studio UI state, while `Resizable` splits a panel group proportionally and would add a runtime dependency for every embedder.
   - It follows the same drag-handle pattern as the sidebar and the migration details panel.
 
+### SQL Autocomplete Suggestion Rows
+
+- Canonical component:
+  - [`ui/studio/views/sql/sql-autocompletion.ts`](../ui/studio/views/sql/sql-autocompletion.ts)
+- Closest standard ShadCN alternative:
+  - `Command` (cmdk) list items with a lucide icon
+- Why it stays non-standard:
+  - The list belongs to CodeMirror's autocomplete, which keeps its own DOM, keyboard handling and filtering inside the editor. ShadCN components cannot render inside it, so each row gets plain DOM from `addToOptions` renderers.
+  - The icons are lucide's, created as SVG elements with the `lucide` package (the framework-free build of the same icon set as `lucide-react`), so no CSS `content` glyphs or `data:` images are needed. Where Prisma Console's icon set has a glyph for a kind, the row uses the same one.
+  - Colours and type come from Studio tokens (`--muted-foreground`, `--foreground`, `--font-family-sans`).
+- Required internals:
+  - CodeMirror `autocompletion({ icons: false, addToOptions })`, `lucide` `createElement`
+
 ## Standardization Candidates
 
 These are the current high-signal places where Studio is bypassing a plausible standard ShadCN component or composition pattern.
