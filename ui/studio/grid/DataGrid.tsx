@@ -2978,7 +2978,10 @@ export function DataGrid(props: DataGridProps) {
     const renderCell = cell.column.columnDef.cell(
       cell.getContext(),
     ) as GridCellRender;
-    const pinningStyles = getColumnPinningStyles(cell.column, "cell");
+    const isRowSelected = row.getIsSelected();
+    const pinningStyles = getColumnPinningStyles(cell.column, "cell", {
+      isRowSelected,
+    });
     const cellAnimation =
       layoutAnimationState?.deltas[`cell:${rowIndex}:${cell.column.id}`];
     const cellStyle = {
@@ -2997,7 +3000,6 @@ export function DataGrid(props: DataGridProps) {
         : null),
     } as CSSProperties;
     const isRowSelectorCell = cell.column.id === ROW_SELECTOR_COLUMN_ID;
-    const isRowSelected = row.getIsSelected();
     const columnIndex = columnIndexById.get(cell.column.id);
     const visualRowIndex = rowIndex + focusRowIndexOffset;
     const isSelected =

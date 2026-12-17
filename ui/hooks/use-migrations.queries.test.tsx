@@ -138,7 +138,7 @@ describe.each(PRISMA_TABLES_SCHEMAS)(
       expect(statements).toEqual(
         expect.arrayContaining([
           expect.stringContaining(
-            `select exists (select 1 from "${schema}"."ledger")`,
+            `select exists (select 1 from "${schema}"."ledger" where`,
           ),
           expect.stringContaining(`left join "${schema}"."contract" cb`),
         ]),
@@ -153,8 +153,8 @@ describe.each(PRISMA_TABLES_SCHEMAS)(
           .map((query) => query.queryKey),
       ).toEqual(
         expect.arrayContaining([
-          ["prisma-next-migrations-probe", schema],
-          ["prisma-next-migrations", schema, "contract-table", true],
+          ["migrations-probe", schema],
+          ["migrations", schema, "contract-table", true],
         ]),
       );
     });

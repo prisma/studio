@@ -366,9 +366,9 @@ These are the current high-signal places where Studio is bypassing a plausible s
 - Files:
   - [`ui/studio/input/EnumInput.tsx`](ui/studio/input/EnumInput.tsx)
 - Current UI:
-  - Raw button list styled with `badgeVariants`.
+  - ShadCN `ToggleGroup` (single choice) whose items are restyled with `badgeVariants` so the values keep their badge look; each item moves focus with the arrow keys itself (see `cell-editing.md`).
 - Plausible standard ShadCN alternative:
-  - `ToggleGroup` for small option sets
+  - Unstyled `ToggleGroup` items for small option sets
   - `Select` or `Command` for larger option sets
 - Confidence:
   - Medium

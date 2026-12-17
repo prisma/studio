@@ -37,6 +37,15 @@ export function choosePrismaTablesSchema(
   );
 }
 
+/** The application's contract space. */
+export const APP_CONTRACT_SPACE = "app";
+
+/**
+ * The Prisma contract space's own migrations, which Studio does not list:
+ * they are not the project's, and their contracts are never stored.
+ */
+export const PRISMA_CONTRACT_SPACE = "_prisma";
+
 export function ledgerQuery(schema: PrismaTablesSchema): string {
   return `
   select
@@ -48,14 +57,14 @@ export function ledgerQuery(schema: PrismaTablesSchema): string {
   from "${schema}"."ledger" l
   left join "${schema}"."contract" cb on cb."core_hash" = l."origin_core_hash"
   left join "${schema}"."contract" ca on ca."core_hash" = l."destination_core_hash"
+  where l."space" is distinct from '${PRISMA_CONTRACT_SPACE}'
   order by l."id" asc
 `;
 }
 
 /**
  * Fallback for databases bootstrapped before the content-addressed
- * `contract` store existed — the ledger alone still renders the list;
- * diffs are empty without snapshots.
+ * `contract` store existed: the ledger alone still renders the list.
  */
 export function ledgerQueryWithoutContract(schema: PrismaTablesSchema): string {
   return `
@@ -64,6 +73,7 @@ export function ledgerQueryWithoutContract(schema: PrismaTablesSchema): string {
     "origin_core_hash", "destination_core_hash",
     "operations", "created_at"
   from "${schema}"."ledger"
+  where "space" is distinct from '${PRISMA_CONTRACT_SPACE}'
   order by "id" asc
 `;
 }
@@ -73,5 +83,5 @@ export function ledgerQueryWithoutContract(schema: PrismaTablesSchema): string {
  * full ledger (whose contract snapshots can be megabytes of jsonb).
  */
 export function ledgerProbeQuery(schema: PrismaTablesSchema): string {
-  return `select exists (select 1 from "${schema}"."ledger") as "has_rows"`;
+  return `select exists (select 1 from "${schema}"."ledger" where "space" is distinct from '${PRISMA_CONTRACT_SPACE}') as "has_rows"`;
 }

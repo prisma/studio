@@ -29,7 +29,7 @@ export function detectMigrationTables(schemas: Record<string, Schema>): {
 }
 
 /**
- * Detects whether the connected database carries a Prisma Next
+ * Detects whether the connected database carries Prisma's
  * migration ledger and its hash-keyed contract store, and in which
  * schema (`prisma`, or `prisma_contract` in databases last changed by
  * a Prisma ORM 8 release candidate).
@@ -37,7 +37,7 @@ export function detectMigrationTables(schemas: Record<string, Schema>): {
  */
 export function useMigrationsDetection(): {
   schema: PrismaTablesSchema | null;
-  hasPrismaNextMigrations: boolean;
+  hasMigrationLedger: boolean;
   hasContractTable: boolean;
 } {
   const { data: introspection } = useIntrospection();
@@ -47,7 +47,7 @@ export function useMigrationsDetection(): {
 
   return {
     schema,
-    hasPrismaNextMigrations: schema !== null,
+    hasMigrationLedger: schema !== null,
     hasContractTable,
   };
 }
@@ -59,10 +59,10 @@ export function parseLedgerProbeRows(rows: Record<string, unknown>[]): boolean {
 }
 
 /**
- * True when the connected database has a Prisma Next migration ledger
- * with at least one row. Drives the Migrations navigation item: a
- * database without a ledger table in either schema, or with an empty
- * ledger, shows no menu entry. Resolves to
+ * True when the connected database has Prisma's migration ledger with at
+ * least one row outside the `_prisma` space. Drives the Migrations
+ * navigation item: a database without a ledger table in either schema, or
+ * whose ledger holds only `_prisma` rows, shows no menu entry. Resolves to
  * `false` while the probe is in flight, so the item appears only once
  * history is confirmed.
  */
@@ -72,7 +72,7 @@ export function useHasMigrationHistory(): boolean {
 
   const query = useQuery({
     enabled: schema !== null,
-    queryKey: ["prisma-next-migrations-probe", schema],
+    queryKey: ["migrations-probe", schema],
     queryFn: async ({ signal }) => {
       if (schema === null) {
         return false;
@@ -99,22 +99,17 @@ export function useHasMigrationHistory(): boolean {
 }
 
 /**
- * Loads the Prisma Next migration history from the detected schema's
+ * Loads the project's migration history from the detected schema's
  * `ledger`, newest first.
  */
 export function useMigrations() {
   const { adapter } = useStudio();
-  const { schema, hasPrismaNextMigrations, hasContractTable } =
+  const { schema, hasMigrationLedger, hasContractTable } =
     useMigrationsDetection();
 
   const query = useQuery({
     enabled: schema !== null,
-    queryKey: [
-      "prisma-next-migrations",
-      schema,
-      "contract-table",
-      hasContractTable,
-    ],
+    queryKey: ["migrations", schema, "contract-table", hasContractTable],
     queryFn: async ({ signal }) => {
       if (schema === null) {
         return [];
@@ -145,7 +140,7 @@ export function useMigrations() {
 
   return {
     ...query,
-    hasPrismaNextMigrations,
+    hasMigrationLedger,
     migrations,
   };
 }

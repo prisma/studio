@@ -25,3 +25,6 @@ compute.config.json
 .prisma-composer/
 .alchemy/
 .prisma/local.json
+
+# Benchmark results files (Architecture/benchmark.md); never committed
+bench-results/

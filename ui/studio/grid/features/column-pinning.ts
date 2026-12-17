@@ -6,6 +6,13 @@ import { cn } from "@/ui/lib/utils";
 export function getColumnPinningStyles(
   column: Column<Record<string, unknown>>,
   kind: "header" | "cell",
+  options: {
+    /**
+     * A selected row keeps its selected tint under the pointer. Pinned cells
+     * need this: their hover tint is `!important`, so it would win.
+     */
+    isRowSelected?: boolean;
+  } = {},
 ) {
   const isPinned = column.getIsPinned();
   const isLeftPinned = isPinned === "left";
@@ -14,7 +21,7 @@ export function getColumnPinningStyles(
   const isPinnedCell = kind === "cell" && (isLeftPinned || isRightPinned);
   const headerLayerClass = kind === "header" ? "z-10" : undefined;
   const cellHoverClass =
-    kind === "cell"
+    kind === "cell" && !options.isRowSelected
       ? isPinnedCell
         ? "group-hover:!bg-muted"
         : "group-hover:bg-muted"

@@ -76,6 +76,8 @@ export function SchemaDiff({
   const showAllModelsId = useId();
   const baseline = mode === "schema" ? after : before;
   const contractDataMissing = baseline == null && after == null;
+  const openPanel =
+    contractDataMissing && detailsPanel === "schema" ? null : detailsPanel;
   const selectedStats = useMemo(
     () => summarizeDiff(diffContracts(baseline, after).stats),
     [baseline, after],
@@ -266,7 +268,7 @@ export function SchemaDiff({
           )}
         </div>
 
-        {detailsPanel !== null && (
+        {openPanel !== null && (
           <div
             className="relative shrink-0 border-t border-border bg-card/80"
             data-testid="migration-details-panel"
@@ -310,7 +312,7 @@ export function SchemaDiff({
               <span className="h-1 w-10 rounded-full bg-border transition-colors group-hover:bg-muted-foreground/60 group-focus-visible:bg-muted-foreground/60" />
             </button>
             <div className="h-full overflow-y-auto px-4 py-3">
-              {detailsPanel === "sql" ? (
+              {openPanel === "sql" ? (
                 <SchemaDiffSqlPanel operations={operations ?? []} />
               ) : (
                 <SchemaDiffSchemaPanel

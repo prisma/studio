@@ -71,15 +71,6 @@ export const SchemaDiffCanvas = memo(function SchemaDiffCanvas(props: {
     };
   }, [graph]);
 
-  if (after == null && before == null) {
-    return (
-      <div className="flex h-full items-center justify-center px-6 text-center text-sm text-muted-foreground">
-        This migration was applied before contract snapshots were recorded, so
-        there is no visual diff to show.
-      </div>
-    );
-  }
-
   return (
     <ReactFlow
       className="migrations-diff-canvas"

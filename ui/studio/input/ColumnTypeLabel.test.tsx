@@ -109,6 +109,67 @@ describe("ColumnTypeLabel", () => {
     harness.cleanup();
   });
 
+  describe("type casing (PRS-1731)", () => {
+    let cleanup: (() => void) | undefined;
+
+    afterEach(() => {
+      cleanup?.();
+      cleanup = undefined;
+    });
+
+    /** Renders the label for a datatype; `afterEach` unmounts it. */
+    function renderTypeText(datatype: Partial<Column["datatype"]>) {
+      const column = createColumn({ group: "enum", name: "status" });
+      const harness = renderLabel({
+        ...column,
+        datatype: { ...column.datatype, ...datatype },
+      });
+      cleanup = () => harness.cleanup();
+
+      return harness.container.querySelector<HTMLElement>(
+        '[aria-label^="Column type:"] span',
+      );
+    }
+
+    it("keeps the original casing of a user-defined PostgreSQL enum type", () => {
+      const text = renderTypeText({
+        isNative: false,
+        name: "OrderStatus",
+        options: ["PENDING", "SHIPPED"],
+        schema: "public",
+      });
+
+      expect(text?.textContent).toBe("type: OrderStatus");
+      // happy-dom ignores `text-transform`; the e2e test checks what a real
+      // browser shows. Here: nothing lowercases the name on screen.
+      expect(text?.className).not.toContain("lowercase");
+    });
+
+    it("keeps the original casing of a user-defined PostgreSQL enum array type", () => {
+      const text = renderTypeText({
+        isArray: true,
+        isNative: false,
+        name: "OrderStatus[]",
+        options: ["PENDING", "SHIPPED"],
+        schema: "public",
+      });
+
+      expect(text?.textContent).toBe("type: OrderStatus[] (array)");
+      expect(text?.className).not.toContain("lowercase");
+    });
+
+    it("still lowercases native types, as every dialect's editor does", () => {
+      const text = renderTypeText({
+        group: "datetime",
+        isNative: true,
+        name: "DateTime",
+        schema: "main",
+      });
+
+      expect(text?.className).toContain("lowercase");
+    });
+  });
+
   it("exposes an accessible aria-label with the type name", () => {
     const harness = renderLabel(
       createColumn({ group: "boolean", name: "bool" }),
