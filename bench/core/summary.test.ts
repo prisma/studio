@@ -8,7 +8,7 @@ describe("formatSummary", () => {
     expect(formatSummary(createSampleResults())).toBe(
       [
         "Studio data benchmark: PostgreSQL 17.12 (embedded)",
-        "Studio 0.38.0 at 0dc3dd5",
+        "Studio 0.38.0 at 0dc3dd55768d652220d5732bae2d2c8409c11531",
         "Apple M1, 8 CPUs, 17.2 GB memory, Darwin 27.2.0 arm64",
         "Datasets: rows5m (5,000,000 rows, scale 1)",
         "3 measured runs after 2 warmup runs. Median and p95 (nearest rank) of the measured runs.",
