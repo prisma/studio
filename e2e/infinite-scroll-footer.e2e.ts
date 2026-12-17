@@ -272,7 +272,6 @@ describe("the table footer with infinite scroll", () => {
         controlsBox!.y + controlsBox!.height <= switchBox!.y ||
           switchBox!.y + switchBox!.height <= controlsBox!.y,
       ).toBe(true);
-      await expect(rowCountOffset()).resolves.toBeLessThan(1);
 
       await page.mouse.move(switchCenter.x + 150, switchCenter.y - 200, {
         steps: 5,
@@ -304,6 +303,7 @@ describe("the table footer with infinite scroll", () => {
         switchBox,
       );
       await expect(footerHeight()).resolves.toBe(pagedFooterHeight);
+      await expect(rowCountOffset()).resolves.toBeLessThan(1);
       await screenshot(`infinite-scroll-footer-${width}px-off`);
 
       // From the keyboard, focus stays on the switch while the controls
