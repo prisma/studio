@@ -126,7 +126,7 @@ export function DataGridPagination(props: DataGridPaginationProps) {
 
   return (
     <div className="rounded-b-lg overflow-visible sticky bottom-0 left-0 border-t-0 w-full z-20 p-0">
-      <div className="flex items-center justify-between gap-2 py-2 px-3 border-t border-table-border rounded-b-[calc(var(--radius-lg)-1px)] backdrop-blur-sm bg-background/90">
+      <div className="flex items-end justify-between gap-2 py-2 px-3 border-t border-table-border rounded-b-[calc(var(--radius-lg)-1px)] backdrop-blur-sm bg-background/90">
         {variant === "basic" ? (
           <div className="flex items-center gap-2">
             <Button
@@ -187,260 +187,18 @@ export function DataGridPagination(props: DataGridPaginationProps) {
             </Button>
           </div>
         ) : (
-          <div className="flex flex-wrap items-center gap-2">
-            <div
-              aria-label="Pagination"
-              className="inline-flex items-center gap-0.5 rounded-md bg-secondary p-0.5"
-              role="group"
-            >
-              <Button
-                aria-label="Go to first page"
-                variant="ghost"
-                size="icon"
-                disabled={
-                  shouldDisablePageControls || !table.getCanPreviousPage()
-                }
-                aria-disabled={
-                  shouldBlockInteraction ||
-                  !table.getCanPreviousPage() ||
-                  undefined
-                }
-                className={cn(
-                  "size-7 rounded-sm text-muted-foreground shadow-none hover:bg-background hover:text-foreground",
-                  controlsDisabled ? "opacity-70" : undefined,
-                )}
-                onMouseDown={handleBlockedMouseDown}
-                onClick={() => {
-                  if (shouldBlockInteraction) {
-                    handleBlockedInteraction();
-                    return;
-                  }
-
-                  if (shouldDisablePageControls) {
-                    return;
-                  }
-
-                  if (!table.getCanPreviousPage()) {
-                    return;
-                  }
-
-                  table.setPageIndex(0);
-                }}
-              >
-                <ChevronsLeft data-icon="inline-start" />
-              </Button>
-              <Button
-                aria-label="Go to previous page"
-                variant="ghost"
-                size="icon"
-                disabled={
-                  shouldDisablePageControls || !table.getCanPreviousPage()
-                }
-                aria-disabled={
-                  shouldBlockInteraction ||
-                  !table.getCanPreviousPage() ||
-                  undefined
-                }
-                className={cn(
-                  "size-7 rounded-sm text-muted-foreground shadow-none hover:bg-background hover:text-foreground",
-                  controlsDisabled ? "opacity-70" : undefined,
-                )}
-                onMouseDown={handleBlockedMouseDown}
-                onClick={() => {
-                  if (shouldBlockInteraction) {
-                    handleBlockedInteraction();
-                    return;
-                  }
-
-                  if (shouldDisablePageControls) {
-                    return;
-                  }
-
-                  if (!table.getCanPreviousPage()) {
-                    return;
-                  }
-
-                  table.previousPage();
-                }}
-              >
-                <ChevronLeft data-icon="inline-start" />
-              </Button>
-              <div className="flex h-7 items-center gap-1.5 rounded-sm bg-background px-2 font-sans text-xs text-foreground tabular-nums shadow-sm ring-1 ring-border">
-                <Input
-                  aria-disabled={shouldBlockInteraction || undefined}
-                  aria-label="Page number"
-                  inputMode="numeric"
-                  pattern="[0-9]*"
-                  type="text"
-                  value={pageDraft}
-                  className={cn(
-                    "h-6 w-auto min-w-0 rounded-none border-0 bg-transparent px-1 text-right font-sans text-xs text-foreground tabular-nums shadow-none focus-visible:ring-0",
-                    (shouldBlockInteraction || shouldDisablePageControls) &&
-                      "opacity-70",
-                  )}
-                  style={{ width: `${pageDigitCount + 1}ch` }}
-                  readOnly={shouldBlockInteraction || shouldDisablePageControls}
-                  onMouseDown={handleBlockedMouseDown}
-                  onClick={() => {
-                    if (shouldBlockInteraction) {
-                      handleBlockedInteraction();
-                    }
-                  }}
-                  onBlur={(event) => commitPageDraft(event.currentTarget.value)}
-                  onChange={(event) => setPageDraft(event.target.value)}
-                  onInput={(event) =>
-                    setPageDraft((event.target as HTMLInputElement).value)
-                  }
-                  onFocus={handleBlockedInputFocus}
-                  onKeyDown={(event) =>
-                    handleDraftKeyDown(event, commitPageDraft)
-                  }
-                />
-                <span className="shrink-0">of</span>
-                <span className="shrink-0">{pageCount}</span>
-              </div>
-              <DropdownMenu
-                open={isPageSizeMenuOpen && !shouldDisablePageControls}
-                onOpenChange={(nextOpen) => {
-                  if (shouldBlockInteraction) {
-                    if (nextOpen) {
-                      handleBlockedInteraction();
-                    }
-
-                    setIsPageSizeMenuOpen(false);
-                    return;
-                  }
-
-                  if (shouldDisablePageControls) {
-                    setIsPageSizeMenuOpen(false);
-                    return;
-                  }
-
-                  setIsPageSizeMenuOpen(nextOpen);
-                }}
-              >
-                <DropdownMenuTrigger asChild>
-                  <Button
-                    aria-disabled={shouldBlockInteraction || undefined}
-                    aria-label="Rows per page"
-                    variant="ghost"
-                    size="sm"
-                    disabled={shouldDisablePageControls}
-                    className={cn(
-                      "h-7 rounded-sm px-2 shadow-none font-sans text-xs font-normal text-muted-foreground hover:bg-background hover:text-foreground",
-                      "justify-between gap-2 whitespace-nowrap",
-                      controlsDisabled ? "opacity-70" : undefined,
-                    )}
-                    onMouseDown={handleBlockedMouseDown}
-                    onClick={(event) => {
-                      if (!shouldBlockInteraction) {
-                        return;
-                      }
-
-                      event.preventDefault();
-                      handleBlockedInteraction();
-                    }}
-                  >
-                    <span>{pageSize} rows per page</span>
-                    <ChevronDown data-icon="inline-end" />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent
-                  align="start"
-                  className="min-w-[11rem] font-sans"
-                >
-                  <DropdownMenuRadioGroup
-                    value={String(pageSize)}
-                    onValueChange={(value) => {
-                      const nextPageSize = parsePositiveInteger(value);
-
-                      if (nextPageSize == null) {
-                        return;
-                      }
-
-                      table.setPageSize(nextPageSize);
-                    }}
-                  >
-                    {PAGE_SIZE_OPTIONS.map((option) => (
-                      <DropdownMenuRadioItem
-                        key={option}
-                        value={String(option)}
-                        className="font-sans text-xs"
-                      >
-                        {option} rows per page
-                      </DropdownMenuRadioItem>
-                    ))}
-                  </DropdownMenuRadioGroup>
-                </DropdownMenuContent>
-              </DropdownMenu>
-              <Button
-                aria-label="Go to next page"
-                variant="ghost"
-                size="icon"
-                disabled={shouldDisablePageControls || !table.getCanNextPage()}
-                aria-disabled={
-                  shouldBlockInteraction || !table.getCanNextPage() || undefined
-                }
-                className={cn(
-                  "size-7 rounded-sm text-muted-foreground shadow-none hover:bg-background hover:text-foreground",
-                  controlsDisabled ? "opacity-70" : undefined,
-                )}
-                onMouseDown={handleBlockedMouseDown}
-                onClick={() => {
-                  if (shouldBlockInteraction) {
-                    handleBlockedInteraction();
-                    return;
-                  }
-
-                  if (shouldDisablePageControls) {
-                    return;
-                  }
-
-                  if (!table.getCanNextPage()) {
-                    return;
-                  }
-
-                  table.nextPage();
-                }}
-              >
-                <ChevronRight data-icon="inline-start" />
-              </Button>
-              <Button
-                aria-label="Go to last page"
-                variant="ghost"
-                size="icon"
-                disabled={shouldDisablePageControls || !table.getCanNextPage()}
-                aria-disabled={
-                  shouldBlockInteraction || !table.getCanNextPage() || undefined
-                }
-                className={cn(
-                  "size-7 rounded-sm text-muted-foreground shadow-none hover:bg-background hover:text-foreground",
-                  controlsDisabled ? "opacity-70" : undefined,
-                )}
-                onMouseDown={handleBlockedMouseDown}
-                onClick={() => {
-                  if (shouldBlockInteraction) {
-                    handleBlockedInteraction();
-                    return;
-                  }
-
-                  if (shouldDisablePageControls) {
-                    return;
-                  }
-
-                  if (!table.getCanNextPage()) {
-                    return;
-                  }
-
-                  table.setPageIndex(pageCount - 1);
-                }}
-              >
-                <ChevronsRight data-icon="inline-start" />
-              </Button>
-            </div>
+          // The footer sits at the bottom of the grid, so when this row wraps
+          // on a narrow screen, `flex-wrap-reverse` keeps the switch on the
+          // bottom line and moves the page controls above it. Dropping them
+          // then shrinks the footer from the top and the switch stays in
+          // place. The switch line is h-8, as tall as the page controls, so a
+          // one-line footer is the same height with or without them. The
+          // footer aligns to the bottom (`items-end`) and the row count is
+          // h-8 too, so the row count shares the switch's line.
+          <div className="flex flex-wrap-reverse items-center gap-2">
             <div
               className={cn(
-                "flex h-7 items-center gap-2 px-1 font-sans text-xs",
+                "flex h-8 items-center gap-2 px-1 font-sans text-xs",
                 shouldBlockInteraction && "opacity-70",
               )}
             >
@@ -466,11 +224,248 @@ export function DataGridPagination(props: DataGridPaginationProps) {
                 Infinite scroll
               </Label>
             </div>
+            {/*
+              Infinite scroll loads rows by scrolling, so page controls do not
+              apply; the footer keeps only the switch and the row count. The
+              switch comes first so it stays in place when they are dropped
+              on a wide screen.
+            */}
+            {infiniteScrollEnabled ? null : (
+              <div
+                aria-label="Pagination"
+                className="inline-flex items-center gap-0.5 rounded-md bg-secondary p-0.5"
+                role="group"
+              >
+                <Button
+                  aria-label="Go to first page"
+                  variant="ghost"
+                  size="icon"
+                  disabled={!table.getCanPreviousPage()}
+                  aria-disabled={
+                    shouldBlockInteraction ||
+                    !table.getCanPreviousPage() ||
+                    undefined
+                  }
+                  className={cn(
+                    "size-7 rounded-sm text-muted-foreground shadow-none hover:bg-background hover:text-foreground",
+                    controlsDisabled ? "opacity-70" : undefined,
+                  )}
+                  onMouseDown={handleBlockedMouseDown}
+                  onClick={() => {
+                    if (shouldBlockInteraction) {
+                      handleBlockedInteraction();
+                      return;
+                    }
+
+                    if (!table.getCanPreviousPage()) {
+                      return;
+                    }
+
+                    table.setPageIndex(0);
+                  }}
+                >
+                  <ChevronsLeft data-icon="inline-start" />
+                </Button>
+                <Button
+                  aria-label="Go to previous page"
+                  variant="ghost"
+                  size="icon"
+                  disabled={!table.getCanPreviousPage()}
+                  aria-disabled={
+                    shouldBlockInteraction ||
+                    !table.getCanPreviousPage() ||
+                    undefined
+                  }
+                  className={cn(
+                    "size-7 rounded-sm text-muted-foreground shadow-none hover:bg-background hover:text-foreground",
+                    controlsDisabled ? "opacity-70" : undefined,
+                  )}
+                  onMouseDown={handleBlockedMouseDown}
+                  onClick={() => {
+                    if (shouldBlockInteraction) {
+                      handleBlockedInteraction();
+                      return;
+                    }
+
+                    if (!table.getCanPreviousPage()) {
+                      return;
+                    }
+
+                    table.previousPage();
+                  }}
+                >
+                  <ChevronLeft data-icon="inline-start" />
+                </Button>
+                <div className="flex h-7 items-center gap-1.5 rounded-sm bg-background px-2 font-sans text-xs text-foreground tabular-nums shadow-sm ring-1 ring-border">
+                  <Input
+                    aria-disabled={shouldBlockInteraction || undefined}
+                    aria-label="Page number"
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    type="text"
+                    value={pageDraft}
+                    className={cn(
+                      "h-6 w-auto min-w-0 rounded-none border-0 bg-transparent px-1 text-right font-sans text-xs text-foreground tabular-nums shadow-none focus-visible:ring-0",
+                      shouldBlockInteraction && "opacity-70",
+                    )}
+                    style={{ width: `${pageDigitCount + 1}ch` }}
+                    readOnly={shouldBlockInteraction}
+                    onMouseDown={handleBlockedMouseDown}
+                    onClick={() => {
+                      if (shouldBlockInteraction) {
+                        handleBlockedInteraction();
+                      }
+                    }}
+                    onBlur={(event) =>
+                      commitPageDraft(event.currentTarget.value)
+                    }
+                    onChange={(event) => setPageDraft(event.target.value)}
+                    onInput={(event) =>
+                      setPageDraft((event.target as HTMLInputElement).value)
+                    }
+                    onFocus={handleBlockedInputFocus}
+                    onKeyDown={(event) =>
+                      handleDraftKeyDown(event, commitPageDraft)
+                    }
+                  />
+                  <span className="shrink-0">of</span>
+                  <span className="shrink-0">{pageCount}</span>
+                </div>
+                <DropdownMenu
+                  open={isPageSizeMenuOpen && !shouldDisablePageControls}
+                  onOpenChange={(nextOpen) => {
+                    if (shouldBlockInteraction) {
+                      if (nextOpen) {
+                        handleBlockedInteraction();
+                      }
+
+                      setIsPageSizeMenuOpen(false);
+                      return;
+                    }
+
+                    setIsPageSizeMenuOpen(nextOpen);
+                  }}
+                >
+                  <DropdownMenuTrigger asChild>
+                    <Button
+                      aria-disabled={shouldBlockInteraction || undefined}
+                      aria-label="Rows per page"
+                      variant="ghost"
+                      size="sm"
+                      className={cn(
+                        "h-7 rounded-sm px-2 shadow-none font-sans text-xs font-normal text-muted-foreground hover:bg-background hover:text-foreground",
+                        "justify-between gap-2 whitespace-nowrap",
+                        controlsDisabled ? "opacity-70" : undefined,
+                      )}
+                      onMouseDown={handleBlockedMouseDown}
+                      onClick={(event) => {
+                        if (!shouldBlockInteraction) {
+                          return;
+                        }
+
+                        event.preventDefault();
+                        handleBlockedInteraction();
+                      }}
+                    >
+                      <span>{pageSize} rows per page</span>
+                      <ChevronDown data-icon="inline-end" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent
+                    align="start"
+                    className="min-w-[11rem] font-sans"
+                  >
+                    <DropdownMenuRadioGroup
+                      value={String(pageSize)}
+                      onValueChange={(value) => {
+                        const nextPageSize = parsePositiveInteger(value);
+
+                        if (nextPageSize == null) {
+                          return;
+                        }
+
+                        table.setPageSize(nextPageSize);
+                      }}
+                    >
+                      {PAGE_SIZE_OPTIONS.map((option) => (
+                        <DropdownMenuRadioItem
+                          key={option}
+                          value={String(option)}
+                          className="font-sans text-xs"
+                        >
+                          {option} rows per page
+                        </DropdownMenuRadioItem>
+                      ))}
+                    </DropdownMenuRadioGroup>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+                <Button
+                  aria-label="Go to next page"
+                  variant="ghost"
+                  size="icon"
+                  disabled={!table.getCanNextPage()}
+                  aria-disabled={
+                    shouldBlockInteraction ||
+                    !table.getCanNextPage() ||
+                    undefined
+                  }
+                  className={cn(
+                    "size-7 rounded-sm text-muted-foreground shadow-none hover:bg-background hover:text-foreground",
+                    controlsDisabled ? "opacity-70" : undefined,
+                  )}
+                  onMouseDown={handleBlockedMouseDown}
+                  onClick={() => {
+                    if (shouldBlockInteraction) {
+                      handleBlockedInteraction();
+                      return;
+                    }
+
+                    if (!table.getCanNextPage()) {
+                      return;
+                    }
+
+                    table.nextPage();
+                  }}
+                >
+                  <ChevronRight data-icon="inline-start" />
+                </Button>
+                <Button
+                  aria-label="Go to last page"
+                  variant="ghost"
+                  size="icon"
+                  disabled={!table.getCanNextPage()}
+                  aria-disabled={
+                    shouldBlockInteraction ||
+                    !table.getCanNextPage() ||
+                    undefined
+                  }
+                  className={cn(
+                    "size-7 rounded-sm text-muted-foreground shadow-none hover:bg-background hover:text-foreground",
+                    controlsDisabled ? "opacity-70" : undefined,
+                  )}
+                  onMouseDown={handleBlockedMouseDown}
+                  onClick={() => {
+                    if (shouldBlockInteraction) {
+                      handleBlockedInteraction();
+                      return;
+                    }
+
+                    if (!table.getCanNextPage()) {
+                      return;
+                    }
+
+                    table.setPageIndex(pageCount - 1);
+                  }}
+                >
+                  <ChevronsRight data-icon="inline-start" />
+                </Button>
+              </div>
+            )}
           </div>
         )}
         {rowCountLabel == null ? null : (
           <span
-            className="shrink-0 px-2 font-sans text-xs text-muted-foreground tabular-nums"
+            className="flex h-8 shrink-0 items-center px-2 font-sans text-xs text-muted-foreground tabular-nums"
             data-testid="data-grid-row-count"
           >
             {rowCountLabel}
