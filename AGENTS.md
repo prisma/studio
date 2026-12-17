@@ -55,6 +55,7 @@ These instructions apply to the `@prisma/studio-core` package.
 - `pnpm test:e2e` for real-browser Playwright tests in `e2e/*.e2e.ts` (starts its own demo; set `STUDIO_E2E_URL` to target a demo that is already running). Playwright does not download browsers on `pnpm install`, so run `pnpm exec playwright install chromium` once first (on Linux, `pnpm exec playwright install --with-deps chromium` also installs the system libraries).
 - `pnpm build`
 - `pnpm check:exports`
+- `pnpm bench:ui` for the browser benchmark: it builds Studio for production and measures it in headless Chromium against a throwaway PostgreSQL server (or the disposable database in `STUDIO_BENCH_DATABASE_URL`). `pnpm bench:ui --scale 0.01 --only <scenario>` gives a quick check. It is not part of `pnpm test`, but once Chromium is installed `pnpm test` runs the probe's checks in `bench/ui/*.chromium.test.ts` (with timing margins wide enough for a busy machine), and `STUDIO_INCLUDE_HEAVY_LOCAL_TESTS=1` adds `bench/ui/run.postgres.test.ts`, which runs every scenario once at scale 0.01; see `Architecture/benchmark.md`.
 
 ## Architecture discipline
 
