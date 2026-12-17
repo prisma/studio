@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 
 import type { Sql } from "postgres";
 
-import { loadDuckDB } from "../core/bench-dependencies";
+import { type DuckDBConnection, loadDuckDB } from "../core/bench-dependencies";
 
 /**
  * The TPC-H schema (TPC-H specification, clause 1.4) with the primary and
@@ -91,6 +91,55 @@ const EXTENSION_DIRECTORY = fileURLToPath(
 );
 
 /**
+ * Installs DuckDB's `tpch` extension, unless it is already installed.
+ * DuckDB downloads it from its repository over plain HTTP: HTTPS would need
+ * DuckDB's `httpfs` extension, which comes from the same place. The
+ * extension is signed, and DuckDB checks the signature when it loads it.
+ */
+export async function installTpchExtension(
+  duckdb: DuckDBConnection,
+): Promise<void> {
+  try {
+    await duckdb.run("install tpch");
+  } catch (error) {
+    throw new Error(await describeInstallFailure(duckdb, error), {
+      cause: error,
+    });
+  }
+}
+
+/** Says where DuckDB looked for the extension, and how to install it by hand. */
+async function describeInstallFailure(
+  duckdb: DuckDBConnection,
+  error: unknown,
+): Promise<string> {
+  const result = await duckdb.runAndReadAll(`
+    select
+      (select library_version from pragma_version()) as version,
+      (select platform from pragma_platform()) as platform,
+      current_setting('extension_directory') as directory,
+      current_setting('custom_extension_repository') as repository
+  `);
+  const [settings] = result.getRowObjectsJson() as Array<
+    Record<"version" | "platform" | "directory" | "repository", string>
+  >;
+  const repository = settings!.repository || "http://extensions.duckdb.org";
+  const file = `${settings!.version}/${settings!.platform}/tpch.duckdb_extension`;
+  // DuckDB's message spans several paragraphs and ends with the reason, such
+  // as "(ERROR Could not establish connection)".
+  const message = error instanceof Error ? error.message : String(error);
+  const reason = /\(ERROR ([^)]*)\)\s*$/.exec(message)?.[1];
+  const firstLine = message.split("\n")[0];
+
+  return [
+    "Could not install DuckDB's tpch extension, which generates the TPC-H data.",
+    `DuckDB downloads it from ${repository} over plain HTTP, not HTTPS, so it needs HTTP access to that host.`,
+    `Without that access, download ${repository.replace(/^http:/, "https:")}/${file}.gz over HTTPS, unzip it, and save it as ${path.join(settings!.directory, file)}. DuckDB checks its signature when it loads it.`,
+    `DuckDB's error: ${firstLine}${reason && !firstLine!.includes(reason) ? ` (${reason})` : ""}`,
+  ].join("\n");
+}
+
+/**
  * Creates schema `tpch` and loads TPC-H data at `scaleFactor`. Returns the
  * number of `lineitem` rows. Each table goes DuckDB → CSV file → `COPY`,
  * one table at a time, and each file is deleted after loading, so the
@@ -125,7 +174,7 @@ export async function seedTpch(
   process.once("exit", removeExport);
 
   try {
-    await duckdb.run("install tpch");
+    await installTpchExtension(duckdb);
     await duckdb.run("load tpch");
     log(`Generating TPC-H data at scale factor ${scaleFactor} with DuckDB`);
     await duckdb.run(`call dbgen(sf = ${scaleFactor})`);
