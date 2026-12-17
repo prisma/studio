@@ -58,13 +58,13 @@ export function getCodeMirrorDialect(
 export function getSqlColumnTypeNames(
   introspection: Pick<AdapterIntrospectResult, "schemas">,
 ): SqlColumnTypeNames {
-  const typeNames: SqlColumnTypeNames = {};
+  const typeNames = createDictionary<SqlColumnTypeNames[string]>();
 
   for (const [schemaName, schema] of Object.entries(introspection.schemas)) {
-    const tables: SqlColumnTypeNames[string] = {};
+    const tables = createDictionary<Record<string, string>>();
 
     for (const [tableName, table] of Object.entries(schema.tables)) {
-      const columns: Record<string, string> = {};
+      const columns = createDictionary<string>();
 
       for (const [columnName, column] of Object.entries(table.columns)) {
         // The same label as the grid's column header: the declared type, or
@@ -97,14 +97,14 @@ export function toCodeMirrorSqlNamespace(
   columnTypeNames?: SqlColumnTypeNames,
 ): SQLNamespace {
   const createNameCompletion = createNameCompleter(dialect);
-  const schemas: Record<string, SQLNamespace> = {};
+  const schemas = createDictionary<SQLNamespace>();
   const sortedSchemaNames = Object.keys(namespace).sort((left, right) =>
     left.localeCompare(right),
   );
 
   for (const schemaName of sortedSchemaNames) {
     const tables = namespace[schemaName] ?? {};
-    const normalizedTables: Record<string, SQLNamespace> = {};
+    const normalizedTables = createDictionary<SQLNamespace>();
     const sortedTableNames = Object.keys(tables).sort((left, right) =>
       left.localeCompare(right),
     );
@@ -114,8 +114,10 @@ export function toCodeMirrorSqlNamespace(
         .sort((left, right) => left.localeCompare(right))
         .map((columnName) => {
           const option = createNameCompletion(columnName, "column");
-          const typeName =
-            columnTypeNames?.[schemaName]?.[tableName]?.[columnName];
+          const typeName = ownValue(
+            ownValue(ownValue(columnTypeNames, schemaName), tableName),
+            columnName,
+          );
 
           return typeName ? { ...option, detail: typeName } : option;
         });
@@ -224,11 +226,30 @@ function createNameCompleter(
     }
 
     return {
-      apply: identifierQuote + label + closingQuote,
+      // A quote inside the name is written twice, as SQL escapes it.
+      apply:
+        identifierQuote +
+        label.replaceAll(closingQuote, closingQuote + closingQuote) +
+        closingQuote,
       label,
       type: kind,
     };
   };
+}
+
+// Dictionaries keyed by database names, which can be anything, `__proto__`
+// included, so they have no prototype to collide with.
+function createDictionary<T>(): Record<string, T> {
+  return Object.create(null) as Record<string, T>;
+}
+
+function ownValue<T>(
+  dictionary: Record<string, T> | undefined,
+  key: string,
+): T | undefined {
+  return dictionary && Object.hasOwn(dictionary, key)
+    ? dictionary[key]
+    : undefined;
 }
 
 // lang-sql reads a `.` in a namespace key as a schema separator; `\.` keeps it

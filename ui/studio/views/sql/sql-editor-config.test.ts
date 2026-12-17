@@ -19,6 +19,7 @@ import {
   getCodeMirrorDialect,
   getSqlColumnTypeNames,
   getSqlCompletionKind,
+  type SqlColumnTypeNames,
   type SqlCompletionKind,
   toCodeMirrorSqlNamespace,
 } from "./sql-editor-config";
@@ -180,6 +181,39 @@ describe("sql-editor-config", () => {
         },
       },
     });
+  });
+
+  it("keeps the type of a column named __proto__", () => {
+    const typeNames = getSqlColumnTypeNames(
+      JSON.parse(
+        JSON.stringify({
+          schemas: {
+            public: {
+              name: "public",
+              tables: {
+                t: {
+                  columns: {
+                    ["__proto__"]: {
+                      datatype: {
+                        isNative: true,
+                        name: "text",
+                        schema: "pg_catalog",
+                      },
+                      name: "__proto__",
+                    },
+                  },
+                  name: "t",
+                  schema: "public",
+                },
+              },
+            },
+          },
+        }),
+      ) as never,
+    );
+
+    expect(Object.hasOwn(typeNames.public!.t!, "__proto__")).toBe(true);
+    expect(typeNames.public!.t!["__proto__"]).toBe("text");
   });
 
   it("names column types as the grid's column header does", () => {
@@ -421,6 +455,71 @@ describe("sql-editor-config", () => {
             toInserted(await complete(langSqlState)),
           );
         }
+      });
+
+      it("doubles an identifier quote inside a name", async () => {
+        const opening = dialect.spec.identifierQuotes?.[0] ?? '"';
+        const names = ['say"hi', "say`hi"];
+        const state = createState({
+          defaultSchema,
+          dialect,
+          doc: "select * from ",
+          schema: toCodeMirrorSqlNamespace(
+            { [defaultSchema]: { [names[0]!]: ["id"], [names[1]!]: ["id"] } },
+            dialect,
+          ),
+        });
+        const inserted = Object.fromEntries(
+          (await complete(state))
+            .filter((option) => names.includes(option.label))
+            .map((option) => [option.label, option.apply]),
+        );
+
+        expect(inserted).toEqual(
+          Object.fromEntries(
+            names.map((name) => [
+              name,
+              opening + name.replaceAll(opening, opening + opening) + opening,
+            ]),
+          ),
+        );
+      });
+
+      it("suggests a table and a column named __proto__", async () => {
+        // JSON.parse keeps `__proto__` as an own key, as introspection does.
+        const namespace = JSON.parse(
+          `{"${defaultSchema}": {"__proto__": ["__proto__"]}}`,
+        ) as Record<string, Record<string, string[]>>;
+        const typeNames = JSON.parse(
+          `{"${defaultSchema}": {"__proto__": {"__proto__": "text"}}}`,
+        ) as SqlColumnTypeNames;
+        const schema = toCodeMirrorSqlNamespace(namespace, dialect, typeNames);
+        const tables = await complete(
+          createState({
+            defaultSchema,
+            dialect,
+            doc: "select * from ",
+            schema,
+          }),
+        );
+        // lang-sql itself offers no columns after `__proto__.`, so read the
+        // column completion from the namespace.
+        const table = (
+          schema as Record<string, { children: Record<string, unknown> }>
+        )[defaultSchema]!.children["__proto__"] as { children: Completion[] };
+
+        expect(
+          tables
+            .filter((option) => option.label === "__proto__")
+            .map((option) => option.type),
+        ).toEqual(["table"]);
+        expect(
+          table.children.map((option) => [
+            option.label,
+            option.type,
+            option.detail,
+          ]),
+        ).toEqual([["__proto__", "column", "text"]]);
       });
 
       it("keeps a dot inside a table name", async () => {
