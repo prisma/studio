@@ -320,8 +320,8 @@ describe("the table footer with infinite scroll", () => {
         switchBox,
       );
       await expect(rowCountOffset()).resolves.toBeLessThan(1);
-      // The label stays on one line; the row count gives way instead, and
-      // keeps its full text for screen readers.
+      // The label stays on one line; the row count gives way instead. Only
+      // its display is cut short: its text is still the whole count.
       await expect(infiniteScrollLabelLineCount()).resolves.toBe(1);
       await expect(rowCountLabel().textContent()).resolves.toBe("120 rows");
       const [labelBox, countBox] = await Promise.all([
@@ -393,6 +393,40 @@ describe("the table footer with infinite scroll", () => {
       await expect(
         infiniteScrollSwitch().evaluate((el) => el === document.activeElement),
       ).resolves.toBe(true);
+    });
+
+    it("closes its tooltip with Escape without clearing the cell selection", async () => {
+      await openTable(420);
+      await turnOnInfiniteScroll();
+      const selected = page.locator("td[data-selected]");
+      await cell(1, "n").click();
+      await cell(3, "n").click({ modifiers: ["Shift"] });
+      const selectedBefore = await selected.count();
+      expect(selectedBefore).toBeGreaterThan(1);
+
+      // Reached with Tab...
+      await infiniteScrollSwitch().focus();
+      await page.keyboard.press("Tab");
+      await expect.poll(() => rowCountTooltip().isVisible()).toBe(true);
+      await page.keyboard.press("Escape");
+      await expect.poll(() => rowCountTooltip().count()).toBe(0);
+      await expect(selected.count()).resolves.toBe(selectedBefore);
+
+      // ...and opened by hovering, while focus is elsewhere.
+      await cell(3, "n").focus();
+      const box = (await rowCountLabel().boundingBox())!;
+      await page.mouse.move(box.x + box.width / 2, box.y - 300, { steps: 5 });
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, {
+        steps: 5,
+      });
+      await expect.poll(() => rowCountTooltip().isVisible()).toBe(true);
+      await page.keyboard.press("Escape");
+      await expect.poll(() => rowCountTooltip().count()).toBe(0);
+      await expect(selected.count()).resolves.toBe(selectedBefore);
+
+      // With no tooltip open, Escape still clears the selection.
+      await page.keyboard.press("Escape");
+      await expect.poll(() => selected.count()).toBe(0);
     });
 
     it("shows its full value when the pointer moves onto it", async () => {

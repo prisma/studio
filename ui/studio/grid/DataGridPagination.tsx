@@ -34,6 +34,8 @@ import {
 import { useIsTruncated } from "@/ui/hooks/use-is-truncated";
 import { cn } from "@/ui/lib/utils";
 
+import { HEADER_TOOLTIP_TRIGGER_ATTRIBUTE } from "./header-tooltip-trigger";
+
 export interface DataGridPaginationProps {
   className?: string;
   controlsDisabled?: boolean;
@@ -516,6 +518,9 @@ function RowCount(props: { label: string }) {
             ref={ref}
             className="block h-8 min-w-0 truncate rounded-sm px-2 font-sans text-xs leading-8 text-muted-foreground tabular-nums outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
             data-testid="data-grid-row-count"
+            // Escape that closes this tooltip keeps the cell selection, as it
+            // does for the header's tooltips.
+            {...{ [HEADER_TOOLTIP_TRIGGER_ATTRIBUTE]: "" }}
             onClick={(event) => {
               if (!isTruncated) {
                 return;
