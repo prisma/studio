@@ -152,6 +152,7 @@
     }
   },
   "scripts": {
+    "bench:install": "pnpm --dir bench install --frozen-lockfile",
     "build": "NODE_OPTIONS=--max-old-space-size=8192 tsup && node scripts/build-schema-app.mjs",
     "build:deploy": "rm -rf deploy && bun demo/ppg-dev/build-compute.ts deploy",
     "check:exports": "node scripts/release/check-exports.mjs",
@@ -231,6 +232,7 @@
     "@types/react-dom": "^19.2.3",
     "@types/sql.js": "^1.4.9",
     "@uiw/react-codemirror": "4.25.7",
+    "ajv": "8.18.0",
     "alchemy": "2.0.0-beta.78",
     "class-variance-authority": "0.7.1",
     "clsx": "2.1.1",
