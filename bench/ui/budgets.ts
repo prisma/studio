@@ -10,10 +10,13 @@ export interface Budget {
   ids: RegExp;
   statistic: "max" | "median" | "p95";
   max: number;
+  /** The statistic must stay under `max`, not merely at or under it. */
+  exclusive?: boolean;
   reason: string;
 }
 
 export interface BudgetResult {
+  exclusive?: boolean;
   max: number;
   over: boolean;
   reason: string;
@@ -22,10 +25,14 @@ export interface BudgetResult {
 
 export const UI_BUDGETS: readonly Budget[] = [
   // The longest task in any run, as the acceptance criterion is worded.
+  // Chromium reports only tasks over 50 ms, in whole milliseconds, so a
+  // 50.4 ms task reads 50: the budget is "under 50 ms", which flags any
+  // reported task.
   // Loading scenarios have no long-task budget: evaluating the bundle or
   // laying out 1,500 tables takes a task over 50 ms on every run, so a flag
   // there would say nothing. Their main metric has a budget instead.
   {
+    exclusive: true,
     ids: /^ui\.(grid|page)\..+\.max-long-task$/,
     max: 50,
     reason:
@@ -72,9 +79,11 @@ export function applyBudgets(
       return metric;
     }
 
+    const value = metric[budget.statistic];
     const result: BudgetResult = {
+      ...(budget.exclusive ? { exclusive: true } : {}),
       max: budget.max,
-      over: metric[budget.statistic] > budget.max,
+      over: budget.exclusive ? value >= budget.max : value > budget.max,
       reason: budget.reason,
       statistic: budget.statistic,
     };

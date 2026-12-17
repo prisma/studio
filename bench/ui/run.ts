@@ -169,7 +169,8 @@ export async function prepareResultsDirectory(
 ): Promise<void> {
   try {
     await mkdir(directory, { recursive: true });
-    await access(directory, constants.W_OK);
+    // Creating the results file needs search (x) permission too.
+    await access(directory, constants.W_OK | constants.X_OK);
   } catch (error: unknown) {
     throw new Error(
       `The benchmark can't write results to ${directory}: ${error instanceof Error ? error.message : String(error)}`,

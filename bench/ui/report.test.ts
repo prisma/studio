@@ -117,7 +117,7 @@ describe("formatUiSummary", () => {
 
     expect(summary).toContain("grid.row-click.r500: Click a row");
     expect(summary).toMatch(
-      /ui\.grid\.row-click\.r500\.max-long-task +130 ms .*max <= 50\.0 ms +OVER BUDGET$/m,
+      /ui\.grid\.row-click\.r500\.max-long-task +130 ms .*max < 50\.0 ms +OVER BUDGET$/m,
     );
     expect(summary).toMatch(
       /ui\.grid\.row-click\.r500 +30\.0 ms .*p95 <= 100 ms$/m,

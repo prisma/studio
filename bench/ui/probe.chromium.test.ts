@@ -129,6 +129,64 @@ describe.skipIf(!canRun)("Probe in Chromium", () => {
     await expect(probe.end()).rejects.toThrow(/Long Tasks API/);
   });
 
+  it("refuses to report long tasks when the browser ignores the request to observe them, as browsers without the API do", async () => {
+    const { probe } = await openPage("<p>no long tasks here</p>", {
+      async beforeProbe(page) {
+        await page.addInitScript(() => {
+          // A browser without the API leaves `longtask` out of the supported
+          // types, and observe() only warns (Performance Timeline spec).
+          const supported = PerformanceObserver.supportedEntryTypes.filter(
+            (type) => type !== "longtask",
+          );
+          Object.defineProperty(PerformanceObserver, "supportedEntryTypes", {
+            get: () => supported,
+          });
+          const observe = Reflect.get(
+            PerformanceObserver.prototype,
+            "observe",
+          ) as (
+            this: PerformanceObserver,
+            options?: PerformanceObserverInit,
+          ) => void;
+          PerformanceObserver.prototype.observe = function (options) {
+            if (options?.type !== "longtask") {
+              observe.call(this, options);
+            }
+          };
+        });
+      },
+    });
+
+    await probe.begin();
+    await expect(probe.end()).rejects.toThrow(/Long Tasks API/);
+  });
+
+  it("counts a wheel step from its own wheel event, not from an earlier one that scrolled nothing", async () => {
+    const { page, probe } = await openPage(`
+      <div id="scroller" style="width: 300px; height: 200px; overflow: auto">
+        <div style="height: 4000px">rows</div>
+      </div>`);
+    await page.mouse.move(150, 100, { steps: 5 });
+    await probe.settle();
+
+    await probe.begin();
+    // Nothing scrolls sideways, so this wheel event causes no scroll.
+    await page.mouse.wheel(200, 0);
+    await page.waitForTimeout(400);
+    await page.mouse.wheel(0, 200);
+    await probe.settle({ quietFrames: 2 });
+    const result = await probe.end();
+    const steps = result.interactions.filter(
+      (interaction) => interaction.type === "wheel",
+    );
+
+    expect(await page.locator("#scroller").evaluate((el) => el.scrollTop)).toBe(
+      200,
+    );
+    expect(steps).toHaveLength(1);
+    expect(steps[0]!.latencyMs).toBeLessThan(200);
+  });
+
   it("fails instead of hanging when the page stops painting frames", async () => {
     const { probe } = await openPage("<p>frozen</p>", {
       async beforeProbe(page) {

@@ -572,9 +572,9 @@ from a flag (see Credentials).
 
 | Metric | How |
 | --- | --- |
-| `max-long-task`, `tbt` | A Long Tasks API observer in the page. It sees only tasks over 50 ms, so `max-long-task` is 0 when there were none. Total blocking time is the sum of each task's time over 50 ms, as in Lighthouse. A browser without the Long Tasks API fails the scenario rather than report no long tasks. |
+| `max-long-task`, `tbt` | A Long Tasks API observer in the page. It sees only tasks over 50 ms, so `max-long-task` is 0 when there were none. Chromium reports durations in whole milliseconds, so a 50.4 ms task reads 50. Total blocking time is the sum of each task's time over 50 ms, as in Lighthouse. A browser without the Long Tasks API fails the scenario rather than report no long tasks. |
 | First paint of an element or of new text (`open.cold`, `sidebar.many-tables`, the first row's text after a page turn, `open.large-values`, the schema's first node) | Checked in every animation frame. The time is taken in the first task after the frame it was first painted in, so tasks queued before that, such as React effects, count too. |
-| Input latency (`row-click`, `arrow-keys`, scroll `step-latency`) | From the input event's `timeStamp` to the first frame painted after it (`requestAnimationFrame`, then a `MessageChannel` message). A click counts from `pointerdown`, so it includes the few milliseconds between pressing and releasing the button. Input is real: the pointer moves to its target in steps, and keys and the wheel go through Playwright. |
+| Input latency (`row-click`, `arrow-keys`, scroll `step-latency`) | From the input event's `timeStamp` to the first frame painted after it (`requestAnimationFrame`, then a `MessageChannel` message). A click counts from `pointerdown`, so it includes the few milliseconds between pressing and releasing the button. A scroll step counts from the last wheel event before the scroll, so a wheel event that scrolled nothing isn't counted into the next step. Input is real: the pointer moves to its target in steps, and keys and the wheel go through Playwright. |
 | `main-thread` | Chrome DevTools Protocol (CDP) `Performance.getMetrics`: the change in `TaskDuration` over the measured window. |
 | `data-requests`, `data-bytes`, `asset-bytes` | CDP `Network` events. |
 | `dom-nodes` | The page's element count at the end of the window. |
@@ -638,7 +638,7 @@ the two scroll scenarios record `main-thread`, `data-requests` and
 
 | Metrics | Statistic | Budget | Why |
 | --- | --- | --- | --- |
-| `max-long-task` of grid interactions and page turns | max | 50 ms | No main-thread task over 50 ms in any run (`Architecture/wide-grid-performance.md` acceptance criterion) |
+| `max-long-task` of grid interactions and page turns | max | under 50 ms | No main-thread task over 50 ms in any run (`Architecture/wide-grid-performance.md` acceptance criterion). Every reported task is over 50 ms, even one that reads 50, so any is flagged. |
 | row clicks, arrow keys, scroll steps | p95 | 100 ms | RAIL: respond to input within 100 ms |
 | page turns, large values, schema visualizer | median | 1 s | RAIL: keep a navigation within 1 s |
 | cold open, sidebar | median | 1 s | Show first content within 1 s |

@@ -208,6 +208,17 @@ describe("prepareResultsDirectory", () => {
     ).rejects.toThrow(/can't write results/);
   });
 
+  it("refuses an existing results folder it can write to but not create files in, before the run starts", async () => {
+    // Write permission without search (x) permission: access(W_OK) passes,
+    // but creating the results file fails.
+    const folder = await tempFolder();
+    await chmod(folder, 0o200);
+
+    await expect(prepareResultsDirectory(folder)).rejects.toThrow(
+      /can't write results/,
+    );
+  });
+
   it("refuses an existing results folder it can't write to, before the run starts", async () => {
     const folder = await tempFolder();
     await chmod(folder, 0o500);

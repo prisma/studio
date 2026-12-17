@@ -119,7 +119,7 @@ export function formatUiSummary(
         formatValue(metric.max, metric.unit),
         String(metric.samples.length),
         budget
-          ? `${budget.statistic} <= ${formatValue(budget.max, metric.unit)}`
+          ? `${budget.statistic} ${budget.exclusive ? "<" : "<="} ${formatValue(budget.max, metric.unit)}`
           : "",
         budget?.over ? "OVER BUDGET" : "",
       ]);

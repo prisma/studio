@@ -58,7 +58,7 @@ Expected impact: lower baseline render cost.
   - Row clicks and arrow-key moves at 25, 100 and 500 rows per page, and 20 horizontal and vertical scroll steps at 500 rows per page.
   - Each of these scenarios records `max-long-task` (the longest main-thread task over 50 ms, 0 when there was none) and `tbt` (total blocking time: the sum of each task's time over 50 ms).
 - UI budget:
-  - No run of a grid interaction or page turn has a main-thread task over 50 ms: the budget applies to the largest `max-long-task` of all runs (the acceptance criterion below).
+  - No run of a grid interaction or page turn has a main-thread task over 50 ms: the budget applies to the largest `max-long-task` of all runs, which must be under 50 ms (the acceptance criterion below). Chromium reports only tasks over 50 ms, in whole milliseconds, so a reported 50 ms is over budget.
   - Row-click, arrow-key and scroll-step latency (input to next paint) stays under 100 ms at p95.
   - A metric over budget is flagged in the summary and in the results file (`details.budget`). The run does not fail on a budget.
 - Failing CI when a budget regresses is not in place yet.

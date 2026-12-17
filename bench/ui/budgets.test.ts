@@ -28,6 +28,14 @@ describe("UI budgets", () => {
     expect(getBudgetResult(fast!)).toMatchObject({ max: 50, over: false });
   });
 
+  it("flags a long task that Chromium reports as 50 ms, since it only reports tasks over 50 ms, in whole milliseconds", () => {
+    const [result] = applyBudgets([
+      metric("ui.page.next.r25.max-long-task", [0, 50, 0, 0, 0]),
+    ]);
+
+    expect(getBudgetResult(result!)?.over).toBe(true);
+  });
+
   it("flags a long task in the grid even when only two runs in five had one", () => {
     const [result] = applyBudgets([
       metric("ui.grid.arrow-keys.r25.max-long-task", [0, 0, 0, 500, 500]),

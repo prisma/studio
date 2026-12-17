@@ -122,19 +122,23 @@ function installInPageProbe(selectors: ProbeSelectors): void {
     requestAnimationFrame(() => afterThisFrame(callback));
   };
 
+  // Without the Long Tasks API, `Probe.end()` fails the scenario rather than
+  // report no long tasks. A browser without it leaves `longtask` out of the
+  // supported types, and its observe() only warns.
   try {
-    new PerformanceObserver((list) => {
-      for (const entry of list.getEntries()) {
-        state.longTasks.push({
-          duration: entry.duration,
-          startTime: entry.startTime,
-        });
-      }
-    }).observe({ buffered: true, type: "longtask" });
-    state.longTasksObserved = true;
+    if (PerformanceObserver.supportedEntryTypes.includes("longtask")) {
+      new PerformanceObserver((list) => {
+        for (const entry of list.getEntries()) {
+          state.longTasks.push({
+            duration: entry.duration,
+            startTime: entry.startTime,
+          });
+        }
+      }).observe({ buffered: true, type: "longtask" });
+      state.longTasksObserved = true;
+    }
   } catch {
-    // Long Tasks API unavailable: `Probe.end()` fails the scenario rather
-    // than report no long tasks.
+    // No PerformanceObserver at all.
   }
 
   let pointerStart: number | null = null;
@@ -170,12 +174,15 @@ function installInPageProbe(selectors: ProbeSelectors): void {
     { capture: true },
   );
   // A wheel step counts from the wheel event to the paint after the scroll
-  // event it causes, because Studio re-renders the grid on scroll.
+  // event it causes, because Studio re-renders the grid on scroll. It counts
+  // from the last wheel event before the scroll, so a wheel event that
+  // scrolled nothing (at the end of the grid, say) isn't counted into the
+  // next step.
   let wheelStart: number | null = null;
   window.addEventListener(
     "wheel",
     (event) => {
-      wheelStart ??= event.timeStamp;
+      wheelStart = event.timeStamp;
     },
     { capture: true, passive: true },
   );
@@ -214,6 +221,7 @@ function installInPageProbe(selectors: ProbeSelectors): void {
     reset() {
       state.interactions = [];
       state.longTasks = [];
+      wheelStart = null;
       return performance.now();
     },
     // Resolves with the frame that started the quiet run: the first frame
