@@ -37,6 +37,7 @@ export interface ResultsFile {
     cpuCount: number;
     memoryMb: number;
     postgres?: string;
+    browser?: string;
     ci: boolean;
     runner?: string;
   };
@@ -134,6 +135,7 @@ export function parseResultsFile(value: unknown, source: string): ResultsFile {
       cpuCount: number(environment.cpuCount, "environment.cpuCount"),
       memoryMb: number(environment.memoryMb, "environment.memoryMb"),
       postgres: optionalString(environment.postgres, "environment.postgres"),
+      browser: optionalString(environment.browser, "environment.browser"),
       ci: environment.ci as boolean,
       runner: optionalString(environment.runner, "environment.runner"),
     },

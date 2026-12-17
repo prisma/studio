@@ -245,6 +245,14 @@ describe("compareRuns", () => {
     );
   });
 
+  it("refuses two local runs whose browser differs", () => {
+    const before = local({ browser: "Chromium 148.0.7778.5" });
+    const after = local({ browser: "Chromium 149.0.7827.2" });
+    expect(() => compareRuns([before], [after])).toThrow(
+      /both local but come from different environments: Browser differs: baseline Chromium 148\.0\.7778\.5, current Chromium 149\.0\.7827\.2\./,
+    );
+  });
+
   it("labels CI comparisons as CI", () => {
     const comparison = compareRuns([baseline], loadResults(currentDir));
     expect(comparison.suites[0]?.mode).toBe("ci");
@@ -275,6 +283,17 @@ describe("compareRuns", () => {
       "CPU differs: baseline AMD EPYC 7763 64-Core Processor x4, current Apple M1 x4.",
       "PostgreSQL differs: baseline 17.7, current 18.1.",
       "Measured runs differs: baseline 5, current 3.",
+    ]);
+  });
+
+  it("warns when the browser of two CI runs differs", () => {
+    const before = variant({});
+    before.environment.browser = "Chromium 148.0.7778.5";
+    const after = variant({});
+    after.environment.browser = "Chromium 149.0.7827.2";
+    const [suite] = compareRuns([before], [after]).suites;
+    expect(suite?.warnings).toEqual([
+      "Browser differs: baseline Chromium 148.0.7778.5, current Chromium 149.0.7827.2.",
     ]);
   });
 
@@ -352,6 +371,11 @@ describe("parseResultsFile", () => {
       /suite must be lowercase a-z, 0-9 and single hyphens/,
     ],
     [
+      "a browser that isn't a string",
+      (f) => (f.environment.browser = 149),
+      /environment.browser must be a string/,
+    ],
+    [
       "plan node types that are not strings",
       (f) => (f.metrics[0]!.details = { planNodeTypes: ["Limit", 3] }),
       /metrics\[0\].details.planNodeTypes must be an array of strings/,
@@ -360,6 +384,14 @@ describe("parseResultsFile", () => {
     const file = raw();
     mutate(file);
     expect(() => parseResultsFile(file, "x.json")).toThrow(message);
+  });
+
+  it("keeps the browser a ui results file ran in", () => {
+    const file = raw();
+    file.environment.browser = "Chromium 149.0.7827.2";
+    expect(parseResultsFile(file, "x.json").environment.browser).toBe(
+      "Chromium 149.0.7827.2",
+    );
   });
 
   it("keeps only plan node types from details, sorted and without duplicates", () => {

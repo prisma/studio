@@ -7,7 +7,7 @@
 //
 // CI results are compared only with a CI baseline. Two local results files are
 // compared only when they come from the same environment (OS, CPU, memory,
-// PostgreSQL), to measure a change before and after on one machine.
+// PostgreSQL, browser), to measure a change before and after on one machine.
 
 import type { Metric, MetricKind, MetricUnit, ResultsFile } from "./results.ts";
 
@@ -295,6 +295,7 @@ function environmentDifferences(baseline: ResultsFile, current: ResultsFile) {
     `${after.memoryMb} MB`,
   );
   pushDifference(differences, "PostgreSQL", before.postgres, after.postgres);
+  pushDifference(differences, "Browser", before.browser, after.browser);
   return differences;
 }
 
@@ -318,6 +319,7 @@ function describeDifferences(baseline: ResultsFile, current: ResultsFile) {
     baseline.environment.postgres,
     current.environment.postgres,
   );
+  differ("Browser", baseline.environment.browser, current.environment.browser);
   differ(
     "Measured runs",
     baseline.config.measuredRuns,
