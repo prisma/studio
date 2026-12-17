@@ -227,7 +227,7 @@ describe("DataGrid pinning", () => {
     expect(pinnedCellClassName).toContain("z-20");
     expect(pinnedCellClassName).toContain("group-odd:!bg-table-cell-odd");
     expect(pinnedCellClassName).toContain("group-even:!bg-table-cell-even");
-    expect(pinnedCellClassName).toContain("group-hover:!bg-muted");
+    expect(pinnedCellClassName).toContain("group-hover:!bg-table-row-hover");
     expect(getCell(0, "name").className).toContain("z-0");
 
     act(() => {
