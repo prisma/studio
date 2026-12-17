@@ -251,7 +251,7 @@
     "eslint-plugin-unicorn": "55.0.0",
     "eslint-plugin-vitest": "0.5.4",
     "globals": "15.9.0",
-    "happy-dom": "20.8.9",
+    "happy-dom": "21.0.4",
     "lucide-react": "0.562.0",
     "motion": "12.27.1",
     "motion-plus": "0.1.6",
@@ -278,7 +278,7 @@
     "typescript": "5.9.3",
     "typescript-eslint": "8.1.0",
     "uuidv7": "1.1.0",
-    "vitest": "4.0.17",
+    "vitest": "4.1.0",
     "vitest-canvas-mock": "1.1.3"
   },
   "files": [
