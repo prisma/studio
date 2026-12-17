@@ -433,8 +433,9 @@ scenarios drive the app only through the target's `TargetSession` and
    and `createPostgresAdapter`. The bundle step fails if any Studio source
    file ends up in the bundle.
    - `--skip-build` reuses `dist/` only if the benchmark built it from the
-     source checked out now: the committed tree, uncommitted changes and new
-     files, all outside `bench/`. A plain `pnpm build` compiles Studio's
+     source checked out now: the committed tree, uncommitted changes (also to
+     files marked `--assume-unchanged` or `--skip-worktree`) and new files,
+     all outside `bench/`. A plain `pnpm build` compiles Studio's
      development-only checks in, and a build of another commit measures
      other code.
    - Runs share the checkout's `dist/`, so run one benchmark per checkout at

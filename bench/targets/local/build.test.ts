@@ -311,6 +311,40 @@ describe("captureBuildSourceState", () => {
     expect(captureBuildSourceState(repo)).not.toBe(clean);
   });
 
+  // `git diff` leaves out edits to files marked this way.
+  it.each(["--assume-unchanged", "--skip-worktree"])(
+    "changes with an edit to a Studio file marked %s",
+    async (flag) => {
+      const repo = await mkdtemp(join(tmpdir(), "studio-bench-source-"));
+      root = repo;
+      await mkdir(join(repo, "ui"));
+      await mkdir(join(repo, "bench"));
+      await writeFile(join(repo, "ui/a.ts"), "export const a = 1;");
+      await writeFile(join(repo, "bench/b.ts"), "export const b = 1;");
+      git(repo, "init", "-q");
+      git(repo, "add", ".");
+      git(repo, "commit", "-q", "-m", "first");
+      git(repo, "update-index", flag, "ui/a.ts", "bench/b.ts");
+      const clean = captureBuildSourceState(repo);
+
+      expect(clean).toEqual(expect.any(String));
+
+      await writeFile(join(repo, "ui/a.ts"), "export const a = 2;");
+      expect(captureBuildSourceState(repo)).not.toBe(clean);
+      await writeFile(join(repo, "ui/a.ts"), "export const a = 1;");
+      expect(captureBuildSourceState(repo)).toBe(clean);
+
+      // The benchmark's own files still don't count.
+      await writeFile(join(repo, "bench/b.ts"), "export const b = 2;");
+      expect(captureBuildSourceState(repo)).toBe(clean);
+
+      // A marked file that isn't on disk, as in a sparse checkout.
+      await rm(join(repo, "ui/a.ts"));
+      expect(captureBuildSourceState(repo)).toEqual(expect.any(String));
+      expect(captureBuildSourceState(repo)).not.toBe(clean);
+    },
+  );
+
   it("is undefined outside a git checkout", async () => {
     const repo = await fakeRepo();
 

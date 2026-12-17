@@ -12,7 +12,7 @@
  */
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import {
   mkdir,
   mkdtemp,
@@ -119,8 +119,9 @@ export function benchBuildEnvironment(
 
 /**
  * Identifies the source `pnpm build` compiles: the committed tree, uncommitted
- * changes and new files, all outside `bench/`, which the package does not
- * contain. Undefined outside a git checkout, where no build can be matched.
+ * changes (also to files marked --assume-unchanged or --skip-worktree) and new
+ * files, all outside `bench/`, which the package does not contain. Undefined
+ * outside a git checkout, where no build can be matched.
  */
 export function captureBuildSourceState(repoRoot: string): string | undefined {
   const git = (args: string[]) =>
@@ -156,6 +157,22 @@ export function captureBuildSourceState(repoRoot: string): string | undefined {
     for (const path of untracked) {
       hash.update(`\0${path}\0`);
       hash.update(readFileSync(resolve(repoRoot, path)));
+    }
+
+    // `git diff` leaves out edits to files marked --assume-unchanged (a
+    // lowercase tag) or --skip-worktree ("S"), so hash what is on disk.
+    const marked = git(["ls-files", "-v", "-z", ...outsideBench])
+      .toString("utf8")
+      .split("\0")
+      .filter((entry) => /^([a-z]|S) /.test(entry))
+      .map((entry) => entry.slice(2))
+      .sort();
+
+    for (const path of marked) {
+      const file = resolve(repoRoot, path);
+
+      hash.update(`\0marked\0${path}\0`);
+      hash.update(existsSync(file) ? readFileSync(file) : "\0not on disk");
     }
 
     return hash.digest("hex");
