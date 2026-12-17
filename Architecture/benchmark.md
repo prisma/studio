@@ -120,7 +120,9 @@ COMMENT ON DATABASE studio_bench IS 'prisma-studio-bench: disposable';
   folder, so initdb's password file stays in it; two servers starting at
   once take turns for that step.
 - With `STUDIO_BENCH_DATABASE_URL`, that database is used only if it carries
-  the comment above. `openBenchDatabase()` reads the URL only from the
+  the comment above. A value that is set but empty (or only whitespace) is
+  refused rather than treated as unset, because it is often a secret that
+  didn't resolve, and a throwaway server would hide that. `openBenchDatabase()` reads the URL only from the
   environment, never from the command line, so it stays out of shell
   history and process lists. Before connecting it refuses a URL that is not
   `postgres://` or `postgresql://`, names no host, several hosts (also

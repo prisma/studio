@@ -67,7 +67,15 @@ export async function openBenchDatabase(
   const log = options.log ?? (() => {});
   const connectionString = env[DATABASE_URL_ENV];
 
-  if (connectionString) {
+  if (connectionString !== undefined) {
+    // An empty value is often a secret that didn't resolve. Starting a
+    // throwaway server in its place would hide that.
+    if (connectionString.trim() === "") {
+      throw new Error(
+        `${DATABASE_URL_ENV} is set but empty, so the benchmark won't start a throwaway server in its place. Set it to the connection string of a disposable database, or unset it.`,
+      );
+    }
+
     return await openExternalDatabase(connectionString, env);
   }
 
