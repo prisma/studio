@@ -520,16 +520,40 @@ values, and the sidebar and schema visualizer with 1,500 tables. It
 measures the production build that users get, on real PostgreSQL.
 
 ```bash
-pnpm bench:install && pnpm bench:ui --scale 0.01 --only open.cold
+pnpm bench:install && pnpm exec playwright install chromium
+pnpm bench:ui --scale 0.01 --only open.cold
 ```
+
+`pnpm bench:install` installs the benchmark's own dependencies, and
+Playwright's Chromium is installed once per machine. The first TPC-H
+seeding also downloads DuckDB's `tpch` extension (see Datasets).
+
+### Flags
+
+| Flag | Default | What |
+| --- | --- | --- |
+| `--scale <n>` | `1` | Dataset scale, from 0.01 (as in CI) to 1 (full size). |
+| `--runs <n>` | `5` | Measured runs per scenario, at least 1. |
+| `--warmup <n>` | `1` | Runs before the measured ones, discarded. |
+| `--only <text>` | every scenario | Runs the scenarios whose id contains the text. Repeat it to run more. |
+| `--skip-build` | off | Reuses `dist/` instead of building, if the benchmark built it from the same source (see Benchmark targets). |
+| `--out <dir>` | `bench-results` | Folder for the results file. The run checks it can write there before it starts. |
+| `--headed` | off | Shows the browser window. Use it to watch a scenario, not to measure. |
+| `--list` | off | Prints the scenario ids and titles, and exits. |
+
+A wrong flag stops the run before it starts, with a message that names
+the flag. The database comes only from `STUDIO_BENCH_DATABASE_URL`, never
+from a flag (see Credentials).
 
 ### How a run works
 
-1. **Build and serve** through the local target (see Benchmark targets).
+1. **Open the database and start Chromium.** A missing Chromium stops the
+   run here, before the slow steps.
 2. **Seed.** `bench/datasets` seeds the same datasets as the query
    benchmark, in the main database and the 1,500-table database.
    `bench/ui/datasets.ts` names the tables the scenarios open.
-3. **Measure.** Each scenario runs in headless Chromium at 1440×900. Every
+3. **Build and serve** through the local target (see Benchmark targets).
+4. **Measure.** Each scenario runs in headless Chromium at 1440×900. Every
    run gets a fresh browser context, so nothing is cached between runs.
    Warmup runs (default 1) are discarded before the measured runs
    (default 5).
@@ -538,18 +562,23 @@ pnpm bench:install && pnpm bench:ui --scale 0.01 --only open.cold
 
 | Metric | How |
 | --- | --- |
-| `max-long-task`, `tbt` | A Long Tasks API observer in the page. Total blocking time is the sum of each task's time over 50 ms, as in Lighthouse. |
-| Input latency (`row-click`, `arrow-keys`, scroll `step-latency`) | From the input event's `timeStamp` to the first frame painted after it (`requestAnimationFrame`, then a `MessageChannel` message). Input is real: the pointer moves to its target in steps, and keys and the wheel go through Playwright. |
+| `max-long-task`, `tbt` | A Long Tasks API observer in the page. Total blocking time is the sum of each task's time over 50 ms, as in Lighthouse. A browser without the Long Tasks API fails the scenario rather than report no long tasks. |
+| Input latency (`row-click`, `arrow-keys`, scroll `step-latency`) | From the input event's `timeStamp` to the first frame painted after it (`requestAnimationFrame`, then a `MessageChannel` message). A click counts from `pointerdown`, so it includes the few milliseconds between pressing and releasing the button. Input is real: the pointer moves to its target in steps, and keys and the wheel go through Playwright. |
 | `main-thread` | Chrome DevTools Protocol (CDP) `Performance.getMetrics`: the change in `TaskDuration` over the measured window. |
 | `data-requests`, `data-bytes`, `asset-bytes` | CDP `Network` events. |
 | `dom-nodes` | The page's element count at the end of the window. |
 | `load.script` | A Chrome trace: main-thread time spent compiling and evaluating JavaScript during load. |
 | `bundle.*` | The esbuild metafile: raw, gzip and brotli bytes of the JavaScript loaded at startup, plus the CSS, lazily loaded chunks, and the size of the published `dist/ui/index.js`. |
 
-Every UI metric is lower-is-better. Counts and bytes are `deterministic`;
-the rest are `timing`. A scenario that fails is recorded on its main
-metric with `error` set and a single 0 sample, because the format requires
-at least one sample. Readers check `error` first.
+Times are `timing` metrics, where lower is better. Counts and bytes are
+`deterministic`: any change in them is worth a look. A scenario that fails
+is recorded on its main metric with `error` set. As the results format
+asks, a timing metric's one sample is the time until the scenario failed;
+a count or size holds a single 0. Readers check `error` first.
+
+Waits in the page run on animation frames. Each also has a deadline
+outside the page, so a page that stops painting fails its scenario instead
+of hanging the run.
 
 ### Why Playwright and CDP rather than Lighthouse user flows
 
@@ -576,20 +605,30 @@ at least one sample. Readers check `error` first.
 | --- | --- |
 | `bundle` | JavaScript and CSS sizes of the production build |
 | `load.script` | Script compile and evaluate time on load |
-| `open.cold` | Open Studio on the 5M-row table until the first rows are painted |
+| `open.cold` | Open Studio on the 5M-row table, until the frame the first rows were painted in |
 | `page.next.r25`, `page.next.r500` | Page 1 → 2 → 1 on the 71-column table |
 | `grid.arrow-keys.r25/r100/r500` | Eight ArrowDown and eight ArrowRight moves |
 | `grid.row-click.r25/r100/r500` | Six row clicks |
 | `grid.scroll-x.r500`, `grid.scroll-y.r500` | 20 wheel steps of 300 px |
 | `open.large-values` | Open a page of large text and JSON values from the sidebar |
-| `sidebar.many-tables` | First sidebar table links with 1,500 tables |
-| `schema.many-tables` | The schema visualizer with 1,500 tables |
+| `sidebar.many-tables` | Open the 1,500-table database, until the frame the first sidebar table was painted in |
+| `schema.many-tables` | Open the schema visualizer with 1,500 tables, until its nodes are laid out and the page is quiet (the first frame after its last task over 50 ms) |
+
+`open.cold` and `sidebar.many-tables` read the frame from the probe,
+which watches for the first row and the first sidebar link from the start
+of the page. Waiting for them after `page.goto` would add the time until
+the page's load event.
+
+Every scenario except `bundle` and `load.script` also records
+`max-long-task`, `tbt` and `dom-nodes` over its measured window. All but
+the two scroll scenarios record `main-thread`, `data-requests` and
+`data-bytes` too.
 
 ### Budgets (`bench/ui/budgets.ts`)
 
 | Metrics | Statistic | Budget | Why |
 | --- | --- | --- | --- |
-| every `*.max-long-task` | median | 50 ms | No main-thread task over 50 ms (`Architecture/wide-grid-performance.md`) |
+| `max-long-task` of grid interactions and page turns | max | 50 ms | No main-thread task over 50 ms in any run (`Architecture/wide-grid-performance.md` acceptance criterion) |
 | row clicks, arrow keys, scroll steps | p95 | 100 ms | RAIL: respond to input within 100 ms |
 | page turns, large values, schema visualizer | median | 1 s | RAIL: keep a navigation within 1 s |
 | cold open, sidebar | median | 1 s | Show first content within 1 s |
@@ -597,3 +636,20 @@ at least one sample. Readers check `error` first.
 A metric over its budget is flagged in the summary and in
 `details.budget`. The run never fails on a budget; it exits with 1 only
 when a scenario fails.
+
+Loading scenarios (`open.cold`, `open.large-values`, the sidebar and the
+schema visualizer) have no long-task budget. Evaluating the bundle, or
+laying out 1,500 tables, takes a task over 50 ms on every run, so the flag
+would carry no signal. Their `max-long-task` is still recorded, and their
+main metric has the 1 s budget.
+
+### Limits
+
+- **The probe runs in the page.** Its observers and frame callbacks run on
+  the main thread, so they are part of `load.script` and `main-thread`.
+  They run alike on every run, so comparisons between runs hold.
+- **Every dataset is seeded**, TPC-H included, though the scenarios do not
+  open TPC-H. `--only` picks scenarios, not datasets: every run seeds and
+  starts the target, even when it runs only `bundle`.
+- **One browser.** The benchmark measures Chromium on the machine it runs
+  on, with no CPU or network throttling.

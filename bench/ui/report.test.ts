@@ -62,16 +62,35 @@ describe("toMetrics", () => {
 });
 
 describe("failedMetric", () => {
-  it("records the error on the scenario's main metric in a valid file", () => {
-    const metric = failedMetric(scenario, "rows5m", "Timeout 30000ms exceeded");
+  it("records the error, and the time until the scenario failed, on its main metric in a valid file", () => {
+    const metric = failedMetric(
+      scenario,
+      "rows5m",
+      "Timeout 30000ms exceeded",
+      30_412.37,
+    );
 
     expect(metric).toMatchObject({
       error: "Timeout 30000ms exceeded",
       id: "ui.grid.row-click.r500",
-      samples: [0],
+      median: 30_412.4,
+      samples: [30_412.4],
     });
     expect(validateResults(asUiResults([metric]))).toMatchObject({
       valid: true,
+    });
+  });
+
+  it("records a single 0 when the main metric is not a time", () => {
+    const sizes: Scenario = {
+      ...scenario,
+      id: "bundle",
+      metrics: [{ kind: "deterministic", name: "", unit: "bytes" }],
+    };
+
+    expect(failedMetric(sizes, undefined, "no bundle", 812)).toMatchObject({
+      samples: [0],
+      unit: "bytes",
     });
   });
 });
@@ -88,6 +107,7 @@ describe("formatUiSummary", () => {
         { ...scenario, id: "grid.row-click.r25" },
         "rows5m",
         "Timeout",
+        30_000,
       ),
     ]);
     const summary = formatUiSummary(
@@ -97,7 +117,7 @@ describe("formatUiSummary", () => {
 
     expect(summary).toContain("grid.row-click.r500: Click a row");
     expect(summary).toMatch(
-      /ui\.grid\.row-click\.r500\.max-long-task +130 ms .*median <= 50\.0 ms +OVER BUDGET$/m,
+      /ui\.grid\.row-click\.r500\.max-long-task +130 ms .*max <= 50\.0 ms +OVER BUDGET$/m,
     );
     expect(summary).toMatch(
       /ui\.grid\.row-click\.r500 +30\.0 ms .*p95 <= 100 ms$/m,

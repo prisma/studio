@@ -56,20 +56,20 @@ Expected impact: lower baseline render cost.
 - `pnpm bench:ui` (see `Architecture/benchmark.md`) runs browser scenarios on a production build of Studio against real PostgreSQL:
   - `ui.page.next.r25` and `ui.page.next.r500`: page 1 -> page 2 -> page 1 on the 71-column `wide_71` table, at 25 and 500 rows per page.
   - Row clicks and arrow-key moves at 25, 100 and 500 rows per page, and 20 horizontal and vertical scroll steps at 500 rows per page.
-  - Each scenario records `max-long-task` (the longest main-thread task) and `tbt` (total blocking time: the sum of each task's time over 50 ms).
+  - Each of these scenarios records `max-long-task` (the longest main-thread task) and `tbt` (total blocking time: the sum of each task's time over 50 ms).
 - UI budget:
-  - The median `max-long-task` of every scenario stays under 50 ms (the acceptance criterion below).
+  - No run of a grid interaction or page turn has a main-thread task over 50 ms: the budget applies to the largest `max-long-task` of all runs (the acceptance criterion below).
   - Row-click, arrow-key and scroll-step latency (input to next paint) stays under 100 ms at p95.
   - A metric over budget is flagged in the summary and in the results file (`details.budget`). The run does not fail on a budget.
 - Failing CI when a budget regresses is not in place yet.
 
 Expected impact: prevents future regressions.
 
-Status: the query side exists. `pnpm bench:data` (see `benchmark.md`) times
+Status: both sides exist. `pnpm bench:data` (see `benchmark.md`) times
 the queries the table view sends on large and wide tables against a real
-PostgreSQL server and writes a versioned results file. Still to come: the
-browser scenario with long-task budgets on `all_data_types` (PRS-1726) and
-the CI job that compares results against a baseline (PRS-1727).
+PostgreSQL server, and `pnpm bench:ui` measures the grid in a production
+build with the budgets above. Both write versioned results files. Still to
+come: the CI job that compares results against a baseline (PRS-1727).
 
 ## Column Virtualization Update Model (implemented)
 

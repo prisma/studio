@@ -57,23 +57,30 @@ export function toMetrics(
  * The scenario's main metric, marked as failed. The results format needs at
  * least one sample, so it holds a single 0; readers must check `error` first.
  */
+/**
+ * A failed scenario, recorded on its main metric. As the results format asks,
+ * a timing metric holds the time until the scenario failed; a size or count
+ * holds a single 0.
+ */
 export function failedMetric(
   scenario: Scenario,
   dataset: string | undefined,
   error: string,
+  elapsedMs: number,
 ): BenchMetric {
   const spec = scenario.metrics[0]!;
+  const value = spec.unit === "ms" ? roundMs(elapsedMs) : 0;
 
   return {
     ...(dataset ? { dataset } : {}),
     error,
     id: metricId(scenario, spec.name),
     kind: spec.kind,
-    max: 0,
-    median: 0,
-    min: 0,
-    p95: 0,
-    samples: [0],
+    max: value,
+    median: value,
+    min: value,
+    p95: value,
+    samples: [value],
     scenario: scenario.id,
     unit: spec.unit,
   };

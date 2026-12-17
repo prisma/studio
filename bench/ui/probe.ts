@@ -7,8 +7,12 @@
  *   step: from the input event's timestamp to the first task after the next
  *   frame (requestAnimationFrame, then a MessageChannel message). This is the
  *   span Interaction to Next Paint measures, without its 16 ms reporting
- *   floor and 8 ms rounding;
+ *   floor and 8 ms rounding. A click counts from `pointerdown` to the frame
+ *   after `click`, so it includes the time between pressing and releasing;
  * - the frame in which selected elements first appear.
+ *
+ * Every wait in the page also has a deadline outside it, so a page that stops
+ * painting frames fails the scenario instead of hanging the run.
  *
  * Over the Chrome DevTools Protocol:
  * - main-thread busy time (`Performance.getMetrics` TaskDuration and parts);
@@ -66,6 +70,8 @@ interface CdpMetrics {
 interface InPageState {
   interactions: Interaction[];
   longTasks: Array<{ duration: number; startTime: number }>;
+  /** False when the browser can't report long tasks. */
+  longTasksObserved: boolean;
   marks: Partial<Record<MarkName, number>>;
 }
 
@@ -74,7 +80,10 @@ declare global {
     __studioBench?: {
       reset(): number;
       read(): InPageState;
-      waitForQuiet(quietFrames: number, timeoutMs: number): Promise<boolean>;
+      waitForQuiet(
+        quietFrames: number,
+        timeoutMs: number,
+      ): Promise<number | null>;
       waitForSelector(selector: string, timeoutMs: number): Promise<number>;
       waitForTextChange(
         selector: string,
@@ -90,7 +99,12 @@ declare global {
  * serialises it with `Function.prototype.toString`.
  */
 function installInPageProbe(selectors: ProbeSelectors): void {
-  const state: InPageState = { interactions: [], longTasks: [], marks: {} };
+  const state: InPageState = {
+    interactions: [],
+    longTasks: [],
+    longTasksObserved: false,
+    marks: {},
+  };
 
   const afterNextPaint = (callback: () => void) => {
     requestAnimationFrame(() => {
@@ -109,8 +123,10 @@ function installInPageProbe(selectors: ProbeSelectors): void {
         });
       }
     }).observe({ buffered: true, type: "longtask" });
+    state.longTasksObserved = true;
   } catch {
-    // Long Tasks API unavailable: the runner reports it as missing data.
+    // Long Tasks API unavailable: `Probe.end()` fails the scenario rather
+    // than report no long tasks.
   }
 
   let pointerStart: number | null = null;
@@ -195,19 +211,31 @@ function installInPageProbe(selectors: ProbeSelectors): void {
       requestAnimationFrame(watchMarks);
       return performance.now();
     },
+    // Resolves with the frame that started the quiet run: the first frame
+    // painted after the last gap of 50 ms or more (null on timeout).
     waitForQuiet(quietFrames, timeoutMs) {
       return new Promise((resolve) => {
         const deadline = performance.now() + timeoutMs;
         let last = performance.now();
         let quiet = 0;
+        let quietSince: number | null = null;
         const tick = (now: number) => {
-          quiet = now - last < 50 ? quiet + 1 : 0;
+          // A frame's timestamp is when the frame began, which can be before
+          // the task that delayed it ended: mark the quiet run by the time
+          // the callback ran instead.
+          if (now - last < 50) {
+            quiet += 1;
+          } else {
+            quiet = 0;
+            quietSince = performance.now();
+          }
+          quietSince ??= performance.now();
           last = now;
 
           if (quiet >= quietFrames) {
-            resolve(true);
+            resolve(quietSince);
           } else if (now > deadline) {
-            resolve(false);
+            resolve(null);
           } else {
             requestAnimationFrame(tick);
           }
@@ -320,25 +348,33 @@ export class Probe {
 
   /**
    * Waits until the page has painted `quietFrames` frames in a row without a
-   * gap of 50 ms or more, and no data request is in flight.
+   * gap of 50 ms or more, and no data request is in flight. Returns the page
+   * time of the first frame painted after the page's last busy stretch.
    */
-  async settle(options: { quietFrames?: number; timeoutMs?: number } = {}) {
+  async settle(
+    options: { quietFrames?: number; timeoutMs?: number } = {},
+  ): Promise<number> {
     const { quietFrames = 10, timeoutMs = 30_000 } = options;
     const deadline = Date.now() + timeoutMs;
 
     while (Date.now() < deadline) {
-      const quiet = await this.page.evaluate(
-        ([frames, timeout]) =>
-          window.__studioBench!.waitForQuiet(frames, timeout),
-        [quietFrames, Math.max(0, deadline - Date.now())] as const,
+      const remaining = Math.max(0, deadline - Date.now());
+      const quietSince = await withDeadline(
+        this.page.evaluate(
+          ([frames, timeout]) =>
+            window.__studioBench!.waitForQuiet(frames, timeout),
+          [quietFrames, remaining] as const,
+        ),
+        remaining,
+        () => null,
       );
 
-      if (!quiet) {
+      if (quietSince === null) {
         break;
       }
 
       if (![...this.inFlight.values()].some(Boolean)) {
-        return;
+        return quietSince;
       }
 
       await this.page.waitForTimeout(25);
@@ -349,10 +385,16 @@ export class Probe {
 
   /** Page time at which `selector` first matched, after that frame painted. */
   async waitForSelector(selector: string, timeoutMs = 60_000): Promise<number> {
-    return await this.page.evaluate(
-      ([target, timeout]) =>
-        window.__studioBench!.waitForSelector(target, timeout),
-      [selector, timeoutMs] as const,
+    return await withDeadline(
+      this.page.evaluate(
+        ([target, timeout]) =>
+          window.__studioBench!.waitForSelector(target, timeout),
+        [selector, timeoutMs] as const,
+      ),
+      timeoutMs,
+      () => {
+        throw new Error(`"${selector}" did not appear in time`);
+      },
     );
   }
 
@@ -361,11 +403,17 @@ export class Probe {
     selector: string,
     previous: string,
     timeoutMs = 30_000,
-  ) {
-    return await this.page.evaluate(
-      ([target, before, timeout]) =>
-        window.__studioBench!.waitForTextChange(target, before, timeout),
-      [selector, previous, timeoutMs] as const,
+  ): Promise<number> {
+    return await withDeadline(
+      this.page.evaluate(
+        ([target, before, timeout]) =>
+          window.__studioBench!.waitForTextChange(target, before, timeout),
+        [selector, previous, timeoutMs] as const,
+      ),
+      timeoutMs,
+      () => {
+        throw new Error(`"${selector}" did not change in time`);
+      },
     );
   }
 
@@ -378,6 +426,12 @@ export class Probe {
           document.getElementsByTagName("*").length,
         ] as const,
     );
+    if (!state.longTasksObserved) {
+      throw new Error(
+        "This browser does not report long tasks (Long Tasks API), so max-long-task and tbt can't be measured",
+      );
+    }
+
     const metrics = await this.readCdpMetrics();
     const delta = (key: keyof CdpMetrics) =>
       Math.max(0, (metrics[key] - this.baseline[key]) * 1000);
@@ -425,6 +479,41 @@ export class Probe {
     }
 
     return result;
+  }
+}
+
+/**
+ * Time the page gets beyond a wait's own deadline before the wait is given
+ * up from outside: the in-page deadline only runs while frames are painted.
+ */
+const DEADLINE_MARGIN_MS = 2_000;
+
+const TIMED_OUT = Symbol("timed out");
+
+async function withDeadline<T>(
+  wait: Promise<T>,
+  timeoutMs: number,
+  onTimeout: () => T,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  // The page may still settle the wait later, for example when its context
+  // closes. Nothing listens then.
+  wait.catch(() => undefined);
+
+  try {
+    const outcome = await Promise.race([
+      wait,
+      new Promise<typeof TIMED_OUT>((resolve) => {
+        timer = setTimeout(
+          () => resolve(TIMED_OUT),
+          timeoutMs + DEADLINE_MARGIN_MS,
+        );
+      }),
+    ]);
+
+    return outcome === TIMED_OUT ? onTimeout() : outcome;
+  } finally {
+    clearTimeout(timer);
   }
 }
 

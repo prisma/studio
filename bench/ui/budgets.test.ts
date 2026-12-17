@@ -23,9 +23,36 @@ describe("UI budgets", () => {
     expect(getBudgetResult(slow!)).toMatchObject({
       max: 50,
       over: true,
-      statistic: "median",
+      statistic: "max",
     });
     expect(getBudgetResult(fast!)).toMatchObject({ max: 50, over: false });
+  });
+
+  it("flags a long task in the grid even when only two runs in five had one", () => {
+    const [result] = applyBudgets([
+      metric("ui.grid.arrow-keys.r25.max-long-task", [0, 0, 0, 500, 500]),
+    ]);
+
+    expect(getBudgetResult(result!)?.over).toBe(true);
+  });
+
+  it("holds every grid interaction and page turn to the long-task criterion, but no loading scenario", () => {
+    const interactions = [
+      "ui.page.next.r25.max-long-task",
+      "ui.page.next.r500.max-long-task",
+      "ui.grid.arrow-keys.r100.max-long-task",
+      "ui.grid.row-click.r500.max-long-task",
+      "ui.grid.scroll-y.r500.max-long-task",
+    ];
+    const loading = [
+      "ui.open.cold.max-long-task",
+      "ui.open.large-values.max-long-task",
+      "ui.sidebar.many-tables.max-long-task",
+      "ui.schema.many-tables.max-long-task",
+    ];
+
+    expect(interactions.filter((id) => !findBudget(id))).toEqual([]);
+    expect(loading.filter((id) => findBudget(id))).toEqual([]);
   });
 
   it("holds input latency to 100 ms at p95, so one slow click in five is flagged", () => {
@@ -40,7 +67,7 @@ describe("UI budgets", () => {
     });
   });
 
-  it("has a budget for every main timing metric and every max-long-task", () => {
+  it("has a budget for every main timing metric", () => {
     const ids = [
       "ui.open.cold",
       "ui.page.next.r25",
@@ -52,7 +79,6 @@ describe("UI budgets", () => {
       "ui.open.large-values",
       "ui.sidebar.many-tables",
       "ui.schema.many-tables",
-      "ui.schema.many-tables.max-long-task",
     ];
 
     expect(ids.filter((id) => !findBudget(id))).toEqual([]);

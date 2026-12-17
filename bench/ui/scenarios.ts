@@ -72,15 +72,20 @@ const coldOpen: Scenario = {
     return await withPage(context, async (page, probe) => {
       await probe.beginNavigation();
       await context.driver.gotoTable(page, big);
-      const firstRowsAt = await probe.waitForSelector(
+      // `goto` returns at the load event, which can come after the rows are
+      // painted: the probe marked the frame they first appeared in.
+      await probe.waitForSelector(
         context.driver.firstRowOf(big),
         SLOW_SETTLE.timeoutMs,
       );
       await probe.settle(SLOW_SETTLE);
       const result = await probe.end();
+      const firstRowsAt = result.marks.firstRow;
+
+      expectState(firstRowsAt !== undefined, "the first rows were painted");
 
       return {
-        "": firstRowsAt,
+        "": firstRowsAt!,
         ...windowValues(result),
         "asset-bytes": result.otherBytes,
       };
@@ -331,15 +336,21 @@ const sidebarManyTables: Scenario = {
     return await withPage(context, async (page, probe) => {
       await probe.beginNavigation();
       await driver.gotoDatabase(page, context.datasets.manyTables.database);
-      const firstLinkAt = await probe.waitForSelector(
+      await probe.waitForSelector(
         driver.probeSelectors.sidebarTable,
         SLOW_SETTLE.timeoutMs,
       );
       await probe.settle(SLOW_SETTLE);
       const result = await probe.end();
+      const firstLinkAt = result.marks.sidebarTable;
+
+      expectState(
+        firstLinkAt !== undefined,
+        "the first sidebar table was painted",
+      );
 
       return {
-        "": firstLinkAt,
+        "": firstLinkAt!,
         ...windowValues(result),
         "table-links": await driver.sidebarTables(page).count(),
       };
@@ -374,20 +385,23 @@ const schemaManyTables: Scenario = {
         driver.probeSelectors.schemaNode,
         SLOW_SETTLE.timeoutMs,
       );
-      await probe.settle(SLOW_SETTLE);
+      // The visualizer renders its nodes hidden, then lays them out: wait
+      // until the page is quiet after the layout too.
+      const settledAt = await probe.settle(SLOW_SETTLE);
       const result = await probe.end();
       const [click] = clicks(result);
 
       expectState(click !== undefined, "the schema link was clicked");
 
       return {
-        "": nodesAt - click!.start,
+        "": Math.max(nodesAt, settledAt) - click!.start,
         ...windowValues(result),
         nodes: await driver.schemaNodes(page).count(),
       };
     });
   },
-  title: "Open the schema visualizer with 1,500 extra tables",
+  title:
+    "Open the schema visualizer with 1,500 extra tables, until laid out and quiet",
 };
 
 const bundleSizes: Scenario = {

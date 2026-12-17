@@ -10,24 +10,34 @@
  *   --runs <n>      measured runs per scenario (default 5)
  *   --warmup <n>    warmup runs per scenario, not recorded (default 1)
  *   --only <text>   only scenarios whose id contains <text> (repeatable)
- *   --scale <n>     dataset scale, 1 is full size (default 1)
- *   --skip-build    reuse dist/ from an earlier `pnpm build`
+ *   --scale <n>     dataset scale from 0.01 to 1, 1 is full size (default 1)
+ *   --skip-build    reuse dist/, if the benchmark built it from this source
  *   --headed        show the browser
  *   --out <dir>     results folder (default bench-results)
  *   --list          print the scenario ids and exit
  */
+import { constants } from "node:fs";
+import { access, mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
-import { chromium } from "playwright";
+import { type Browser, chromium } from "playwright";
 
 import { captureEnvironment, captureStudioInfo } from "../core/environment";
 import type { BenchMetric, BenchResults } from "../core/format";
-import { openBenchDatabase } from "../core/postgres";
+import {
+  type BenchDatabase as OpenedDatabase,
+  openBenchDatabase,
+} from "../core/postgres";
 import { redactSecrets } from "../core/redact";
 import { RESULTS_DIRECTORY, writeResults } from "../core/write-results";
-import { createLocalTarget } from "../targets/local/index";
+import { MIN_SCALE } from "../datasets/plan";
+import {
+  createLocalTarget,
+  type LocalTargetOptions,
+} from "../targets/local/index";
+import type { BenchTarget } from "../targets/types";
 import { applyBudgets, getBudgetResult } from "./budgets";
 import { seedUiDatasets, UI_DATASETS } from "./datasets";
 import { failedMetric, formatUiSummary, toMetrics } from "./report";
@@ -35,8 +45,8 @@ import type { RunValues, Scenario, ScenarioContext } from "./scenario";
 import { createScenarios } from "./scenarios";
 
 const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
-/** Credentials of the databases in use; stripped from every line printed. */
-const secrets: string[] = [];
+/** Full size. `bench:data` goes further, but the UI scenarios stop here. */
+const MAX_UI_SCALE = 1;
 
 export interface UiBenchOptions {
   headed: boolean;
@@ -64,34 +74,47 @@ export function parseUiBenchArgs(argv: readonly string[]): UiBenchOptions {
     },
     strict: true,
   });
-  const measuredRuns = parseInteger("--runs", values.runs, 1);
-  const warmupRuns = parseInteger("--warmup", values.warmup, 0);
-  const scale = Number(values.scale);
+  const only = values.only ?? [];
 
-  if (!Number.isFinite(scale) || scale <= 0 || scale > 1) {
-    throw new Error("--scale must be a number above 0 and at most 1");
+  if (values.out.trim() === "") {
+    throw new Error("--out must name a folder");
+  }
+
+  if (only.some((text) => text.trim() === "")) {
+    throw new Error("--only must not be empty");
   }
 
   return {
     headed: values.headed,
     list: values.list,
-    measuredRuns,
-    only: values.only ?? [],
+    measuredRuns: parseInteger("--runs", values.runs, 1),
+    only,
     out: values.out,
-    scale,
+    scale: parseUiScale(values.scale),
     skipBuild: values["skip-build"],
-    warmupRuns,
+    warmupRuns: parseInteger("--warmup", values.warmup, 0),
   };
 }
 
 function parseInteger(flag: string, value: string, min: number): number {
-  const parsed = Number(value);
-
-  if (!Number.isInteger(parsed) || parsed < min) {
+  if (!/^\d+$/.test(value) || Number(value) < min) {
     throw new Error(`${flag} must be a whole number of at least ${min}`);
   }
 
-  return parsed;
+  return Number(value);
+}
+
+/** The datasets can't be seeded below `MIN_SCALE` (see bench/datasets). */
+function parseUiScale(value: string): number {
+  const scale = value.trim() === "" ? Number.NaN : Number(value);
+
+  if (!Number.isFinite(scale) || scale < MIN_SCALE || scale > MAX_UI_SCALE) {
+    throw new Error(
+      `--scale must be a number from ${MIN_SCALE} to ${MAX_UI_SCALE}, for example 1 (full) or 0.01 (CI)`,
+    );
+  }
+
+  return scale;
 }
 
 /** Log lines with every known credential replaced. Reads `secrets` per line. */
@@ -134,6 +157,23 @@ export function selectScenarios(
   return selected;
 }
 
+/**
+ * Creates the results folder and checks it can be written to, so a run
+ * doesn't lose its results at the very end.
+ */
+export async function prepareResultsDirectory(
+  directory: string,
+): Promise<void> {
+  try {
+    await mkdir(directory, { recursive: true });
+    await access(directory, constants.W_OK);
+  } catch (error: unknown) {
+    throw new Error(
+      `The benchmark can't write results to ${directory}: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+}
+
 async function runScenario(
   scenario: Scenario,
   context: ScenarioContext,
@@ -154,114 +194,192 @@ async function runScenario(
   return runs;
 }
 
-async function main(): Promise<number> {
-  const options = parseUiBenchArgs(process.argv.slice(2));
-  const scenarios = selectScenarios(createScenarios(), options.only);
+/** What a run uses from outside. Tests replace parts of it. */
+export interface UiBenchDependencies {
+  createTarget: (options: LocalTargetOptions) => BenchTarget;
+  launchBrowser: (options: { headless: boolean }) => Promise<Browser>;
+  /** Reads STUDIO_BENCH_DATABASE_URL, or starts a throwaway server. */
+  openDatabase: (options: {
+    log: (line: string) => void;
+  }) => Promise<OpenedDatabase>;
+  scenarios: readonly Scenario[];
+  seed: typeof seedUiDatasets;
+  /** Where the log and the summary go. */
+  write: (line: string) => void;
+}
+
+function defaultDependencies(): UiBenchDependencies {
+  return {
+    createTarget: createLocalTarget,
+    async launchBrowser(options) {
+      try {
+        return await chromium.launch(options);
+      } catch (error: unknown) {
+        throw new Error(
+          `Chromium did not start. Install it once with \`pnpm exec playwright install chromium\`. ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    },
+    openDatabase: (options) => openBenchDatabase(options),
+    scenarios: createScenarios(),
+    seed: seedUiDatasets,
+    write: (line) => console.info(line),
+  };
+}
+
+/**
+ * Runs the selected scenarios and writes the results file. Returns the exit
+ * code: 1 when a scenario failed, 0 otherwise (also when metrics are over
+ * budget). Errors it throws are redacted.
+ */
+export async function runUiBench(
+  options: UiBenchOptions,
+  overrides: Partial<UiBenchDependencies> = {},
+): Promise<number> {
+  const dependencies = { ...defaultDependencies(), ...overrides };
+  const scenarios = selectScenarios(dependencies.scenarios, options.only);
 
   if (options.list) {
     for (const scenario of scenarios) {
-      console.info(`${scenario.id.padEnd(24)} ${scenario.title}`);
+      dependencies.write(`${scenario.id.padEnd(24)} ${scenario.title}`);
     }
     return 0;
   }
 
-  const log = createBenchLog(secrets);
+  /** Credentials of the databases in use; stripped from every line printed. */
+  const secrets: string[] = [];
+
+  try {
+    return await measure(options, dependencies, scenarios, secrets);
+  } catch (error: unknown) {
+    throw new Error(failureMessage(error, secrets));
+  }
+}
+
+async function measure(
+  options: UiBenchOptions,
+  dependencies: UiBenchDependencies,
+  scenarios: readonly Scenario[],
+  secrets: string[],
+): Promise<number> {
+  const log = createBenchLog(secrets, dependencies.write);
+  const resultsDirectory = resolve(REPO_ROOT, options.out);
+  await prepareResultsDirectory(resultsDirectory);
+
   const startedAt = new Date().toISOString();
-  // Reads STUDIO_BENCH_DATABASE_URL, or starts a throwaway server.
-  const db = await openBenchDatabase({ log });
+  const db = await dependencies.openDatabase({ log });
   secrets.push(...db.secrets);
 
   try {
-    const seeded = await seedUiDatasets(db, { log, scale: options.scale });
-    const target = createLocalTarget({
-      databaseLabel: db.label,
-      databases: seeded.connectionStrings,
-      repoRoot: REPO_ROOT,
-      skipBuild: options.skipBuild,
+    // Before seeding and building, so a missing Chromium shows at once.
+    const browser = await dependencies.launchBrowser({
+      headless: !options.headed,
     });
-    const session = await target.start({ log });
-    const browser = await chromium.launch({ headless: !options.headed });
-    const metrics: BenchMetric[] = [];
 
     try {
-      const context: ScenarioContext = {
-        browser,
-        datasets: UI_DATASETS,
-        driver: session.driver,
+      const seeded = await dependencies.seed(db, {
         log,
-        session,
-      };
-
-      for (const scenario of scenarios) {
-        const dataset = scenario.dataset(UI_DATASETS);
-
-        if (
-          scenario.requires?.some(
-            (capability) => !target.capabilities.has(capability),
-          )
-        ) {
-          log(
-            `skipping ${scenario.id}: the ${target.kind} target cannot run it`,
-          );
-          continue;
-        }
-
-        log(`running ${scenario.id}`);
-        const scenarioStartedAt = performance.now();
-
-        try {
-          const runs = await runScenario(scenario, context, options);
-          metrics.push(...toMetrics(scenario, runs, dataset));
-        } catch (error: unknown) {
-          const message = failureMessage(error, secrets);
-          log(`${scenario.id} failed: ${message}`);
-          metrics.push(failedMetric(scenario, dataset, message));
-        }
-
-        log(
-          `${scenario.id} took ${((performance.now() - scenarioStartedAt) / 1000).toFixed(1)} s`,
-        );
-      }
-
-      log(`host: ${JSON.stringify(session.diagnostics?.() ?? {})}`);
-
-      const results: BenchResults = {
-        config: {
-          measuredRuns: options.measuredRuns,
-          warmupRuns: options.warmupRuns,
-        },
-        datasets: seeded.info,
-        environment: captureEnvironment({
-          browser: `Chromium ${browser.version()}`,
-          postgres: db.postgresVersion,
-        }),
-        metrics: applyBudgets(metrics),
-        schemaVersion: 1,
-        startedAt,
-        studio: captureStudioInfo(REPO_ROOT),
-        suite: "ui",
-        target: { kind: target.kind, label: target.label },
-      };
-
-      console.info(`\n${formatUiSummary(scenarios, results.metrics)}\n`);
-
-      const path = await writeResults(results, {
-        directory: resolve(REPO_ROOT, options.out),
-        secrets,
+        scale: options.scale,
       });
-      log(`results written to ${path}`);
+      const target = dependencies.createTarget({
+        databaseLabel: db.label,
+        databases: seeded.connectionStrings,
+        repoRoot: REPO_ROOT,
+        skipBuild: options.skipBuild,
+      });
+      const session = await target.start({ log });
+      const metrics: BenchMetric[] = [];
 
-      const over = results.metrics.filter(
-        (metric) => getBudgetResult(metric)?.over,
-      );
-      if (over.length > 0) {
-        log(`${over.length} metric(s) over budget (reported, not failed)`);
+      try {
+        const context: ScenarioContext = {
+          browser,
+          datasets: UI_DATASETS,
+          driver: session.driver,
+          log,
+          session,
+        };
+
+        for (const scenario of scenarios) {
+          const dataset = scenario.dataset(UI_DATASETS);
+
+          if (
+            scenario.requires?.some(
+              (capability) => !target.capabilities.has(capability),
+            )
+          ) {
+            log(
+              `skipping ${scenario.id}: the ${target.kind} target cannot run it`,
+            );
+            continue;
+          }
+
+          log(`running ${scenario.id}`);
+          const scenarioStartedAt = performance.now();
+
+          try {
+            const runs = await runScenario(scenario, context, options);
+            metrics.push(...toMetrics(scenario, runs, dataset));
+          } catch (error: unknown) {
+            const message = failureMessage(error, secrets);
+            log(`${scenario.id} failed: ${message}`);
+            metrics.push(
+              failedMetric(
+                scenario,
+                dataset,
+                message,
+                performance.now() - scenarioStartedAt,
+              ),
+            );
+          }
+
+          log(
+            `${scenario.id} took ${((performance.now() - scenarioStartedAt) / 1000).toFixed(1)} s`,
+          );
+        }
+
+        log(`host: ${JSON.stringify(session.diagnostics?.() ?? {})}`);
+
+        const results: BenchResults = {
+          config: {
+            measuredRuns: options.measuredRuns,
+            warmupRuns: options.warmupRuns,
+          },
+          datasets: seeded.info,
+          environment: captureEnvironment({
+            browser: `Chromium ${browser.version()}`,
+            postgres: db.postgresVersion,
+          }),
+          metrics: applyBudgets(metrics),
+          schemaVersion: 1,
+          startedAt,
+          studio: captureStudioInfo(REPO_ROOT),
+          suite: "ui",
+          target: { kind: target.kind, label: target.label },
+        };
+
+        dependencies.write(
+          `\n${formatUiSummary(scenarios, results.metrics)}\n`,
+        );
+
+        const path = await writeResults(results, {
+          directory: resultsDirectory,
+          secrets,
+        });
+        log(`results written to ${path}`);
+
+        const over = results.metrics.filter(
+          (metric) => getBudgetResult(metric)?.over,
+        );
+        if (over.length > 0) {
+          log(`${over.length} metric(s) over budget (reported, not failed)`);
+        }
+
+        return results.metrics.some((metric) => metric.error) ? 1 : 0;
+      } finally {
+        await session.stop();
       }
-
-      return results.metrics.some((metric) => metric.error) ? 1 : 0;
     } finally {
       await browser.close();
-      await session.stop();
     }
   } finally {
     await db.close();
@@ -269,16 +387,18 @@ async function main(): Promise<number> {
 }
 
 if (import.meta.main) {
-  main().then(
-    (code) => {
-      // Not process.exit(): it would skip the database server's exit hooks.
-      process.exitCode = code;
-    },
-    (error: unknown) => {
-      const message =
-        error instanceof Error ? (error.stack ?? error.message) : String(error);
-      console.error(`[bench:ui] ${redactSecrets(message, secrets)}`);
-      process.exit(1);
-    },
-  );
+  Promise.resolve()
+    .then(() => runUiBench(parseUiBenchArgs(process.argv.slice(2))))
+    .then(
+      (code) => {
+        // Not process.exit(): it would skip the database server's exit hooks.
+        process.exitCode = code;
+      },
+      (error: unknown) => {
+        // The message only, as `bench:data` prints it; runUiBench redacted it.
+        const message = error instanceof Error ? error.message : String(error);
+        console.error(`[bench:ui] ${redactSecrets(message, [])}`);
+        process.exit(1);
+      },
+    );
 }

@@ -8,7 +8,7 @@ import type { BenchMetric } from "../core/format";
 export interface Budget {
   /** Metric ids the budget applies to. */
   ids: RegExp;
-  statistic: "median" | "p95";
+  statistic: "max" | "median" | "p95";
   max: number;
   reason: string;
 }
@@ -21,12 +21,16 @@ export interface BudgetResult {
 }
 
 export const UI_BUDGETS: readonly Budget[] = [
+  // The longest task in any run, as the acceptance criterion is worded.
+  // Loading scenarios have no long-task budget: evaluating the bundle or
+  // laying out 1,500 tables takes a task over 50 ms on every run, so a flag
+  // there would say nothing. Their main metric has a budget instead.
   {
-    ids: /^ui\..+\.max-long-task$/,
+    ids: /^ui\.(grid|page)\..+\.max-long-task$/,
     max: 50,
     reason:
-      "No main-thread task over 50 ms (Architecture/wide-grid-performance.md acceptance criterion).",
-    statistic: "median",
+      "No main-thread task over 50 ms in any run of a grid interaction (Architecture/wide-grid-performance.md acceptance criterion).",
+    statistic: "max",
   },
   {
     ids: /^ui\.grid\.(arrow-keys|row-click)\.r\d+$|^ui\.grid\.scroll-[xy]\.r\d+\.step-latency$/,
