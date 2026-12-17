@@ -363,9 +363,10 @@ async function waitUntilShown(
  * empty. `cold` opens the other table first, then clicks this one: its
  * rows have never been fetched. `warm` opens this table first, switches to
  * the other one and comes back: the rows from the first visit are still
- * cached (Studio keeps them for 5 minutes after the view closes, and never
- * marks them stale; see Architecture/db-state.md). The scenario checks that
- * the cold click fetched rows and that the warm one fetched none.
+ * cached (Studio keeps them for 5 minutes after you leave the table, and
+ * never marks them stale; see Architecture/db-state.md). The scenario
+ * checks that the cold click fetched rows and that the warm one fetched
+ * none.
  */
 function sidebarOpen(spec: SidebarOpenTable, cache: "cold" | "warm"): Scenario {
   return {
@@ -394,12 +395,13 @@ function sidebarOpen(spec: SidebarOpenTable, cache: "cold" | "warm"): Scenario {
         await probe.settle();
         expectState(
           (await page.locator(firstRow).count()) === 0,
-          `${spec.name} is not shown before the click`,
+          `${spec.name}'s first row is not in the page before the click`,
         );
 
         await probe.begin();
-        // Waiting from before the click, so a table that is shown at once
-        // is timed from the frame it was painted in, not a frame later.
+        // Waiting from before the click, so rows shown at once are timed
+        // from the frame they were painted in, even when that is before the
+        // click returns.
         const painted = probe.waitForSelector(firstRow, SLOW_SETTLE.timeoutMs);
         painted.catch(() => undefined);
         await pointAndClick(page, driver.sidebarTable(page, table));

@@ -643,19 +643,22 @@ empty, and the order of visits sets its state:
 - `cold` opens the other table by URL, then clicks this one in the
   sidebar: its rows have never been fetched.
 - `warm` opens this table by URL, clicks the other one, then clicks this
-  one again. Studio keeps a table's rows for 5 minutes after its view
-  closes and never marks them stale (see `Architecture/db-state.md`), so
-  the return shows the cached rows.
+  one again. Studio keeps a table's rows for 5 minutes after you leave
+  the table and never marks them stale (see `Architecture/db-state.md`),
+  so the return shows the cached rows.
 
 Each scenario checks the state it claims: it fails if the cold click
-fetched nothing, or if the warm click sent any data request. Cold and warm
-describe Studio's cache in the page only; PostgreSQL's own caches are warm
-after the warmup run in both. Before the click, the pointer rests on a
-grid cell, as it would for someone working in the table, and travels from
-there to the sidebar link in steps. The wait for the first row starts
-before the click, so rows shown from the cache are timed from the frame
-they were painted in, not a frame later. These scenarios have no budget
-yet.
+fetched nothing, if the warm click sent any data request, or if the
+table's first row is already in the page before the click. Cold and warm
+describe Studio's cache in the page only. PostgreSQL's own caches are not
+cleared between runs, so after a warmup run they are warm in both.
+
+Before the click, the pointer rests on a grid cell, as it would for
+someone working in the table, and travels from there to the sidebar link
+in steps. The wait for the first row starts before the click, so rows
+shown from the cache are timed from the frame they were painted in, even
+when that is before the click returns. These scenarios have no budget
+yet, neither for their main metric nor for long tasks.
 
 Every scenario except `bundle` and `load.script` also records
 `max-long-task`, `tbt` and `dom-nodes` over its measured window. All but
