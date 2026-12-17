@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -23,17 +23,22 @@ describe.skipIf(!isBenchDependencyInstalled("@duckdb/node-api"))(
       }
     });
 
-    /** A DuckDB with an empty extension folder and `repository` to download from. */
+    /**
+     * A DuckDB with an empty extension folder that downloads from
+     * `repository`, and where it keeps the tpch extension.
+     */
     async function openDuckDB(repository: string): Promise<{
       duckdb: DuckDBConnection;
       extensionDirectory: string;
+      extensionFolder: string;
     }> {
       const extensionDirectory = await mkdtemp(
         path.join(os.tmpdir(), "studio-bench-duckdb-extensions-"),
       );
-      cleanups.push(() =>
-        rm(extensionDirectory, { force: true, recursive: true }),
-      );
+      cleanups.push(async () => {
+        await chmod(extensionDirectory, 0o700);
+        await rm(extensionDirectory, { force: true, recursive: true });
+      });
       const { DuckDBInstance } = await loadDuckDB();
       const instance: DuckDBInstance = await DuckDBInstance.create(":memory:", {
         autoinstall_known_extensions: "false",
@@ -44,42 +49,97 @@ describe.skipIf(!isBenchDependencyInstalled("@duckdb/node-api"))(
       cleanups.push(() => Promise.resolve(instance.closeSync()));
       const duckdb = await instance.connect();
       cleanups.push(() => Promise.resolve(duckdb.closeSync()));
+      const [target] = (
+        await duckdb.runAndReadAll(
+          "select (select library_version from pragma_version()) as version, (select platform from pragma_platform()) as platform",
+        )
+      ).getRowObjectsJson() as Array<{ version: string; platform: string }>;
 
-      return { duckdb, extensionDirectory };
+      return {
+        duckdb,
+        extensionDirectory,
+        extensionFolder: path.join(
+          extensionDirectory,
+          target!.version,
+          target!.platform,
+        ),
+      };
     }
 
-    it("names the repository, and how to install the extension by hand, when the download fails", async () => {
-      // Nothing listens on port 9 (discard), so the download fails at once.
-      const { duckdb, extensionDirectory } =
-        await openDuckDB("http://127.0.0.1:9");
-
-      const error = await installTpchExtension(duckdb).then(
+    async function installError(
+      duckdb: DuckDBConnection,
+      log: (line: string) => void = () => {},
+    ): Promise<Error | undefined> {
+      return await installTpchExtension(duckdb, log).then(
         () => undefined,
         (reason: unknown) => reason as Error,
       );
+    }
 
-      expect(error?.message).toMatch(
-        new RegExp(
-          [
-            "^Could not install DuckDB's tpch extension, which generates the TPC-H data\\.",
-            "DuckDB downloads it from http://127\\.0\\.0\\.1:9 over plain HTTP, not HTTPS, so it needs HTTP access to that host\\.",
-            "Without that access, download https://127\\.0\\.0\\.1:9/(v[^/]+)/([a-z0-9_]+)/tpch\\.duckdb_extension\\.gz over HTTPS, unzip it, and save it as (.+)\\. DuckDB checks its signature when it loads it\\.",
-            "DuckDB's error: [^\\n]+$",
-          ].join("\\n"),
-        ),
+    it("names the repository DuckDB tried, and gives a command to install the extension by hand, when the download fails", async () => {
+      // Nothing listens on port 9 (discard), so the download fails at once.
+      const { duckdb, extensionFolder } =
+        await openDuckDB("http://127.0.0.1:9");
+      const file = path.join(extensionFolder, "tpch.duckdb_extension");
+      const target = path.relative(
+        path.dirname(path.dirname(extensionFolder)),
+        extensionFolder,
       );
-      const [, version, platform, savedAs] =
-        /\/(v[^/]+)\/([a-z0-9_]+)\/tpch\.duckdb_extension\.gz over HTTPS, unzip it, and save it as (.+)\. DuckDB checks/.exec(
-          error!.message,
-        )!;
-      expect(savedAs).toBe(
-        path.join(
-          extensionDirectory,
-          version!,
-          platform!,
-          "tpch.duckdb_extension",
-        ),
+
+      const lines = (await installError(duckdb))?.message.split("\n");
+
+      expect(lines?.slice(0, 4)).toEqual([
+        "Could not install DuckDB's tpch extension, which generates the TPC-H data.",
+        "DuckDB downloads it from http://127.0.0.1:9 over plain HTTP, not HTTPS, so it needs HTTP access to that host.",
+        "Without that access, download it over HTTPS and save it where DuckDB looks for it. DuckDB checks its signature when it loads it:",
+        `  mkdir -p '${extensionFolder}' && curl -fsSL -o '${file}.gz' 'https://127.0.0.1:9/${target}/tpch.duckdb_extension.gz' && gunzip -f '${file}.gz'`,
+      ]);
+      expect(lines?.[4]).toMatch(
+        /^DuckDB's error: .*Failed to download extension "tpch" at URL "http:\/\/127\.0\.0\.1:9\/.*$/,
       );
+      expect(lines).toHaveLength(5);
+    });
+
+    it.skipIf(process.getuid?.() === 0)(
+      "doesn't blame HTTP when the install fails for another reason",
+      async () => {
+        const { duckdb, extensionDirectory } =
+          await openDuckDB("http://127.0.0.1:9");
+        // DuckDB can't create its folders in a read-only extension folder.
+        await chmod(extensionDirectory, 0o500);
+
+        const lines = (await installError(duckdb))?.message.split("\n");
+
+        expect(lines?.[0]).toBe(
+          "Could not install DuckDB's tpch extension, which generates the TPC-H data.",
+        );
+        expect(lines?.[1]).toMatch(/^DuckDB's error: /);
+        expect(lines).toHaveLength(2);
+      },
+    );
+
+    it("says before downloading that it downloads over plain HTTP", async () => {
+      const { duckdb } = await openDuckDB("http://127.0.0.1:9");
+      const logged: string[] = [];
+
+      await installError(duckdb, (line) => logged.push(line));
+
+      expect(logged).toEqual([
+        "Downloading DuckDB's tpch extension over plain HTTP. Without HTTP access, DuckDB can take minutes to give up.",
+      ]);
+    });
+
+    it("neither downloads nor logs when the extension is already installed", async () => {
+      const { duckdb, extensionFolder } =
+        await openDuckDB("http://127.0.0.1:9");
+      await mkdir(extensionFolder, { recursive: true });
+      await writeFile(path.join(extensionFolder, "tpch.duckdb_extension"), "");
+      const logged: string[] = [];
+
+      expect(await installError(duckdb, (line) => logged.push(line))).toBe(
+        undefined,
+      );
+      expect(logged).toEqual([]);
     });
   },
 );

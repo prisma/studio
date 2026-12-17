@@ -98,7 +98,22 @@ const EXTENSION_DIRECTORY = fileURLToPath(
  */
 export async function installTpchExtension(
   duckdb: DuckDBConnection,
+  log: (line: string) => void,
 ): Promise<void> {
+  const [extension] = (
+    await duckdb.runAndReadAll(
+      "select installed from duckdb_extensions() where extension_name = 'tpch'",
+    )
+  ).getRowObjectsJson() as Array<{ installed: boolean }>;
+
+  if (!extension?.installed) {
+    // A network that drops the traffic, instead of refusing it, keeps DuckDB
+    // waiting for minutes before it fails.
+    log(
+      "Downloading DuckDB's tpch extension over plain HTTP. Without HTTP access, DuckDB can take minutes to give up.",
+    );
+  }
+
   try {
     await duckdb.run("install tpch");
   } catch (error) {
@@ -108,35 +123,63 @@ export async function installTpchExtension(
   }
 }
 
-/** Says where DuckDB looked for the extension, and how to install it by hand. */
+/**
+ * Says why the install failed. When DuckDB could not download the file over
+ * HTTP, also says how to install it by hand over HTTPS.
+ */
 async function describeInstallFailure(
   duckdb: DuckDBConnection,
   error: unknown,
 ): Promise<string> {
-  const result = await duckdb.runAndReadAll(`
-    select
-      (select library_version from pragma_version()) as version,
-      (select platform from pragma_platform()) as platform,
-      current_setting('extension_directory') as directory,
-      current_setting('custom_extension_repository') as repository
-  `);
-  const [settings] = result.getRowObjectsJson() as Array<
-    Record<"version" | "platform" | "directory" | "repository", string>
-  >;
-  const repository = settings!.repository || "http://extensions.duckdb.org";
-  const file = `${settings!.version}/${settings!.platform}/tpch.duckdb_extension`;
+  const message = error instanceof Error ? error.message : String(error);
   // DuckDB's message spans several paragraphs and ends with the reason, such
   // as "(ERROR Could not establish connection)".
-  const message = error instanceof Error ? error.message : String(error);
+  const firstLine = message.split("\n")[0]!;
   const reason = /\(ERROR ([^)]*)\)\s*$/.exec(message)?.[1];
-  const firstLine = message.split("\n")[0];
-
-  return [
+  const lines = [
     "Could not install DuckDB's tpch extension, which generates the TPC-H data.",
-    `DuckDB downloads it from ${repository} over plain HTTP, not HTTPS, so it needs HTTP access to that host.`,
-    `Without that access, download ${repository.replace(/^http:/, "https:")}/${file}.gz over HTTPS, unzip it, and save it as ${path.join(settings!.directory, file)}. DuckDB checks its signature when it loads it.`,
-    `DuckDB's error: ${firstLine}${reason && !firstLine!.includes(reason) ? ` (${reason})` : ""}`,
-  ].join("\n");
+  ];
+  // DuckDB names the file it tried to download.
+  const url =
+    /Failed to download extension "tpch" at URL "(http:\/\/[^"]+)"/.exec(
+      message,
+    )?.[1];
+
+  if (url !== undefined) {
+    const [settings] = (
+      await duckdb.runAndReadAll(`
+        select
+          (select library_version from pragma_version()) as version,
+          (select platform from pragma_platform()) as platform,
+          current_setting('extension_directory') as directory
+      `)
+    ).getRowObjectsJson() as Array<
+      Record<"version" | "platform" | "directory", string>
+    >;
+    const folder = path.join(
+      settings!.directory,
+      settings!.version,
+      settings!.platform,
+    );
+    const file = path.join(folder, "tpch.duckdb_extension");
+
+    lines.push(
+      `DuckDB downloads it from ${new URL(url).origin} over plain HTTP, not HTTPS, so it needs HTTP access to that host.`,
+      "Without that access, download it over HTTPS and save it where DuckDB looks for it. DuckDB checks its signature when it loads it:",
+      `  mkdir -p ${quoteForShell(folder)} && curl -fsSL -o ${quoteForShell(`${file}.gz`)} ${quoteForShell(url.replace(/^http:/, "https:"))} && gunzip -f ${quoteForShell(`${file}.gz`)}`,
+    );
+  }
+
+  lines.push(
+    `DuckDB's error: ${firstLine}${reason && !firstLine.includes(reason) ? ` (${reason})` : ""}`,
+  );
+
+  return lines.join("\n");
+}
+
+/** `value` as one word for a POSIX shell. */
+function quoteForShell(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
 /**
@@ -174,7 +217,7 @@ export async function seedTpch(
   process.once("exit", removeExport);
 
   try {
-    await installTpchExtension(duckdb);
+    await installTpchExtension(duckdb, log);
     await duckdb.run("load tpch");
     log(`Generating TPC-H data at scale factor ${scaleFactor} with DuckDB`);
     await duckdb.run(`call dbgen(sf = ${scaleFactor})`);

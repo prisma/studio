@@ -282,9 +282,12 @@ result is a TPC-H result. DuckDB downloads the signed extension once
 HTTPS would need DuckDB's `httpfs` extension, which comes from the same
 place. So the first TPC-H seeding needs HTTP access to that host, on port 80.
 DuckDB checks the extension's signature when it loads it, and refuses a file
-that was changed. Without HTTP access, seeding stops with an error that gives
-the file's HTTPS address and where to save it. Download it over HTTPS, unzip
-it and save it there, and DuckDB uses it without downloading anything.
+that was changed. Before the first download, seeding logs that it downloads
+over plain HTTP. Without HTTP access, it stops with an error that gives a
+command to download the file over HTTPS and save it where DuckDB looks for
+it; DuckDB then uses it without downloading anything. A network that refuses
+the connection fails at once, but one that drops the traffic keeps DuckDB
+waiting about two minutes before it gives up.
 
 ### Scenarios
 
