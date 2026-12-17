@@ -28,7 +28,8 @@ export interface ProbeSelectors {
   sidebarTable: string;
 }
 
-export type MarkName = keyof ProbeSelectors;
+/** Elements whose first paint after page load the probe records. */
+export type MarkName = "firstRow" | "sidebarTable";
 
 export interface Interaction {
   type: "click" | "key" | "wheel";
@@ -54,7 +55,10 @@ export interface WindowResult {
   dataBytes: number;
   otherBytes: number;
   domNodes: number;
-  /** Page time (ms since navigation start) each mark was first painted. */
+  /**
+   * Page time (ms since navigation start) after the frame each element was
+   * first painted in. Set from page load; `begin()` doesn't reset them.
+   */
   marks: Partial<Record<MarkName, number>>;
   /** Page time `begin()` was called (0 for a navigation window). */
   startedAt: number;
@@ -106,12 +110,16 @@ function installInPageProbe(selectors: ProbeSelectors): void {
     marks: {},
   };
 
+  // Called in a frame callback: runs once that frame is painted, as the
+  // first task after it (tasks queued before it still run first).
+  const afterThisFrame = (callback: () => void) => {
+    const channel = new MessageChannel();
+    channel.port1.onmessage = () => callback();
+    channel.port2.postMessage(undefined);
+  };
+  // Called anywhere else: runs once the next frame is painted.
   const afterNextPaint = (callback: () => void) => {
-    requestAnimationFrame(() => {
-      const channel = new MessageChannel();
-      channel.port1.onmessage = () => callback();
-      channel.port2.postMessage(undefined);
-    });
+    requestAnimationFrame(() => afterThisFrame(callback));
   };
 
   try {
@@ -182,12 +190,14 @@ function installInPageProbe(selectors: ProbeSelectors): void {
     { capture: true, passive: true },
   );
 
-  const pending = new Set(Object.keys(selectors) as MarkName[]);
+  // Watched from page load until each has appeared, then never again, so
+  // the probe doesn't query the page while a scenario is measured.
+  const pending = new Set<MarkName>(["firstRow", "sidebarTable"]);
   const watchMarks = () => {
     for (const name of pending) {
       if (document.querySelector(selectors[name])) {
         pending.delete(name);
-        afterNextPaint(() => {
+        afterThisFrame(() => {
           state.marks[name] ??= performance.now();
         });
       }
@@ -204,11 +214,6 @@ function installInPageProbe(selectors: ProbeSelectors): void {
     reset() {
       state.interactions = [];
       state.longTasks = [];
-      state.marks = {};
-      for (const name of Object.keys(selectors) as MarkName[]) {
-        pending.add(name);
-      }
-      requestAnimationFrame(watchMarks);
       return performance.now();
     },
     // Resolves with the frame that started the quiet run: the first frame
@@ -246,16 +251,20 @@ function installInPageProbe(selectors: ProbeSelectors): void {
     waitForSelector(selector, timeoutMs) {
       return new Promise((resolve, reject) => {
         const deadline = performance.now() + timeoutMs;
-        const tick = () => {
+        // Already there when the wait starts: its first paint is unknown,
+        // so this resolves after the next one.
+        const tick = (inFrame: boolean) => {
           if (document.querySelector(selector)) {
-            afterNextPaint(() => resolve(performance.now()));
+            (inFrame ? afterThisFrame : afterNextPaint)(() =>
+              resolve(performance.now()),
+            );
           } else if (performance.now() > deadline) {
             reject(new Error(`"${selector}" did not appear in time`));
           } else {
-            requestAnimationFrame(tick);
+            requestAnimationFrame(() => tick(true));
           }
         };
-        tick();
+        tick(false);
       });
     },
     waitForTextChange(selector, previous, timeoutMs) {
@@ -265,7 +274,7 @@ function installInPageProbe(selectors: ProbeSelectors): void {
           const text = document.querySelector(selector)?.textContent ?? null;
 
           if (text !== null && text !== previous) {
-            afterNextPaint(() => resolve(performance.now()));
+            afterThisFrame(() => resolve(performance.now()));
           } else if (performance.now() > deadline) {
             reject(new Error(`"${selector}" did not change in time`));
           } else {

@@ -12,7 +12,7 @@ import { createScenarios } from "./scenarios";
 const canRun = existsSync(chromium.executablePath());
 
 const ORIGIN = "http://scenario.test";
-const SLOW_IMAGE_MS = 800;
+const SLOW_IMAGE_MS = 2_000;
 const LAYOUT_MS = 300;
 
 const BUSY = `

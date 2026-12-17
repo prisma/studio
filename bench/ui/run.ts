@@ -106,7 +106,10 @@ function parseInteger(flag: string, value: string, min: number): number {
 
 /** The datasets can't be seeded below `MIN_SCALE` (see bench/datasets). */
 function parseUiScale(value: string): number {
-  const scale = value.trim() === "" ? Number.NaN : Number(value);
+  // Plain decimals only, as --runs takes plain integers.
+  const scale = /^(\d+(\.\d*)?|\.\d+)$/.test(value)
+    ? Number(value)
+    : Number.NaN;
 
   if (!Number.isFinite(scale) || scale < MIN_SCALE || scale > MAX_UI_SCALE) {
     throw new Error(
@@ -174,24 +177,83 @@ export async function prepareResultsDirectory(
   }
 }
 
+/**
+ * Longest a single scenario run may take. At full scale the slowest takes
+ * about 15 s; past this, something hangs, for example a page whose main
+ * thread never yields, which no wait inside the page can notice.
+ */
+const RUN_TIMEOUT_MS = 10 * 60_000;
+/** How long closing a hung run's pages may take before the run goes on. */
+const CLOSE_TIMEOUT_MS = 10_000;
+
 async function runScenario(
   scenario: Scenario,
   context: ScenarioContext,
   options: UiBenchOptions,
+  runTimeoutMs: number,
 ): Promise<RunValues[]> {
   const warmup = scenario.runs?.warmup ?? options.warmupRuns;
   const measured = scenario.runs?.measured ?? options.measuredRuns;
   const runs: RunValues[] = [];
 
-  for (let index = 0; index < warmup; index++) {
-    await scenario.run(context);
-  }
+  for (let index = 0; index < warmup + measured; index++) {
+    const values = await runWithin(scenario, context, runTimeoutMs);
 
-  for (let index = 0; index < measured; index++) {
-    runs.push(await scenario.run(context));
+    if (index >= warmup) {
+      runs.push(values);
+    }
   }
 
   return runs;
+}
+
+/**
+ * One run of `scenario`, failed if it takes longer than `timeoutMs`. A run
+ * that times out leaves its page open, so every page in the browser is
+ * closed before the next scenario starts.
+ */
+async function runWithin(
+  scenario: Scenario,
+  context: ScenarioContext,
+  timeoutMs: number,
+): Promise<RunValues> {
+  const TIMED_OUT = Symbol("timed out");
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const run = scenario.run(context);
+  // A run given up on may still fail later. Nothing listens then.
+  run.catch(() => undefined);
+
+  try {
+    const outcome = await Promise.race([
+      run,
+      new Promise<typeof TIMED_OUT>((resolve) => {
+        timer = setTimeout(() => resolve(TIMED_OUT), timeoutMs);
+      }),
+    ]);
+
+    if (outcome !== TIMED_OUT) {
+      return outcome;
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+
+  await closeAllPages(context.browser);
+  throw new Error(
+    `${scenario.id} did not finish a run within ${timeoutMs / 1000} s`,
+  );
+}
+
+async function closeAllPages(browser: Browser): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  await Promise.race([
+    Promise.allSettled(browser.contexts().map((context) => context.close())),
+    new Promise((resolve) => {
+      timer = setTimeout(resolve, CLOSE_TIMEOUT_MS);
+    }),
+  ]);
+  clearTimeout(timer);
 }
 
 /** What a run uses from outside. Tests replace parts of it. */
@@ -202,6 +264,8 @@ export interface UiBenchDependencies {
   openDatabase: (options: {
     log: (line: string) => void;
   }) => Promise<OpenedDatabase>;
+  /** Longest one scenario run may take before it fails. */
+  runTimeoutMs: number;
   scenarios: readonly Scenario[];
   seed: typeof seedUiDatasets;
   /** Where the log and the summary go. */
@@ -221,6 +285,7 @@ function defaultDependencies(): UiBenchDependencies {
       }
     },
     openDatabase: (options) => openBenchDatabase(options),
+    runTimeoutMs: RUN_TIMEOUT_MS,
     scenarios: createScenarios(),
     seed: seedUiDatasets,
     write: (line) => console.info(line),
@@ -317,7 +382,12 @@ async function measure(
           const scenarioStartedAt = performance.now();
 
           try {
-            const runs = await runScenario(scenario, context, options);
+            const runs = await runScenario(
+              scenario,
+              context,
+              options,
+              dependencies.runTimeoutMs,
+            );
             metrics.push(...toMetrics(scenario, runs, dataset));
           } catch (error: unknown) {
             const message = failureMessage(error, secrets);

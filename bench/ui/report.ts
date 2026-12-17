@@ -54,10 +54,6 @@ export function toMetrics(
 }
 
 /**
- * The scenario's main metric, marked as failed. The results format needs at
- * least one sample, so it holds a single 0; readers must check `error` first.
- */
-/**
  * A failed scenario, recorded on its main metric. As the results format asks,
  * a timing metric holds the time until the scenario failed; a size or count
  * holds a single 0.

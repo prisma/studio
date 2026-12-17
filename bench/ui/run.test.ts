@@ -20,7 +20,7 @@ import {
   runUiBench,
   selectScenarios,
 } from "./run";
-import type { Scenario } from "./scenario";
+import type { RunValues, Scenario } from "./scenario";
 import { createScenarios } from "./scenarios";
 
 const folders: string[] = [];
@@ -95,6 +95,8 @@ describe("parseUiBenchArgs", () => {
     [["--scale", "2"], "--scale must be a number from 0.01 to 1"],
     [["--scale", "lots"], "--scale must be a number from 0.01 to 1"],
     [["--scale="], "--scale must be a number from 0.01 to 1"],
+    [["--scale", "0x1"], "--scale must be a number from 0.01 to 1"],
+    [["--scale", "1e-2"], "--scale must be a number from 0.01 to 1"],
     [["--out="], "--out must name a folder"],
     [["--only="], "--only must not be empty"],
     [["--database-url", "postgres://x"], "Unknown option '--database-url'"],
@@ -282,5 +284,86 @@ describe("runUiBench", () => {
     expect((JSON.parse(results) as BenchResults).metrics[0]!.error).toBe(
       `password ${REDACTED} was rejected`,
     );
+  });
+
+  it("fails a scenario run that doesn't finish in time, closes its pages, and goes on", async () => {
+    const out = await tempFolder();
+    const closed: string[] = [];
+    const hangs: Scenario = {
+      dataset: () => undefined,
+      id: "check.hangs",
+      metrics: [{ kind: "timing", name: "", unit: "ms" }],
+      run: () => new Promise<RunValues>(() => undefined),
+      title: "Never finishes, like a page whose main thread never yields",
+    };
+    const quick: Scenario = {
+      dataset: () => undefined,
+      id: "check.quick",
+      metrics: [{ kind: "timing", name: "", unit: "ms" }],
+      run: () => Promise.resolve({ "": 12 }),
+      title: "Finishes at once",
+    };
+    const url = "postgres://bench:pw@127.0.0.1:5432/studio_bench";
+
+    const code = await runUiBench(
+      parseUiBenchArgs(["--out", out, "--runs", "1", "--warmup", "0"]),
+      {
+        createTarget: () => ({
+          capabilities: new Set(),
+          kind: "local",
+          label: "stand-in target",
+          start: () =>
+            Promise.resolve({
+              driver: {} as AppDriver,
+              newContext: () => Promise.reject(new Error("not used")),
+              stop: () => Promise.resolve(),
+            }),
+        }),
+        launchBrowser: () =>
+          Promise.resolve({
+            close: () => Promise.resolve(),
+            contexts: () => [
+              {
+                close: () => {
+                  closed.push("context");
+                  return Promise.resolve();
+                },
+              },
+            ],
+            version: () => "0.0 (stand-in)",
+          } as unknown as Browser),
+        openDatabase: () =>
+          Promise.resolve({
+            close: () => Promise.resolve(),
+            connectionString: url,
+            createdByHarness: false,
+            label: "PostgreSQL 17 (stand-in)",
+            postgresVersion: "17.0",
+            secrets: ["pw"],
+          }),
+        runTimeoutMs: 200,
+        scenarios: [hangs, quick],
+        seed: () =>
+          Promise.resolve({
+            connectionStrings: { main: url, manyTables: url },
+            info: [],
+          }),
+        write: () => undefined,
+      },
+    );
+    const [file] = await readdir(out);
+    const { metrics } = JSON.parse(
+      await readFile(join(out, file!), "utf8"),
+    ) as BenchResults;
+
+    expect(code).toBe(1);
+    expect(metrics.map(({ error, id }) => ({ error, id }))).toEqual([
+      {
+        error: "check.hangs did not finish a run within 0.2 s",
+        id: "ui.check.hangs",
+      },
+      { error: undefined, id: "ui.check.quick" },
+    ]);
+    expect(closed).toEqual(["context"]);
   });
 });

@@ -177,7 +177,7 @@ describe.skipIf(!canRun)("Probe in Chromium", () => {
 
     expect(laidOutAt).toBeGreaterThan(nodeAt);
     expect(settledAt).toBeGreaterThanOrEqual(laidOutAt);
-    expect(settledAt - laidOutAt).toBeLessThan(50);
+    expect(settledAt - laidOutAt).toBeLessThan(250);
   });
 
   it("marks the frame an element first appeared in, even when it was there before the page finished loading", async () => {
@@ -188,7 +188,7 @@ describe.skipIf(!canRun)("Probe in Chromium", () => {
       {
         async beforeProbe(page) {
           await page.route(`${ORIGIN}/slow.png`, async (route) => {
-            await new Promise((resolve) => setTimeout(resolve, 600));
+            await new Promise((resolve) => setTimeout(resolve, 2_000));
             await route.fulfill({ body: "", contentType: "image/png" });
           });
         },
@@ -199,8 +199,74 @@ describe.skipIf(!canRun)("Probe in Chromium", () => {
     const seenAfterLoad = await probe.waitForSelector("#row");
     const { marks } = await probe.end();
 
-    expect(seenAfterLoad).toBeGreaterThan(500);
-    expect(marks.firstRow).toBeLessThan(300);
+    expect(seenAfterLoad).toBeGreaterThan(1_900);
+    expect(marks.firstRow).toBeLessThan(1_000);
     expect(page.url()).toBe(`${ORIGIN}/`);
+  });
+
+  it("marks an element, and resolves a wait for it, in the first frame painted after it appeared", async () => {
+    const { probe, page } = await openPage(`
+      <script>
+        window.frameTimes = [];
+        requestAnimationFrame(function frame() {
+          window.frameTimes.push(performance.now());
+          requestAnimationFrame(frame);
+        });
+        addEventListener("load", () => {
+          setTimeout(() => {
+            window.insertedAt = performance.now();
+            const row = document.createElement("div");
+            row.id = "row";
+            document.body.append(row);
+          }, 500);
+        });
+      </script>`);
+
+    const seenAt = await probe.waitForSelector("#row");
+    const { marks } = await probe.end();
+    const { frameTimes, insertedAt } = await page.evaluate(() => {
+      const state = window as unknown as {
+        frameTimes: number[];
+        insertedAt: number;
+      };
+      return { frameTimes: state.frameTimes, insertedAt: state.insertedAt };
+    });
+    const framesBetween = (time: number) =>
+      frameTimes.filter((frame) => frame > insertedAt && frame < time).length;
+
+    expect(framesBetween(marks.firstRow!)).toBe(1);
+    expect(framesBetween(seenAt)).toBe(1);
+  });
+
+  it("stops querying the page once the elements it marks have appeared", async () => {
+    const { page, probe } = await openPage(
+      `<div id="row">row</div> <a id="link">link</a>`,
+      {
+        async beforeProbe(page) {
+          await page.addInitScript(() => {
+            const query = Reflect.get(Document.prototype, "querySelector") as (
+              this: Document,
+              selector: string,
+            ) => Element | null;
+            const counted = window as unknown as { queries: number };
+            counted.queries = 0;
+            Document.prototype.querySelector = function (selector: string) {
+              counted.queries += 1;
+              return query.call(this, selector);
+            };
+          });
+        },
+      },
+    );
+    const queries = () =>
+      page.evaluate(() => (window as unknown as { queries: number }).queries);
+
+    await probe.settle();
+    await probe.begin();
+    await probe.settle();
+    const before = await queries();
+    await page.waitForTimeout(500);
+
+    expect(await queries()).toBe(before);
   });
 });

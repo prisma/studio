@@ -56,7 +56,7 @@ Expected impact: lower baseline render cost.
 - `pnpm bench:ui` (see `Architecture/benchmark.md`) runs browser scenarios on a production build of Studio against real PostgreSQL:
   - `ui.page.next.r25` and `ui.page.next.r500`: page 1 -> page 2 -> page 1 on the 71-column `wide_71` table, at 25 and 500 rows per page.
   - Row clicks and arrow-key moves at 25, 100 and 500 rows per page, and 20 horizontal and vertical scroll steps at 500 rows per page.
-  - Each of these scenarios records `max-long-task` (the longest main-thread task) and `tbt` (total blocking time: the sum of each task's time over 50 ms).
+  - Each of these scenarios records `max-long-task` (the longest main-thread task over 50 ms, 0 when there was none) and `tbt` (total blocking time: the sum of each task's time over 50 ms).
 - UI budget:
   - No run of a grid interaction or page turn has a main-thread task over 50 ms: the budget applies to the largest `max-long-task` of all runs (the acceptance criterion below).
   - Row-click, arrow-key and scroll-step latency (input to next paint) stays under 100 ms at p95.

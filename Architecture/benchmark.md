@@ -554,15 +554,21 @@ from a flag (see Credentials).
    `bench/ui/datasets.ts` names the tables the scenarios open.
 3. **Build and serve** through the local target (see Benchmark targets).
 4. **Measure.** Each scenario runs in headless Chromium at 1440×900. Every
-   run gets a fresh browser context, so nothing is cached between runs.
-   Warmup runs (default 1) are discarded before the measured runs
-   (default 5).
+   run gets a fresh browser context, so the browser caches nothing between
+   runs. PostgreSQL and the host keep running, so their caches are warm
+   after the warmup run. Warmup runs (default 1) are discarded before the
+   measured runs (default 5). `bundle` takes one sample and no warmup,
+   whatever the flags (and the results file's `config`) say.
+   Each run has a 10-minute limit: a run that hangs, for example because
+   Studio's main thread never yields, fails its scenario, its pages are
+   closed, and the benchmark goes on with the next scenario.
 
 ### What is measured (`bench/ui/probe.ts`)
 
 | Metric | How |
 | --- | --- |
-| `max-long-task`, `tbt` | A Long Tasks API observer in the page. Total blocking time is the sum of each task's time over 50 ms, as in Lighthouse. A browser without the Long Tasks API fails the scenario rather than report no long tasks. |
+| `max-long-task`, `tbt` | A Long Tasks API observer in the page. It sees only tasks over 50 ms, so `max-long-task` is 0 when there were none. Total blocking time is the sum of each task's time over 50 ms, as in Lighthouse. A browser without the Long Tasks API fails the scenario rather than report no long tasks. |
+| First paint of an element or of new text (`open.cold`, `sidebar.many-tables`, the first row's text after a page turn, `open.large-values`, the schema's first node) | Checked in every animation frame. The time is taken in the first task after the frame it was first painted in, so tasks queued before that, such as React effects, count too. |
 | Input latency (`row-click`, `arrow-keys`, scroll `step-latency`) | From the input event's `timeStamp` to the first frame painted after it (`requestAnimationFrame`, then a `MessageChannel` message). A click counts from `pointerdown`, so it includes the few milliseconds between pressing and releasing the button. Input is real: the pointer moves to its target in steps, and keys and the wheel go through Playwright. |
 | `main-thread` | Chrome DevTools Protocol (CDP) `Performance.getMetrics`: the change in `TaskDuration` over the measured window. |
 | `data-requests`, `data-bytes`, `asset-bytes` | CDP `Network` events. |
@@ -577,8 +583,7 @@ asks, a timing metric's one sample is the time until the scenario failed;
 a count or size holds a single 0. Readers check `error` first.
 
 Waits in the page run on animation frames. Each also has a deadline
-outside the page, so a page that stops painting fails its scenario instead
-of hanging the run.
+outside the page, so a page that stops painting fails its scenario.
 
 ### Why Playwright and CDP rather than Lighthouse user flows
 
@@ -637,6 +642,11 @@ A metric over its budget is flagged in the summary and in
 `details.budget`. The run never fails on a budget; it exits with 1 only
 when a scenario fails.
 
+Bundle sizes, `load.script` and the scroll scenarios' total main-thread
+time have no budget: there is no agreed target for them, so they are
+tracked against earlier runs instead (the CI job in PRS-1727). The scroll
+scenarios' per-step latency has the 100 ms input budget.
+
 Loading scenarios (`open.cold`, `open.large-values`, the sidebar and the
 schema visualizer) have no long-task budget. Evaluating the bundle, or
 laying out 1,500 tables, takes a task over 50 ms on every run, so the flag
@@ -647,7 +657,13 @@ main metric has the 1 s budget.
 
 - **The probe runs in the page.** Its observers and frame callbacks run on
   the main thread, so they are part of `load.script` and `main-thread`.
-  They run alike on every run, so comparisons between runs hold.
+  It looks for the first row and the first sidebar link only until both
+  have appeared. After that it queries the page only while a scenario
+  waits for an element or for new text.
+- **A build failure shows after seeding.** The target builds Studio when
+  it starts, which needs the seeded databases. At full scale, a broken
+  build or a stale `dist/` with `--skip-build` is reported after the
+  seeding time.
 - **Every dataset is seeded**, TPC-H included, though the scenarios do not
   open TPC-H. `--only` picks scenarios, not datasets: every run seeds and
   starts the target, even when it runs only `bundle`.
