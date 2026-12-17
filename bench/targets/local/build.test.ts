@@ -4,8 +4,17 @@ import {
   type SpawnOptions,
 } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { existsSync, readFileSync } from "node:fs";
-import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
+import { constants, existsSync, readFileSync } from "node:fs";
+import {
+  appendFile,
+  mkdir,
+  mkdtemp,
+  open,
+  rm,
+  stat,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, posix, resolve, sep, win32 } from "node:path";
 import { PassThrough } from "node:stream";
@@ -234,12 +243,24 @@ describe("assertBenchBuild", () => {
     await utimes(indexJs(repo), builtAt, builtAt);
     await writeBenchBuildStamp(repo, "source-a");
 
-    await writeFile(indexJs(repo), "export {};");
+    await writeFile(indexJs(repo), "export {z}");
     await utimes(indexJs(repo), builtAt + 60, builtAt + 60);
 
     await expect(assertBenchBuild(repo, "source-a")).rejects.toThrow(
       "Run without --skip-build",
     );
+  });
+
+  // The stamp hashes content: the same bytes are the build it recorded.
+  it("accepts a dist/ rewritten since with the same bytes", async () => {
+    const repo = await fakeRepo();
+    await utimes(indexJs(repo), builtAt, builtAt);
+    await writeBenchBuildStamp(repo, "source-a");
+
+    await writeFile(indexJs(repo), "export {};");
+    await utimes(indexJs(repo), builtAt + 60, builtAt + 60);
+
+    await expect(assertBenchBuild(repo, "source-a")).resolves.toBeUndefined();
   });
 
   it("refuses a dist/ rebuilt since, even with the same time", async () => {
@@ -254,6 +275,104 @@ describe("assertBenchBuild", () => {
       "Run without --skip-build",
     );
   });
+
+  /** A `dist/` with the other files the local target loads, then stamped. */
+  async function stampedRepo() {
+    const repo = await fakeRepo();
+    await mkdir(join(repo, "dist/data/bff"), { recursive: true });
+    await writeFile(join(repo, "dist/data/bff/index.js"), "export {};");
+    await writeFile(join(repo, "dist/ui/index.css"), "body {}");
+    await writeFile(join(repo, "dist/chunk-a.js"), "export {};");
+    await writeBenchBuildStamp(repo, "source-a");
+    return repo;
+  }
+
+  // An entry point the target loads, and a chunk only those entry points import.
+  it.each(["data/bff/index.js", "chunk-a.js"])(
+    "refuses a dist/ with %s edited since",
+    async (file) => {
+      const repo = await stampedRepo();
+
+      await appendFile(join(repo, "dist", file), "// edit\n");
+
+      await expect(assertBenchBuild(repo, "source-a")).rejects.toThrow(
+        "Run without --skip-build",
+      );
+    },
+  );
+
+  it("refuses a dist/ with an edit that keeps a file's size and time", async () => {
+    const repo = await stampedRepo();
+    const bff = join(repo, "dist/data/bff/index.js");
+    await utimes(bff, builtAt, builtAt);
+    await writeBenchBuildStamp(repo, "source-a");
+
+    await writeFile(bff, "export {y}");
+    await utimes(bff, builtAt, builtAt);
+
+    await expect(assertBenchBuild(repo, "source-a")).rejects.toThrow(
+      "Run without --skip-build",
+    );
+  });
+
+  it("refuses a dist/ with a file added since", async () => {
+    const repo = await stampedRepo();
+
+    await writeFile(join(repo, "dist/chunk-x.js"), "export {};");
+
+    await expect(assertBenchBuild(repo, "source-a")).rejects.toThrow(
+      "Run without --skip-build",
+    );
+  });
+
+  it("refuses a dist/ with a file removed since", async () => {
+    const repo = await stampedRepo();
+
+    await rm(join(repo, "dist/ui/index.css"));
+
+    await expect(assertBenchBuild(repo, "source-a")).rejects.toThrow(
+      "Run without --skip-build",
+    );
+  });
+
+  it("refuses a stamp written before it recorded every file", async () => {
+    const repo = await stampedRepo();
+    // The earlier stamp: only dist/ui/index.js, as it is on disk now.
+    const { mtimeMs, size } = await stat(indexJs(repo));
+    await writeFile(
+      join(repo, "node_modules/.cache/studio-bench/build-stamp.json"),
+      JSON.stringify({ mtimeMs, size, source: "source-a" }),
+    );
+
+    await expect(assertBenchBuild(repo, "source-a")).rejects.toThrow(
+      "Run without --skip-build",
+    );
+  });
+
+  // Reading a named pipe waits for a writer, so it must not be read.
+  it.skipIf(process.platform === "win32")(
+    "refuses a dist/ holding a named pipe without waiting on it",
+    async () => {
+      const repo = await stampedRepo();
+      const pipe = join(repo, "dist/pipe");
+      execFileSync("mkfifo", [pipe]);
+
+      const result = await Promise.race([
+        assertBenchBuild(repo, "source-a").then(
+          () => "accepted",
+          (error: Error) => error.message,
+        ),
+        new Promise<string>((done) => setTimeout(done, 2000, "still waiting")),
+      ]);
+      // Release a read that is still waiting, so the test ends either way.
+      await open(pipe, constants.O_WRONLY | constants.O_NONBLOCK).then(
+        (file) => file.close(),
+        () => {},
+      );
+
+      expect(result).toContain("Run without --skip-build");
+    },
+  );
 });
 
 describe("captureBuildSourceState", () => {
