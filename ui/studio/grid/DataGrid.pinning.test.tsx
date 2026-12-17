@@ -237,6 +237,16 @@ describe("DataGrid pinning", () => {
     });
 
     expect(getCell(0, "id").className).toContain("sticky");
+    // A pinned cell in a selected range shows the selection tint: its own
+    // pinned background and hover tint are more specific and would win.
+    expect(getCell(0, "id").dataset.selected).toBe("true");
+    expect(getCell(0, "id").className).toContain("!bg-table-cell-selected");
+    expect(getCell(0, "id").className).not.toContain(
+      "group-odd:!bg-table-cell-odd",
+    );
+    expect(getCell(0, "id").className).not.toContain(
+      "group-hover:!bg-table-row-hover",
+    );
 
     cleanup();
   });

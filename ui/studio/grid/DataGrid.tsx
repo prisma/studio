@@ -2979,7 +2979,17 @@ export function DataGrid(props: DataGridProps) {
       cell.getContext(),
     ) as GridCellRender;
     const isRowSelected = row.getIsSelected();
+    const columnIndex = columnIndexById.get(cell.column.id);
+    const isSelected =
+      selectionRange != null &&
+      columnIndex != null &&
+      isCellInRange({
+        columnIndex,
+        range: selectionRange,
+        rowIndex,
+      });
     const pinningStyles = getColumnPinningStyles(cell.column, "cell", {
+      isCellSelected: isSelected,
       isRowSelected,
     });
     const cellAnimation =
@@ -3000,16 +3010,7 @@ export function DataGrid(props: DataGridProps) {
         : null),
     } as CSSProperties;
     const isRowSelectorCell = cell.column.id === ROW_SELECTOR_COLUMN_ID;
-    const columnIndex = columnIndexById.get(cell.column.id);
     const visualRowIndex = rowIndex + focusRowIndexOffset;
-    const isSelected =
-      selectionRange != null &&
-      columnIndex != null &&
-      isCellInRange({
-        columnIndex,
-        range: selectionRange,
-        rowIndex,
-      });
     const isFocused =
       focusedCell?.rowIndex === visualRowIndex &&
       focusedCell.columnId === cell.column.id;

@@ -23,7 +23,9 @@
  *   0.5), so the two states differ by hue even where their lightness is
  *   close.
  * - Hovered vs unselected row: a smaller gap than selected vs unselected, so
- *   the passing hover never outshines a lasting selection.
+ *   the passing hover never outshines a lasting selection. Selected vs
+ *   hovered: a gap of at least 1.2, mostly hue, so the two never collapse
+ *   into one fill.
  * - Text in the muted colour (`--muted-foreground`, used for "(empty
  *   string)" and column defaults) on the selected fill: at least 4.5:1, the
  *   WCAG AA minimum for normal text.
@@ -306,8 +308,11 @@ describe.each<View>(["table", "sql"])("selection in the %s view", (view) => {
       expect(hue(selected)).toBeGreaterThanOrEqual(180);
       expect(hue(selected)).toBeLessThanOrEqual(240);
       expect(chroma(hovered)).toBeLessThan(0.5);
-      // The passing hover never outshines a lasting selection.
+      // The passing hover never outshines a lasting selection, and the two
+      // fills never collapse into one. They are close in lightness, so most
+      // of this gap is hue.
       expect(gap(hovered, plain)).toBeLessThan(gap(selected, plain));
+      expect(gap(selected, hovered)).toBeGreaterThanOrEqual(1.2);
       expect(contrast(mutedText, selected)).toBeGreaterThanOrEqual(4.5);
 
       // Hovering the selected row keeps its selected fill in every cell,
@@ -334,6 +339,7 @@ describe.each<View>(["table", "sql"])("selection in the %s view", (view) => {
       async () => {
         const page = await openGrid(scheme, view);
         const rangeCell = cell(page, PLAIN_ROW, COLUMN);
+        const pinnedRangeCell = cell(page, PLAIN_ROW, PINNED_COLUMN);
 
         // Select a row first, to read the row fill, then a cell range, which
         // replaces the row selection.
@@ -347,9 +353,10 @@ describe.each<View>(["table", "sql"])("selection in the %s view", (view) => {
           cell(page, SELECTED_ROW, COLUMN),
         );
 
-        // Focus the range's first cell without opening its editor, then
-        // Shift-click the last one.
-        await moveTo(page, cell(page, PLAIN_ROW - 1, "regions"));
+        // Focus the range's first cell, in the pinned column, without opening
+        // its editor, then Shift-click the last one. The range covers the
+        // pinned column and the columns up to COLUMN.
+        await moveTo(page, cell(page, PLAIN_ROW - 1, PINNED_COLUMN));
         await page.mouse.down();
         await page.mouse.up();
         await moveTo(page, cell(page, PLAIN_ROW + 1, COLUMN));
@@ -361,11 +368,24 @@ describe.each<View>(["table", "sql"])("selection in the %s view", (view) => {
           .poll(() => rangeCell.getAttribute("data-selected"))
           .toBe("true");
 
+        await expect
+          .poll(() => pinnedRangeCell.getAttribute("data-selected"))
+          .toBe("true");
+
         await page.mouse.move(5, 5, { steps: 12 });
         await settled(rangeCell);
+        await settled(pinnedRangeCell);
         await screenshot(page, `cell-selection-${view}-${scheme}`);
 
         expect(await paintedFill(page, rangeCell)).toEqual(rowFill);
+        expect(await paintedFill(page, pinnedRangeCell)).toEqual(rowFill);
+
+        // Under the pointer the range keeps its tint, pinned cell included.
+        await moveTo(page, rangeCell);
+        await settled(rangeCell);
+        await settled(pinnedRangeCell);
+        expect(await paintedFill(page, rangeCell)).toEqual(rowFill);
+        expect(await paintedFill(page, pinnedRangeCell)).toEqual(rowFill);
       },
     );
   });
