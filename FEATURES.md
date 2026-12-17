@@ -527,7 +527,7 @@ Matching substrings are highlighted in the grid, and timeout errors explain that
 The SQL view uses a full CodeMirror editor with dialect-aware syntax highlighting and schema-aware autocomplete for schemas, tables, and columns, alongside SQL keywords and types.
 A new SQL tab opens empty with a `Write SQL...` placeholder and the cursor ready, so it shows no lint error before you type, and Run SQL stays disabled until there is a query to run. A saved draft from an earlier visit is restored instead.
 Highlighting uses Prisma brand colours (cyan keywords, yellow strings, red literals, indigo types and built-ins) through per-theme `--code-*` tokens, so code stays legible in both light and dark mode.
-Autocomplete is built from live introspection metadata, so suggestions track the current database structure without manual refresh workflows.
+Autocomplete is built from live introspection metadata, so suggestions track the current database structure without manual refresh workflows. Each suggestion names its kind with an icon and a word, as described in SQL Autocomplete Kinds and Column Types.
 The active schema selector is also used as the default SQL namespace, so unqualified queries like `select * from order_items` run and lint against the selected schema instead of always resolving through `public`.
 PostgreSQL, MySQL, and SQLite linting runs asynchronously through guarded parse/plan `EXPLAIN` paths and shows inline diagnostics while preserving the normal run/cancel query flow.
 Diagnostics underline the offending name (for example the missing table, also when its schema qualifier is quoted), comment markers inside quoted names and strings are not read as comments, and comments are never flagged, so a query that starts with a `--` note lints the same as one without it.
@@ -598,6 +598,11 @@ Native PostgreSQL arrays can be edited from JSON-style array values and are alwa
 PostgreSQL user-defined enum arrays also persist through that same staged-edit flow, with schema-qualified casts emitted in a form PostgreSQL accepts for `enum[]` writes.
 SQLite columns with date-like declared types (`date`, `datetime`, `timestamp`) are edited as text and stored as-is despite their NUMERIC affinity, matching how SQLite itself stores date strings.
 Numeric editing never writes `NaN`: input is only coerced to a number when it actually parses as one, and non-numeric text is passed through so SQLite NUMERIC-affinity columns keep it as text while stricter databases reject it with a clear error.
+
+## Picking Enum Values From The Keyboard
+
+Enum cells (PostgreSQL enum types and MySQL `enum` columns) can be edited without the mouse. When the editor opens, focus is on the cell's current value (or on the first choice when none matches it, as in an untouched insert-row cell of a nullable column without a default); the arrow keys (and `Home`/`End`) move between the values, wrapping at either end, including `(NULL)` and the insert row's `(default value)` choice, and pick the value they land on.
+`Enter` stages the picked value and returns focus to the grid, `Tab` stages it and moves on to the next cell, and `Escape` closes the editor without changing anything, the same as in every other cell editor.
 
 ## Multi-Line Text Editing
 
