@@ -42,6 +42,11 @@ const ROW_COUNT = 120;
 
 let baseUrl = process.env.STUDIO_E2E_URL ?? "";
 const table = ownTable((sql) => runSql(sql), `infinite_footer_e2e_${SUFFIX}`);
+/** A table whose row count ("2,600 rows") is wide enough to leave the card. */
+const wideTable = ownTable(
+  (sql) => runSql(sql),
+  `infinite_footer_wide_e2e_${SUFFIX}`,
+);
 let demo: RunningDemo | undefined;
 let browser: Browser;
 let context: BrowserContext | undefined;
@@ -65,6 +70,18 @@ const rowCountTooltip = (): Locator =>
   page.getByRole("tooltip").filter({ hasText: /^120 rows$/ });
 const isRowCountFocused = (): Promise<boolean> =>
   rowCountLabel().evaluate((el) => el === document.activeElement);
+/**
+ * How far the footer's ancestors are scrolled sideways, added up. Focusing an
+ * element outside a clipped box scrolls that box, which shifts the card.
+ */
+const footerScrollLeft = (): Promise<number> =>
+  rowCountLabel().evaluate((el) => {
+    let total = 0;
+    for (let node = el.parentElement; node; node = node.parentElement) {
+      total += node.scrollLeft;
+    }
+    return total + (document.scrollingElement?.scrollLeft ?? 0);
+  });
 /** Whether the row count is cut short with an ellipsis. */
 const isRowCountTruncated = (): Promise<boolean> =>
   rowCountLabel().evaluate((el) => el.scrollWidth > el.clientWidth);
@@ -104,13 +121,18 @@ async function runSql<Row = Record<string, unknown>>(
   return rows;
 }
 
-async function openTable(width = 1440, options: { hasTouch?: boolean } = {}) {
+async function openTable(
+  width = 1440,
+  options: { hasTouch?: boolean; tableName?: string } = {},
+) {
   context = await browser.newContext({
     hasTouch: options.hasTouch ?? false,
     viewport: { height: 900, width },
   });
   page = await context.newPage();
-  await page.goto(`${baseUrl}/#table=${table.name}&schema=public&view=table`);
+  await page.goto(
+    `${baseUrl}/#table=${options.tableName ?? table.name}&schema=public&view=table`,
+  );
   await cell(0, "n").waitFor();
 }
 
@@ -152,11 +174,16 @@ beforeAll(async () => {
   await runSql(
     `insert into public.${table.name} select i from generate_series(1, ${ROW_COUNT}) as i`,
   );
+  await wideTable.create("n integer primary key");
+  await runSql(
+    `insert into public.${wideTable.name} select i from generate_series(1, 2600) as i`,
+  );
 }, DEMO_START_TIMEOUT_MS + 30_000);
 
 afterAll(async () => {
   await browser?.close();
   await table.drop();
+  await wideTable.drop();
   demo?.stop();
 });
 
@@ -455,6 +482,45 @@ describe("the table footer with infinite scroll", () => {
         infiniteScrollSwitch().getAttribute("aria-checked"),
       ).resolves.toBe("true");
     });
+  });
+
+  it("adds no Tab stop for a row count with no visible text in a 600px window", async () => {
+    await openTable(600, { tableName: wideTable.name });
+    // The wrapped page controls leave the row count no room: it is squeezed
+    // to its padding, so none of its text is visible.
+    await expect.poll(isRowCountTruncated).toBe(true);
+    await expect(
+      rowCountLabel().evaluate((el) => {
+        const style = getComputedStyle(el);
+        return (
+          el.clientWidth -
+          parseFloat(style.paddingLeft) -
+          parseFloat(style.paddingRight)
+        );
+      }),
+    ).resolves.toBeLessThan(1);
+
+    await page.getByRole("button", { name: "Go to last page" }).focus();
+    await page.keyboard.press("Tab");
+    await expect(footerScrollLeft()).resolves.toBe(0);
+    await expect(isRowCountFocused()).resolves.toBe(false);
+    await expect(rowCountLabel().getAttribute("tabindex")).resolves.toBeNull();
+  });
+
+  it("does not scroll the footer when Tab leaves the switch in a 375px window", async () => {
+    await openTable(375, { tableName: wideTable.name });
+    await infiniteScrollSwitch().click();
+    await expect.poll(() => pageControls().count()).toBe(0);
+    const switchBox = await infiniteScrollSwitch().boundingBox();
+
+    await infiniteScrollSwitch().focus();
+    await page.keyboard.press("Tab");
+    await expect(footerScrollLeft()).resolves.toBe(0);
+    await expect(isRowCountFocused()).resolves.toBe(false);
+    // The switch is still where it was, fully in view.
+    await expect(infiniteScrollSwitch().boundingBox()).resolves.toEqual(
+      switchBox,
+    );
   });
 
   it("adds no Tab stop while the whole row count fits", async () => {

@@ -31,7 +31,6 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@/ui/components/ui/tooltip";
-import { useIsTruncated } from "@/ui/hooks/use-is-truncated";
 import { cn } from "@/ui/lib/utils";
 
 import { HEADER_TOOLTIP_TRIGGER_ATTRIBUTE } from "./header-tooltip-trigger";
@@ -487,30 +486,31 @@ export function DataGridPagination(props: DataGridPaginationProps) {
  * The footer's row count. When the footer is too narrow for it, it ends in an
  * ellipsis and becomes a Tab stop with a tooltip that shows the full count on
  * hover, keyboard focus or a tap. While the whole count fits, it is plain text
- * and adds nothing to the Tab order.
+ * and adds nothing to the Tab order; so does a count with no readable text
+ * left (see `useRowCountTooltip`).
  */
 function RowCount(props: { label: string }) {
   const { label } = props;
-  const [ref, isTruncated] = useIsTruncated<HTMLSpanElement>(label);
+  const [ref, hasTooltip] = useRowCountTooltip(label);
   // Controlled, so the tooltip closes when the count fits again and a tap
   // can open it (Radix opens tooltips only on hover and keyboard focus).
   const [isOpen, setIsOpen] = useState(false);
 
   useEffect(() => {
-    if (!isTruncated) {
+    if (!hasTooltip) {
       setIsOpen(false);
     }
-  }, [isTruncated]);
+  }, [hasTooltip]);
 
   return (
     <TooltipProvider delayDuration={300}>
       <Tooltip
-        open={isTruncated && isOpen}
-        onOpenChange={(open) => setIsOpen(open && isTruncated)}
+        open={hasTooltip && isOpen}
+        onOpenChange={(open) => setIsOpen(open && hasTooltip)}
       >
         <TooltipTrigger asChild>
           {/* Plain text, not a button: it has no action. It is focusable only
-              while it is cut short, so keyboard users can open its tooltip
+              while it has a tooltip, so keyboard users can open it
               (see Architecture/non-standard-ui.md). Its click handler only
               lets a tap open the tooltip; keyboard focus already opens it. */}
           {/* eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions */}
@@ -522,7 +522,7 @@ function RowCount(props: { label: string }) {
             // does for the header's tooltips.
             {...{ [HEADER_TOOLTIP_TRIGGER_ATTRIBUTE]: "" }}
             onClick={(event) => {
-              if (!isTruncated) {
+              if (!hasTooltip) {
                 return;
               }
 
@@ -533,7 +533,7 @@ function RowCount(props: { label: string }) {
               setIsOpen(true);
             }}
             // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
-            tabIndex={isTruncated ? 0 : undefined}
+            tabIndex={hasTooltip ? 0 : undefined}
           >
             {label}
           </span>
@@ -544,6 +544,130 @@ function RowCount(props: { label: string }) {
       </Tooltip>
     </TooltipProvider>
   );
+}
+
+/**
+ * Tracks whether the row count gets a tooltip and a Tab stop: only while it is
+ * cut short and still readable, that is, while at least one digit and the
+ * ellipsis show, and while it lies wholly inside every box that clips it.
+ *
+ * A narrow footer can squeeze the count to its padding, or push it past the
+ * card's edge. A Tab stop there would land on nothing readable, open no
+ * tooltip, and make the browser scroll the clipping box to bring it into
+ * view, shifting the card. The same scroll would happen for a count only
+ * partly inside a clipping box, so that one gets no Tab stop either.
+ *
+ * It measures again when the count, its footer or a clipping box is resized,
+ * when the window is resized (which zooming does too), and when `label`
+ * changes. Returns a callback ref for the count and whether it has a tooltip.
+ */
+function useRowCountTooltip(
+  label: string,
+): [(node: HTMLSpanElement | null) => void, boolean] {
+  const [node, setNode] = useState<HTMLSpanElement | null>(null);
+  const [hasTooltip, setHasTooltip] = useState(false);
+
+  useEffect(() => {
+    if (!node) {
+      setHasTooltip(false);
+      return;
+    }
+
+    const clippingBoxes: HTMLElement[] = [];
+
+    for (
+      let ancestor = node.parentElement;
+      ancestor;
+      ancestor = ancestor.parentElement
+    ) {
+      if (getComputedStyle(ancestor).overflowX !== "visible") {
+        clippingBoxes.push(ancestor);
+      }
+    }
+
+    const measure = () => {
+      setHasTooltip(isRowCountReadablyTruncated(node, clippingBoxes));
+    };
+
+    measure();
+    window.addEventListener("resize", measure);
+
+    if (typeof ResizeObserver === "undefined") {
+      return () => {
+        window.removeEventListener("resize", measure);
+      };
+    }
+
+    const observer = new ResizeObserver(measure);
+
+    for (const element of [node, node.parentElement, ...clippingBoxes]) {
+      if (element) {
+        observer.observe(element);
+      }
+    }
+
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [node, label]);
+
+  return [setNode, hasTooltip];
+}
+
+function isRowCountReadablyTruncated(
+  node: HTMLElement,
+  clippingBoxes: HTMLElement[],
+): boolean {
+  if (node.scrollWidth <= node.clientWidth) {
+    return false;
+  }
+
+  const style = getComputedStyle(node);
+  const box = node.getBoundingClientRect();
+  // Half a pixel of slack for sub-pixel layout.
+  const isInsideClippingBoxes = clippingBoxes.every((clippingBox) => {
+    const clip = clippingBox.getBoundingClientRect();
+    const left = clip.left + clippingBox.clientLeft;
+
+    return (
+      box.left >= left - 0.5 &&
+      box.right <= left + clippingBox.clientWidth + 0.5
+    );
+  });
+
+  if (!isInsideClippingBoxes) {
+    return false;
+  }
+
+  const textWidth =
+    node.clientWidth -
+    parseFloat(style.paddingLeft) -
+    parseFloat(style.paddingRight);
+
+  return textWidth >= getReadableWidth(style);
+}
+
+let measuringContext: CanvasRenderingContext2D | null | undefined;
+
+/**
+ * The width of one digit and an ellipsis in the count's font: the least that
+ * still shows part of the number. Falls back to 1.5em where text can't be
+ * measured.
+ */
+function getReadableWidth(style: CSSStyleDeclaration): number {
+  if (measuringContext === undefined) {
+    measuringContext = document.createElement("canvas").getContext("2d");
+  }
+
+  // Some engines leave the `font` shorthand of a computed style empty.
+  if (!measuringContext || !style.font) {
+    return parseFloat(style.fontSize) * 1.5;
+  }
+
+  measuringContext.font = style.font;
+
+  return measuringContext.measureText("0\u2026").width;
 }
 
 function getRowCountLabel(
