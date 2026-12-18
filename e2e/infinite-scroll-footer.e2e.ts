@@ -500,6 +500,27 @@ describe("the table footer with infinite scroll", () => {
         .toBeNull();
     });
 
+    it("shows its tooltip again when a focused count that fit is cut short again", async () => {
+      await openTable(420);
+      await turnOnInfiniteScroll();
+      await page.keyboard.press("Tab");
+      await expect.poll(() => rowCountTooltip().isVisible()).toBe(true);
+
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await expect.poll(() => rowCountTooltip().count()).toBe(0);
+
+      await page.setViewportSize({ width: 420, height: 800 });
+      await expect.poll(isRowCountTruncated).toBe(true);
+      await expect(isRowCountFocused()).resolves.toBe(true);
+      await expect.poll(() => rowCountTooltip().isVisible()).toBe(true);
+
+      // Escape still closes it, and it stays closed while nothing changes.
+      await page.keyboard.press("Escape");
+      await expect.poll(() => rowCountTooltip().count()).toBe(0);
+      await page.waitForTimeout(300);
+      await expect(rowCountTooltip().count()).resolves.toBe(0);
+    });
+
     it("keeps focus when the window is resized while another app has focus", async () => {
       await openTable(420);
       await turnOnInfiniteScroll();

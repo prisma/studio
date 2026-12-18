@@ -507,6 +507,15 @@ function RowCount(props: { label: string }) {
     }
   }, [hasTooltip]);
 
+  // A focused count that fit and is cut short again gets its tooltip back, as
+  // focus would give it; no focus event fires, so Radix doesn't open it. It
+  // runs only when one of these changes, so Escape still keeps it closed.
+  useEffect(() => {
+    if (hasTooltip && isFocused && document.hasFocus()) {
+      setIsOpen(true);
+    }
+  }, [hasTooltip, isFocused]);
+
   return (
     <TooltipProvider delayDuration={300}>
       <Tooltip
