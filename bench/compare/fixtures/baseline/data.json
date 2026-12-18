@@ -1,0 +1,91 @@
+{
+  "schemaVersion": 1,
+  "suite": "data",
+  "target": {
+    "kind": "local",
+    "label": "PostgreSQL service container"
+  },
+  "studio": {
+    "version": "0.38.0",
+    "commit": "1111111aaaaaaa"
+  },
+  "environment": {
+    "os": "Linux 6.11",
+    "cpuModel": "AMD EPYC 7763 64-Core Processor",
+    "cpuCount": 4,
+    "memoryMb": 16000,
+    "node": "24.13.0",
+    "postgres": "17.7",
+    "ci": true,
+    "runner": "github_actions"
+  },
+  "datasets": [
+    {
+      "name": "example",
+      "rows": 100000
+    }
+  ],
+  "startedAt": "2026-12-15T10:00:00.000Z",
+  "config": {
+    "warmupRuns": 2,
+    "measuredRuns": 5
+  },
+  "metrics": [
+    {
+      "id": "data.page.first",
+      "scenario": "First page, 25 rows",
+      "unit": "ms",
+      "kind": "timing",
+      "median": 12.4,
+      "p95": 15.1,
+      "min": 12.1,
+      "max": 15.1,
+      "details": {
+        "planNodeTypes": ["Index Scan", "Limit"]
+      }
+    },
+    {
+      "id": "data.page.deep",
+      "scenario": "Page 2,000, 25 rows",
+      "unit": "ms",
+      "kind": "timing",
+      "median": 48.0,
+      "p95": 55.2,
+      "min": 47.2,
+      "max": 55.2,
+      "details": {
+        "planNodeTypes": ["Limit", "Seq Scan"]
+      }
+    },
+    {
+      "id": "data.sidebar.introspect",
+      "scenario": "Introspection",
+      "unit": "ms",
+      "kind": "timing",
+      "median": 0.6,
+      "p95": 0.9,
+      "min": 0.5,
+      "max": 0.9
+    },
+    {
+      "id": "data.page.first.rows",
+      "scenario": "First page, 25 rows",
+      "unit": "count",
+      "kind": "deterministic",
+      "median": 25,
+      "p95": 25,
+      "min": 25,
+      "max": 25
+    },
+    {
+      "id": "data.page.first.bytes",
+      "scenario": "First page, 25 rows",
+      "unit": "bytes",
+      "kind": "deterministic",
+      "median": 18234,
+      "p95": 18234,
+      "min": 18234,
+      "max": 18234
+    }
+  ]
+}

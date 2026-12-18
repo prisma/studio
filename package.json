@@ -152,7 +152,8 @@
     }
   },
   "scripts": {
-    "bench": "pnpm bench:data",
+    "bench": "sh -c 'pnpm bench:data \"$@\" && pnpm bench:ui \"$@\"' bench",
+    "bench:compare": "node bench/compare/cli.ts",
     "bench:data": "pnpm bench:install && bun bench/data/run.ts",
     "bench:install": "pnpm --dir bench install --frozen-lockfile",
     "bench:ui": "pnpm bench:install && bun bench/ui/run.ts",

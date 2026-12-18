@@ -1,0 +1,231 @@
+# Runs the query and browser benchmarks on every pull request and every push
+# to main, compares the results with the baselines committed in
+# bench/baselines/, and writes the comparison to the job summary. It only
+# reports: a flagged regression never fails the job. See "CI reporting job" in
+# Architecture/benchmark.md.
+#
+# Security: this runs on `pull_request` (never `pull_request_target`), uses no
+# secrets and only reads the repository, so fork PRs get the same read-only
+# token. The database is a throwaway service container whose password is not a
+# secret; a step still checks that it never reaches the uploaded artifact.
+name: bench
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+# A new push to a PR cancels that PR's older run. On main every commit gets its
+# own group, so no run is cancelled or skipped and each keeps its results.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  bench:
+    name: bench (report only)
+    # A fixed Ubuntu release, not ubuntu-latest, so moving to the next release
+    # doesn't show up as a change in the timings. The image still gets weekly
+    # updates; the summary warns when the CPU differs from the baseline's.
+    runs-on: ubuntu-24.04
+    # Above the steps' own limits below, so a hung step fails on its own and
+    # the summary and upload still run: a job that times out runs no step.
+    timeout-minutes: 35
+    services:
+      # Real PostgreSQL, pinned by digest because the `17` tag is rebuilt in place.
+      postgres:
+        image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+        env:
+          POSTGRES_USER: bench
+          POSTGRES_PASSWORD: studio-bench-ci-only
+          POSTGRES_DB: bench
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U bench -d bench"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      DB_PASSWORD: studio-bench-ci-only
+    steps:
+      # On a PR, HEAD is the merge commit and HEAD^1 the base branch, whose
+      # baseline the PR is compared with.
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
+
+      # No dependency cache: this job's pnpm store also holds the benchmark's
+      # own packages, which the other workflows don't need.
+      - name: Setup Node
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: .node-version
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # The benchmark runs under Bun: it imports Studio's adapter source. Bun
+      # comes from npm at a fixed version (npm never changes a published
+      # version), because the repository's allow-list has no Bun action.
+      - name: Install Bun
+        run: |
+          npm install --global --no-fund --no-audit bun@1.4.5
+          bun --version
+
+      # The benchmark's heavy dependencies (DuckDB, embedded-postgres) live in
+      # bench/package.json, outside the default `pnpm install`.
+      - name: Install the benchmark dependencies
+        run: pnpm bench:install
+
+      # The browser benchmark and its Chromium tests use Playwright's Chromium,
+      # at the version the root package's Playwright pins. --with-deps also
+      # installs the system libraries it needs on Ubuntu.
+      - name: Install Chromium
+        run: pnpm exec playwright install --with-deps chromium
+
+      # A PR is compared with its base branch's baseline, so a PR that edits
+      # bench/baselines/ can't hide its own change. A run on main uses its own.
+      - name: Pick the baseline
+        env:
+          BASELINE_REF: ${{ github.event_name == 'pull_request' && 'HEAD^1' || 'HEAD' }}
+        run: |
+          mkdir -p bench-comparison/baseline
+          if git cat-file -e "$BASELINE_REF:bench/baselines" 2>/dev/null; then
+            git archive "$BASELINE_REF" bench/baselines | tar -x --strip-components=2 -C bench-comparison/baseline
+          fi
+          ls bench-comparison/baseline
+
+      # The harness only touches a database whose comment marks it disposable.
+      - name: Create the benchmark database
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: >-
+          docker exec "$POSTGRES_CONTAINER" psql -U bench -d bench
+          -c "create database studio_bench"
+          -c "comment on database studio_bench is 'prisma-studio-bench: disposable'"
+
+      # The benchmark's real-server tests: the database guard, seeding and its
+      # refusals, Ctrl-C cleanup and a full query benchmark at scale 0.01, plus
+      # the browser probe's checks in Chromium. Each real-server file starts its
+      # own throwaway server from the embedded-postgres binaries, so this step
+      # uses neither the service container nor STUDIO_BENCH_DATABASE_URL: don't
+      # set it here, not even empty. They skip in `pnpm test`, which doesn't
+      # install the bench package or Chromium, so they run only here. The heavy
+      # tests (STUDIO_INCLUDE_HEAVY_LOCAL_TESTS) stay off: they build Studio
+      # again, and the browser benchmark below runs every scenario anyway.
+      # These check correctness, not timings, so a failure fails the job. Some
+      # run Studio's code, so a pull request can make them fail; the
+      # benchmarks below still run, so the summary shows what changed.
+      - name: Run the benchmark's real-server tests
+        id: tests
+        timeout-minutes: 5
+        run: pnpm vitest run --project bench
+
+      # Scale 0.01 is the CI size of every dataset. The URL reaches the harness
+      # only through the environment. Its password is public (it is in this
+      # file), but the check below would catch the harness writing it out.
+      - name: Run the data benchmark
+        id: data
+        if: ${{ !cancelled() && (steps.tests.outcome == 'success' || steps.tests.outcome == 'failure') }}
+        timeout-minutes: 5
+        env:
+          STUDIO_BENCH_DATABASE_URL: postgres://bench:${{ env.DB_PASSWORD }}@127.0.0.1:5432/studio_bench
+        run: pnpm bench:data --scale 0.01
+
+      # Builds Studio for production, as the publish workflow does, and measures
+      # it in headless Chromium on the same database. It also runs when the
+      # data benchmark failed, so one broken suite doesn't hide the other.
+      # `bench:ui` exits with 1 when a scenario failed, after writing its
+      # results: like a failed query scenario, that shows as failed in the
+      # summary and doesn't fail the step. Anything else does: another exit
+      # status, or exit 1 with no failed scenario in the results.
+      # It takes 8.5 to 11 minutes.
+      - name: Run the browser benchmark
+        if: ${{ !cancelled() && (steps.data.outcome == 'success' || steps.data.outcome == 'failure') }}
+        timeout-minutes: 20
+        env:
+          STUDIO_BENCH_DATABASE_URL: postgres://bench:${{ env.DB_PASSWORD }}@127.0.0.1:5432/studio_bench
+        run: |
+          status=0
+          pnpm bench:ui --scale 0.01 || status=$?
+          results=$(ls -t bench-results/ui-*.json 2> /dev/null | head -n 1)
+          if [ "$status" -eq 1 ] && [ -n "$results" ] && jq -e 'any(.metrics[]; .error)' "$results" > /dev/null; then
+            echo "A browser scenario failed. The job summary lists it."
+            exit 0
+          fi
+          exit "$status"
+
+      # Runs before the results reach the job summary or the artifact, also
+      # after a failed benchmark. Symbolic links are refused because the upload
+      # follows them.
+      - name: Check the results carry no credentials
+        id: credentials
+        if: ${{ !cancelled() }}
+        run: |
+          if [ ! -d bench-results ]; then
+            echo "No results to check."
+            exit 0
+          fi
+          if [ -n "$(find bench-results -type l)" ]; then
+            echo "::error::bench-results contains a symbolic link, so nothing is printed or uploaded."
+            exit 1
+          fi
+          status=0
+          grep -rlF -- "$DB_PASSWORD" bench-results || status=$?
+          case "$status" in
+            0) echo "::error::A results file contains the database password, so nothing is printed or uploaded."; exit 1 ;;
+            1) echo "No credentials in the results." ;;
+            *) echo "::error::Could not scan the results (grep exit $status)."; exit 1 ;;
+          esac
+
+      # The candidate to commit as the next baseline: the same results without
+      # `samples` and with only `details.planNodeTypes` left of `details`
+      # (queries, EXPLAIN output), so the committed file stays small.
+      - name: Prepare baseline candidates
+        if: ${{ !cancelled() && steps.credentials.outcome == 'success' && hashFiles('bench-results/*.json') != '' }}
+        run: |
+          mkdir -p bench-comparison/baseline-candidate
+          for file in bench-results/*.json; do
+            suite=$(jq -r .suite "$file")
+            if ! [[ "$suite" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]; then
+              echo "::error::$file has an invalid suite name."
+              exit 1
+            fi
+            jq '.metrics |= map(del(.samples) | if .details.planNodeTypes then .details = {planNodeTypes: .details.planNodeTypes} else del(.details) end)' "$file" > "bench-comparison/baseline-candidate/$suite.json"
+          done
+
+      # Also runs after a failed benchmark that still wrote results, so failed
+      # scenarios show up in the summary.
+      - name: Compare with the baseline
+        id: compare
+        if: ${{ !cancelled() && steps.credentials.outcome == 'success' && hashFiles('bench-results/*.json') != '' }}
+        run: >-
+          pnpm --silent bench:compare
+          --baseline bench-comparison/baseline
+          --current bench-results
+          --markdown bench-comparison/summary.md
+          --json bench-comparison/comparison.json
+
+      - name: Publish the job summary
+        if: ${{ !cancelled() && steps.compare.outcome == 'success' }}
+        run: cat bench-comparison/summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload results
+        if: ${{ !cancelled() && steps.credentials.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bench-results-${{ github.event.pull_request.number && format('pr{0}', github.event.pull_request.number) || 'main' }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            bench-results/
+            bench-comparison/
+          retention-days: 90
+          if-no-files-found: warn

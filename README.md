@@ -655,7 +655,9 @@ Revert to the published npm packages with `pnpm streams:use-npm`.
 - `pnpm demo:ppg:build` - bundle the demo server with `bun build`
 - `pnpm demo:ppg:bundle` - build and run the bundled demo server
 - `pnpm build:deploy` - build a self-contained Compute-ready demo artifact in `deploy/`
+- `pnpm bench` - run both benchmarks, `bench:data` and then `bench:ui`, with the same flags (`--scale 0.01` for a quick run; see `Architecture/benchmark.md`)
 - `pnpm bench:data` - time the queries Studio sends against a throwaway PostgreSQL server (`--scale 0.01` for a quick run; see `Architecture/benchmark.md`)
+- `pnpm bench:ui` - measure Studio's production build in headless Chromium against a throwaway PostgreSQL server (needs `pnpm exec playwright install chromium` once; see `Architecture/benchmark.md`)
 - `pnpm build` - build distributable package with `tsup`
 - `pnpm check:exports` - validate package export map/types
 - `pnpm streams:use-local` - build and install the sibling local Streams package without touching `pnpm-lock.yaml`
@@ -706,6 +708,15 @@ fix warnings, lower `LINT_MAX_WARNINGS` in the workflow in the same PR.
 A new push to a PR cancels that PR's older run. The workflow needs no secrets and
 only reads the repository. The browser e2e suite (`pnpm test:e2e`) does not run in
 CI yet; run it locally for browser behaviour changes.
+
+`.github/workflows/bench.yml` runs the query and browser benchmarks on the same
+triggers. It compares the query benchmark with the baseline in
+`bench/baselines/`, and reports the browser benchmark without a comparison for
+now (PRS-2017). Its `bench (report only)` check writes the comparison to the job
+summary and never fails because of what it flags; see
+[Architecture/benchmark.md](Architecture/benchmark.md). It also runs the
+benchmark's real-server and Chromium tests, which the `ci` workflow doesn't
+install, and fails when one fails.
 
 ## Compute Preview Deploys
 
