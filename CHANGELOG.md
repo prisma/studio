@@ -1,5 +1,14 @@
 # @prisma/studio-core
 
+## 0.39.1
+
+### Patch Changes
+
+- 7af2680: Edit enum cells from the keyboard. In the enum cell editor the arrow keys did nothing and Enter closed the editor without picking the focused value, so changing an enum needed the mouse. Now focus starts on the cell's current value, the arrow keys (and Home/End) move between the values and pick the one they land on, and Enter stages it, the same as in other cell editors. Escape still closes without changing anything. This covers PostgreSQL enum types and MySQL `enum` columns.
+- b712e12: With infinite scroll on, the table footer no longer shows page controls. It used to keep the page arrows, the page number with "of N", and the rows-per-page menu, all disabled, even after every row had loaded. Now it shows only the infinite scroll switch and the row count, and the page controls come back when infinite scroll is turned off. In a wide window the switch now sits before the page controls, so it stays in place when you toggle it. In a narrow window, where the footer wraps onto two lines, the page controls stay on the top line and the switch and row count on the bottom line, so the switch stays in place there too.
+- e0aef94: Show selection in the data grid as a quiet cyan tint instead of a grey band. Selected rows and selected cell ranges now share the same light tint of Prisma's cyan in light and dark mode, and the row under the pointer gets a fainter neutral grey than before, so a passing hover never looks stronger than a selection. Selected cells previously used a grey fill of their own, and cells of a pinned column inside a selected range showed no selection fill at all; they now show the tint too.
+- f58f871: Show what each SQL autocomplete suggestion is. Suggestions used CodeMirror's letter glyphs, and tables, schemas and SQL types all showed the same `𝑡`, so a table such as `incidents` looked like the type `decimal`. Each suggestion now has a lucide icon for its kind and names it on the right (`Keyword`, `SQL type`, `Schema`, `Table`, `Column`, `Alias`, or `Command` for the MySQL and SQLite command-line client words), and column suggestions also show the column's type as the grid header names it. The icons are inline SVG in one muted colour, matching Prisma Console's icon set, and need no CSS images. This applies to PostgreSQL, MySQL and SQLite. A table or schema whose name contains a `.` (such as `events.2024`) is now suggested as one name instead of being split into a schema and a table. When a name containing the identifier quote (such as `say"hi`) is picked outside quotes, it is now inserted with the quote doubled, so the SQL is valid.
+
 ## 0.39.0
 
 ### Minor Changes
