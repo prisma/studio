@@ -1,0 +1,51 @@
+{
+  "schemaVersion": 1,
+  "runs": [
+    {
+      "id": "50324241893-1",
+      "commit": "6ad2689559524a6f19cf68f70ff54a2aeed29be3",
+      "committedAt": "2026-12-18T15:08:56.000Z",
+      "branch": "prs-1758-bench-nightly-history",
+      "event": "workflow_dispatch",
+      "result": "success",
+      "recordedAt": "2026-12-18T15:33:22.364Z",
+      "ciRun": "https://github.com/prisma/studio/actions/runs/50324241893/attempts/1",
+      "files": [
+        {
+          "suite": "data",
+          "schemaVersion": 1,
+          "bytes": 256731,
+          "startedAt": "2026-12-18T15:17:16.913Z",
+          "target": {
+            "kind": "local",
+            "label": "PostgreSQL 17.12 (database \"studio_bench\" from STUDIO_BENCH_DATABASE_URL)"
+          },
+          "scale": 0.01,
+          "environment": {
+            "cpuModel": "AMD EPYC 7763 64-Core Processor",
+            "cpuCount": 4,
+            "runner": "github_actions"
+          },
+          "path": "runs/2026/12/50324241893-1/data.json"
+        },
+        {
+          "suite": "ui",
+          "schemaVersion": 1,
+          "bytes": 74570,
+          "startedAt": "2026-12-18T15:17:40.169Z",
+          "target": {
+            "kind": "local",
+            "label": "local production build, PostgreSQL 17.12 (database \"studio_bench\" from STUDIO_BENCH_DATABASE_URL)"
+          },
+          "scale": 0.01,
+          "environment": {
+            "cpuModel": "AMD EPYC 7763 64-Core Processor",
+            "cpuCount": 4,
+            "runner": "github_actions"
+          },
+          "path": "runs/2026/12/50324241893-1/ui.json"
+        }
+      ]
+    }
+  ]
+}
