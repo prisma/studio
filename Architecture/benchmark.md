@@ -721,22 +721,27 @@ for one that has; the typed SQL line is never run.
 
 Studio's performance goals set a floor, the slowest that is acceptable,
 and a target to aim for. A budget with both puts each metric in one of
-three tiers:
+three tiers, listed below the next table. The floors and targets come
+from these goals:
 
 - **Input floor:** every click, key press and scroll step paints its
   result within 200 ms. That is the "good" threshold of Interaction to
   Next Paint (<https://web.dev/articles/inp>), which the goals apply to
-  scroll steps too, though INP itself doesn't measure scrolling.
+  scroll steps too, though INP itself doesn't measure scrolling. The
+  budget judges the p95 of the measured inputs, so one slow input in
+  twenty doesn't put a metric below the floor.
 - **Input target:** cell clicks, arrow keys and typing paint their result
-  within about 50 ms, after the 50 ms the RAIL model gives a page to
-  handle an input (<https://web.dev/articles/rail>). Scroll steps share
-  the target: the goals ask for 60 fps scrolling, about 17 ms a frame, so
-  a step over 50 ms is three frames late.
+  within about 50 ms. That is also the time the RAIL model gives a page
+  to handle an input (<https://web.dev/articles/rail>), though RAIL's own
+  goal for showing the response is 100 ms. Scroll steps share the
+  target. The goals' 60 fps for scrolling, about 17 ms a frame, is
+  stricter, and no budget checks it yet.
 - **Rows:** opening a table or turning a page shows rows within a few
   hundred ms (the target, read as 300 ms) and never takes more than 1 s
-  (the floor). A page turn is a click, but it waits for the database, so
-  the goals give it these tiers rather than the input ones. `open.cold`
-  also counts loading Studio in a fresh browser.
+  (the floor). A page turn starts with a click, but its metric times the
+  rows, which wait for the database, so it gets these tiers rather than
+  the input ones. `open.cold` also counts loading Studio in a fresh
+  browser.
 
 | Metrics | Statistic | Target | Floor or limit | Why |
 | --- | --- | --- | --- | --- |
@@ -757,7 +762,9 @@ its last column:
 | `below-floor` | BELOW FLOOR | over the floor |
 
 So an arrow key at 50 ms meets the target, one at 51 or 200 ms is over the
-target, and one at 201 ms is below the floor.
+target, and one at 201 ms is below the floor. An exclusive budget, one
+held strictly under its limit, is held strictly under its target too; no
+budget has both today.
 
 Every budget has a limit, `details.budget.max`, and a metric over it is
 over budget (`details.budget.over: true`). In a budget with a target, the
@@ -780,8 +787,8 @@ latency ends at the first frame painted after it, while `max-long-task`
 covers the whole measured window, so it also catches work after that
 frame, which delays whatever the user does next.
 
-The row tiers judge the median, as the 1 s budget before them did. The
-sidebar and the schema visualizer show tables rather than rows, and the
+The row tiers judge the median, so "never more than 1 s" is checked on a
+typical run, not on the slowest. The sidebar and the schema visualizer show tables rather than rows, and the
 goals set no target for them, so they keep a single 1 s limit. The
 `open.sidebar.*` scenarios have no budget yet (see above).
 

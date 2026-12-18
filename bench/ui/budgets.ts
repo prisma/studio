@@ -13,23 +13,29 @@
 import type { BenchMetric } from "../core/format";
 
 /**
- * Every click, key press and scroll step paints its result within 200 ms:
- * the "good" Interaction to Next Paint threshold
+ * The goals ask that every click, key press and scroll step paint its result
+ * within 200 ms: the "good" Interaction to Next Paint threshold
  * (https://web.dev/articles/inp), which the goals apply to scroll steps too,
- * though INP itself doesn't measure scrolling.
+ * though INP itself doesn't measure scrolling. The budget judges the p95 of
+ * the measured inputs.
  */
 export const INTERACTION_FLOOR_MS = 200;
 
 /**
- * Cell clicks, arrow keys and typing paint their result within about 50 ms,
- * after the 50 ms the RAIL model gives a page to handle an input
- * (https://web.dev/articles/rail). Scroll steps share it: the goals ask for
- * 60 fps scrolling, about 17 ms a frame, so a step over 50 ms is three frames
- * late.
+ * The goals' target: cell clicks, arrow keys and typing paint their result
+ * within about 50 ms. That is also the time the RAIL model gives a page to
+ * handle an input (https://web.dev/articles/rail), though RAIL's own goal for
+ * showing the response is 100 ms. Scroll steps share the target. The goals'
+ * 60 fps for scrolling, about 17 ms a frame, is stricter, and no budget
+ * checks it yet.
  */
 export const INTERACTION_TARGET_MS = 50;
 
-/** Opening a table or turning a page never takes more than 1 s to show rows. */
+/**
+ * The goals: opening a table or turning a page never takes more than 1 s to
+ * show rows. The budget judges the median, so this is checked on a typical
+ * run, not on the slowest.
+ */
 export const ROWS_FLOOR_MS = 1000;
 
 /** Opening a table or turning a page shows rows within a few hundred ms. */
@@ -40,6 +46,8 @@ export const ROWS_TARGET_MS = 300;
  * - `meets-target`: at or under the target;
  * - `over-target`: over the target, and at or under the floor;
  * - `below-floor`: over the floor, the only tier that is over budget.
+ * In an `exclusive` budget, "at or under" becomes "under", and "over"
+ * becomes "at or over".
  */
 export type BudgetTier = "below-floor" | "meets-target" | "over-target";
 
@@ -49,7 +57,7 @@ export interface Budget {
   statistic: "max" | "median" | "p95";
   /** The limit. In a budget with a `target`, this is the floor. */
   max: number;
-  /** At or under this, the metric meets the target. Below `max`. */
+  /** At or under this (under it, if `exclusive`), the metric meets the target. Below `max`. */
   target?: number;
   /** The statistic must stay under `max` and `target`, not merely at or under them. */
   exclusive?: boolean;
@@ -91,7 +99,7 @@ export const UI_BUDGETS: readonly Budget[] = [
     ids: /^ui\.grid\.(arrow-keys|row-click)\.r\d+$|^ui\.grid\.scroll-[xy]\.r\d+\.step-latency$/,
     max: INTERACTION_FLOOR_MS,
     reason:
-      "Paint the result of a click, key press or scroll step within 200 ms (floor: Interaction to Next Paint's good threshold), and within about 50 ms (target: after RAIL's 50 ms to handle an input).",
+      "Paint the result of a click, key press or scroll step within 200 ms at p95 (floor: Interaction to Next Paint's good threshold), and within about 50 ms (target: Studio's goal for clicks, keys and typing).",
     statistic: "p95",
     target: INTERACTION_TARGET_MS,
   },
@@ -99,7 +107,7 @@ export const UI_BUDGETS: readonly Budget[] = [
     ids: /^ui\.type\.[a-z0-9-]+\.[a-z0-9]+(\.open)?$/,
     max: INTERACTION_FLOOR_MS,
     reason:
-      "Show each typed key within 200 ms (floor: Interaction to Next Paint's good threshold), and within about 50 ms (target: Studio's typing target, about 50 ms per keystroke).",
+      "Show each typed key within 200 ms at p95 (floor: Interaction to Next Paint's good threshold), and within about 50 ms (target: Studio's typing target, about 50 ms per keystroke).",
     statistic: "p95",
     target: INTERACTION_TARGET_MS,
   },
@@ -107,7 +115,7 @@ export const UI_BUDGETS: readonly Budget[] = [
     ids: /^ui\.(open\.cold|open\.large-values|page\.next\.r\d+(\.back)?)$/,
     max: ROWS_FLOOR_MS,
     reason:
-      "Show rows within a few hundred ms (target: 300 ms) of opening a table or turning a page, and never more than 1 s (floor).",
+      "Show rows within a few hundred ms (target: 300 ms) of opening a table or turning a page, and never more than 1 s (floor), on the median.",
     statistic: "median",
     target: ROWS_TARGET_MS,
   },

@@ -162,7 +162,8 @@ const TIER_LABELS: Record<BudgetTier, string> = {
 /** "p95 floor 200 ms, target 50.0 ms", or "max < 50.0 ms" without a target. */
 function formatBudget(budget: BudgetResult, unit: MetricUnit): string {
   if (budget.target !== undefined) {
-    return `${budget.statistic} floor ${formatValue(budget.max, unit)}, target ${formatValue(budget.target, unit)}`;
+    const strict = budget.exclusive ? "< " : "";
+    return `${budget.statistic} floor ${strict}${formatValue(budget.max, unit)}, target ${strict}${formatValue(budget.target, unit)}`;
   }
 
   return `${budget.statistic} ${budget.exclusive ? "<" : "<="} ${formatValue(budget.max, unit)}`;

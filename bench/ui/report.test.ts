@@ -164,6 +164,31 @@ describe("formatUiSummary", () => {
     );
     expect(validateResults(asUiResults(metrics)).valid).toBe(true);
   });
+
+  it("marks an exclusive budget's floor and target as strict, so 50 ms over target reads as such", () => {
+    const clickScenario = { ...scenario, id: "grid.row-click.r25" };
+    const metrics = applyBudgets(
+      toMetrics(
+        clickScenario,
+        [{ "": 50, "dom-nodes": 100, "max-long-task": 0 }],
+        "rows5m",
+      ),
+      [
+        {
+          exclusive: true,
+          ids: /^ui\.grid\.row-click\.r25$/,
+          max: 200,
+          reason: "test",
+          statistic: "p95",
+          target: 50,
+        },
+      ],
+    );
+
+    expect(formatUiSummary([clickScenario], metrics)).toMatch(
+      /ui\.grid\.row-click\.r25 +50\.0 ms .*p95 floor < 200 ms, target < 50\.0 ms +over target$/m,
+    );
+  });
 });
 
 describe("metricId", () => {
