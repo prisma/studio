@@ -719,31 +719,92 @@ for one that has; the typed SQL line is never run.
 
 ### Budgets (`bench/ui/budgets.ts`)
 
-| Metrics | Statistic | Budget | Why |
-| --- | --- | --- | --- |
-| `max-long-task` of grid interactions and page turns | max | under 50 ms | No main-thread task over 50 ms in any run (`Architecture/wide-grid-performance.md` acceptance criterion). Every reported task is over 50 ms, even one that reads 50, so any is flagged. |
-| row clicks, arrow keys, scroll steps | p95 | 100 ms | RAIL: respond to input within 100 ms |
-| typed keys (`type.*`, and the cell editor's `open`) | p95 | 50 ms | Studio's typing target: about 50 ms per keystroke |
-| page turns, large values, schema visualizer | median | 1 s | RAIL: keep a navigation within 1 s |
-| cold open, sidebar | median | 1 s | Show first content within 1 s |
+Studio's performance goals set a floor, the slowest that is acceptable,
+and a target to aim for. A budget with both puts each metric in one of
+three tiers, listed below the next table. The floors and targets come
+from these goals:
 
-A metric over its budget is flagged in the summary and in
-`details.budget`. The run never fails on a budget; it exits with 1 only
-when a scenario fails.
+- **Input floor:** every click, key press and scroll step paints its
+  result within 200 ms. That is the "good" threshold of Interaction to
+  Next Paint (<https://web.dev/articles/inp>), which the goals apply to
+  scroll steps too, though INP itself doesn't measure scrolling. The
+  budget judges the p95 of the measured inputs, so one slow input in
+  twenty doesn't put a metric below the floor.
+- **Input target:** cell clicks, arrow keys and typing paint their result
+  within about 50 ms. That is also the time the RAIL model gives a page
+  to handle an input (<https://web.dev/articles/rail>), though RAIL's own
+  goal for showing the response is 100 ms. Scroll steps share the
+  target. The goals' 60 fps for scrolling, about 17 ms a frame, is
+  stricter, and no budget checks it yet.
+- **Rows:** opening a table or turning a page shows rows within a few
+  hundred ms (the target, read as 300 ms) and never takes more than 1 s
+  (the floor). A page turn starts with a click, but its metric times the
+  rows, which wait for the database, so it gets these tiers rather than
+  the input ones. `open.cold` also counts loading Studio in a fresh
+  browser.
+
+| Metrics | Statistic | Target | Floor or limit | Why |
+| --- | --- | --- | --- | --- |
+| row clicks, arrow keys, scroll steps | p95 | 50 ms | 200 ms | Input floor and target |
+| typed keys (`type.*`, and the cell editor's `open`) | p95 | 50 ms | 200 ms | Input floor and target; the target is also Studio's typing target, about 50 ms per keystroke |
+| cold open, page turns, large values | median | 300 ms | 1 s | Rows |
+| `max-long-task` of grid interactions and page turns | max | none | under 50 ms | No main-thread task over 50 ms in any run (`Architecture/wide-grid-performance.md` acceptance criterion). Every reported task is over 50 ms, even one that reads 50, so any is flagged. |
+| schema visualizer | median | none | 1 s | RAIL: keep a navigation within 1 s |
+| sidebar | median | none | 1 s | Show first content within 1 s |
+
+The tier is in `details.budget.tier`, and the summary table shows it in
+its last column:
+
+| `tier` | Summary | The statistic is |
+| --- | --- | --- |
+| `meets-target` | meets target | at or under the target |
+| `over-target` | over target | over the target, and at or under the floor |
+| `below-floor` | BELOW FLOOR | over the floor |
+
+So an arrow key at 50 ms meets the target, one at 51 or 200 ms is over the
+target, and one at 201 ms is below the floor. An exclusive budget, one
+held strictly under its limit, is held strictly under its target too; no
+budget has both today.
+
+Every budget has a limit, `details.budget.max`, and a metric over it is
+over budget (`details.budget.over: true`). In a budget with a target, the
+limit is the floor: `over` is true exactly when the tier is `below-floor`,
+and `details.budget.target` holds the target. A budget without a target
+(long tasks, the sidebar and the schema visualizer) has no `tier`, and the
+summary shows `OVER BUDGET` for a metric over it. For example, a row click
+with a p95 of 62 ms has:
+
+```json
+{ "max": 200, "over": false, "reason": "…", "statistic": "p95", "target": 50, "tier": "over-target" }
+```
+
+Below the table, the summary lists the metrics over budget, marking those
+below the floor, and then the metrics over the target. The run never fails
+on a budget; it exits with 1 only when a scenario fails.
+
+Long tasks stay a separate signal from the input tiers. An input's
+latency ends at the first frame painted after it, while `max-long-task`
+covers the whole measured window, so it also catches work after that
+frame, which delays whatever the user does next.
+
+The row tiers judge the median, so "never more than 1 s" is checked on a
+typical run, not on the slowest. The sidebar and the schema visualizer show tables rather than rows, and the
+goals set no target for them, so they keep a single 1 s limit. The
+`open.sidebar.*` scenarios have no budget yet (see above).
 
 Bundle sizes, `load.script` and the scroll scenarios' total main-thread
 time have no budget: there is no agreed target for them, so they are meant
 to be tracked against earlier runs instead. The CI job reports them without
 a comparison for now (see CI reporting job). The scroll scenarios' per-step
-latency has the 100 ms input budget. The typing scenarios' `max-long-task`
-is recorded without a budget of its own: the 50 ms target applies to their
-per-key times.
+latency has the input floor and target. The typing scenarios' `max-long-task`
+is recorded without a budget of its own: the input floor and target apply to
+their per-key times.
 
 Loading scenarios (`open.cold`, `open.large-values`, the sidebar and the
 schema visualizer) have no long-task budget. Evaluating the bundle, or
 laying out 1,500 tables, takes a task over 50 ms on every run, so the flag
 would carry no signal. Their `max-long-task` is still recorded, and their
-main metric has the 1 s budget.
+main metric has the row tiers or the 1 s limit.
 
 ### Limits
 

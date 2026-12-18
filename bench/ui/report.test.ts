@@ -120,13 +120,74 @@ describe("formatUiSummary", () => {
       /ui\.grid\.row-click\.r500\.max-long-task +130 ms .*max < 50\.0 ms +OVER BUDGET$/m,
     );
     expect(summary).toMatch(
-      /ui\.grid\.row-click\.r500 +30\.0 ms .*p95 <= 100 ms$/m,
+      /ui\.grid\.row-click\.r500 +30\.0 ms .*p95 floor 200 ms, target 50\.0 ms +meets target$/m,
     );
     expect(summary).toContain("ui.grid.row-click.r25  error: Timeout");
     expect(summary).toContain(
       "1 metric(s) over budget: ui.grid.row-click.r500.max-long-task",
     );
     expect(summary).toContain("1 metric(s) failed: ui.grid.row-click.r25");
+  });
+
+  it("shows each input metric's tier, and lists those over the target and below the floor", () => {
+    const clicks = [
+      ["grid.row-click.r25", 50],
+      ["grid.row-click.r100", 51],
+      ["grid.row-click.r500", 201],
+    ] as const;
+    const scenarios = clicks.map(([id]) => ({ ...scenario, id }));
+    const metrics = applyBudgets(
+      scenarios.flatMap((clickScenario, index) =>
+        toMetrics(
+          clickScenario,
+          [{ "": clicks[index]![1], "dom-nodes": 100, "max-long-task": 0 }],
+          "rows5m",
+        ),
+      ),
+    );
+    const summary = formatUiSummary(scenarios, metrics);
+
+    expect(summary).toMatch(
+      /ui\.grid\.row-click\.r25 +50\.0 ms .* +meets target$/m,
+    );
+    expect(summary).toMatch(
+      /ui\.grid\.row-click\.r100 +51\.0 ms .* +over target$/m,
+    );
+    expect(summary).toMatch(
+      /ui\.grid\.row-click\.r500 +201 ms .* +BELOW FLOOR$/m,
+    );
+    expect(summary).toContain(
+      "1 metric(s) over budget: ui.grid.row-click.r500 (below the floor)",
+    );
+    expect(summary).toContain(
+      "1 metric(s) over the target, within the floor: ui.grid.row-click.r100",
+    );
+    expect(validateResults(asUiResults(metrics)).valid).toBe(true);
+  });
+
+  it("marks an exclusive budget's floor and target as strict, so 50 ms over target reads as such", () => {
+    const clickScenario = { ...scenario, id: "grid.row-click.r25" };
+    const metrics = applyBudgets(
+      toMetrics(
+        clickScenario,
+        [{ "": 50, "dom-nodes": 100, "max-long-task": 0 }],
+        "rows5m",
+      ),
+      [
+        {
+          exclusive: true,
+          ids: /^ui\.grid\.row-click\.r25$/,
+          max: 200,
+          reason: "test",
+          statistic: "p95",
+          target: 50,
+        },
+      ],
+    );
+
+    expect(formatUiSummary([clickScenario], metrics)).toMatch(
+      /ui\.grid\.row-click\.r25 +50\.0 ms .*p95 floor < 200 ms, target < 50\.0 ms +over target$/m,
+    );
   });
 });
 
