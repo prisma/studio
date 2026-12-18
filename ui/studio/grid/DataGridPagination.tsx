@@ -538,7 +538,14 @@ function RowCount(props: { label: string }) {
               setIsOpen(true);
             }}
             onFocus={() => setIsFocused(true)}
-            onBlur={() => setIsFocused(false)}
+            onBlur={(event) => {
+              // The browser also fires blur when the whole window loses
+              // focus, for example on a switch to another app, but the count
+              // stays the active element then and gets focus back on return.
+              if (document.activeElement !== event.currentTarget) {
+                setIsFocused(false);
+              }
+            }}
             // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
             tabIndex={hasTooltip || isFocused ? 0 : undefined}
           >

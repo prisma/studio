@@ -500,6 +500,23 @@ describe("the table footer with infinite scroll", () => {
         .toBeNull();
     });
 
+    it("keeps focus when the window is resized while another app has focus", async () => {
+      await openTable(420);
+      await turnOnInfiniteScroll();
+      await page.keyboard.press("Tab");
+      await expect.poll(isRowCountFocused).toBe(true);
+
+      // Headless Chromium can't really lose window focus, so this sends the
+      // blur the browser fires on the focused element when the user switches
+      // to another app: the count stays the active element.
+      await rowCountLabel().dispatchEvent("blur");
+      await rowCountLabel().dispatchEvent("focusout");
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await expect.poll(isRowCountTruncated).toBe(false);
+      await expect(isRowCountFocused()).resolves.toBe(true);
+      await expect(rowCountLabel().getAttribute("tabindex")).resolves.toBe("0");
+    });
+
     it("keeps focus when the window shrinks until no digit shows", async () => {
       await openTable(420);
       await turnOnInfiniteScroll();
