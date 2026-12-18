@@ -572,6 +572,23 @@ from a flag (see Credentials).
    test `bench/ui/run.postgres.test.ts` checks that no scenario's page
    contacts any host but the benchmark's.
 
+Ctrl-C stops the run. Playwright closes Chromium and deletes its profile,
+the throwaway server's exit hook stops PostgreSQL, and each then exits the
+process with 130; the server's folder is deleted as the process exits (see
+Database guard). Until the process exits, the runner starts no further scenario or
+run and stops waiting for the one in progress. If Ctrl-C comes before the
+last scenario has finished, it writes no results file: scenarios failing on
+the closed browser would read like a real failed run, and a results file has
+no field that marks a run as cut short. So Ctrl-C late in a long run keeps
+none of the scenarios that finished (PRS-2010). Ctrl-C after the last
+scenario, while the summary and results file are being written, doesn't stop
+that write, so the file may still be written. By then every scenario has
+finished. The runner reacts to the first Ctrl-C only; a second one does what
+it would without the runner. SIGTERM is not handled yet (PRS-2014). The
+heavy test `bench/ui/interrupt.postgres.test.ts` presses Ctrl-C during a
+scenario; it needs Bun, Chromium and `STUDIO_INCLUDE_HEAVY_LOCAL_TESTS=1`,
+and has run with Bun 1.4.5 on macOS (arm64).
+
 ### What is measured (`bench/ui/probe.ts`)
 
 | Metric | How |

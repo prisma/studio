@@ -275,6 +275,8 @@ describe("runUiBench", () => {
             close: () => Promise.resolve(),
             version: () => "0.0 (stand-in)",
           } as unknown as Browser),
+        // No real SIGINT listener in the test process.
+        onInterrupt: () => () => undefined,
         openDatabase: () => Promise.resolve(database),
         scenarios: [leaky],
         seed: () =>
@@ -343,6 +345,7 @@ describe("runUiBench", () => {
             ],
             version: () => "0.0 (stand-in)",
           } as unknown as Browser),
+        onInterrupt: () => () => undefined,
         openDatabase: () =>
           Promise.resolve({
             close: () => Promise.resolve(),
@@ -376,5 +379,225 @@ describe("runUiBench", () => {
       { error: undefined, id: "ui.check.quick" },
     ]);
     expect(closed).toEqual(["context"]);
+  });
+
+  describe("on Ctrl-C during a scenario", () => {
+    const url = "postgres://bench:pw@127.0.0.1:5432/studio_bench";
+
+    /** Stands in for SIGINT: `press()` calls the runner's listener. */
+    function createCtrlC() {
+      let listener: (() => void) | undefined;
+
+      return {
+        get listening() {
+          return listener !== undefined;
+        },
+        onInterrupt(next: () => void) {
+          listener = next;
+          return () => {
+            listener = undefined;
+          };
+        },
+        press: () => listener?.(),
+      };
+    }
+
+    function scenario(id: string, run: Scenario["run"]): Scenario {
+      return {
+        dataset: () => undefined,
+        id,
+        metrics: [{ kind: "timing", name: "", unit: "ms" }],
+        run,
+        title: id,
+      };
+    }
+
+    async function runScenarios(
+      scenarios: Scenario[],
+      ctrlC: ReturnType<typeof createCtrlC>,
+      { runs = 1, runTimeoutMs = 200, seed = () => undefined as void } = {},
+    ) {
+      const out = await tempFolder();
+      const lines: string[] = [];
+      const cleanedUp: string[] = [];
+
+      const code = await runUiBench(
+        parseUiBenchArgs([
+          "--out",
+          out,
+          "--runs",
+          String(runs),
+          "--warmup",
+          "0",
+        ]),
+        {
+          createTarget: () => ({
+            capabilities: new Set(),
+            kind: "local",
+            label: "stand-in target",
+            start: () =>
+              Promise.resolve({
+                driver: {} as AppDriver,
+                newContext: () => Promise.reject(new Error("not used")),
+                stop: () => {
+                  cleanedUp.push("target");
+                  return Promise.resolve();
+                },
+              }),
+          }),
+          launchBrowser: () =>
+            Promise.resolve({
+              close: () => {
+                cleanedUp.push("browser");
+                return Promise.resolve();
+              },
+              contexts: () => [],
+              version: () => "0.0 (stand-in)",
+            } as unknown as Browser),
+          onInterrupt: (listener) => ctrlC.onInterrupt(listener),
+          openDatabase: () =>
+            Promise.resolve({
+              close: () => {
+                cleanedUp.push("database");
+                return Promise.resolve();
+              },
+              connectionString: url,
+              createdByHarness: false,
+              label: "PostgreSQL 17 (stand-in)",
+              postgresVersion: "17.0",
+              secrets: ["pw"],
+            }),
+          runTimeoutMs,
+          scenarios,
+          seed: () => {
+            seed();
+            return Promise.resolve({
+              connectionStrings: { main: url, manyTables: url },
+              info: [],
+            });
+          },
+          write: (line) => lines.push(line),
+        },
+      );
+
+      return {
+        cleanedUp,
+        code,
+        files: await readdir(out),
+        log: lines.join("\n"),
+      };
+    }
+
+    it("starts no other scenario, writes no results file, cleans up and returns 130", async () => {
+      const ctrlC = createCtrlC();
+      const started: string[] = [];
+      const run = await runScenarios(
+        [
+          // As with Chromium: Playwright closes the browser on Ctrl-C, so
+          // the run fails.
+          scenario("check.interrupted", () => {
+            started.push("check.interrupted");
+            ctrlC.press();
+            return Promise.reject(
+              new Error(
+                "browserContext.newPage: Target page, context or browser has been closed",
+              ),
+            );
+          }),
+          scenario("check.next", () => {
+            started.push("check.next");
+            return Promise.resolve({ "": 12 });
+          }),
+        ],
+        ctrlC,
+      );
+
+      expect(started).toEqual(["check.interrupted"]);
+      expect(run.files).toEqual([]);
+      expect(run.log).not.toContain("failed");
+      expect(run.log).toContain("interrupted");
+      expect(run.code).toBe(130);
+      expect(run.cleanedUp).toEqual(["target", "browser", "database"]);
+      expect(ctrlC.listening).toBe(false);
+    });
+
+    it("stops waiting for the scenario's run at once", async () => {
+      const ctrlC = createCtrlC();
+      const started: string[] = [];
+      const run = await runScenarios(
+        [
+          scenario("check.interrupted", () => {
+            started.push("check.interrupted");
+            ctrlC.press();
+            return new Promise<RunValues>(() => undefined);
+          }),
+          scenario("check.next", () => {
+            started.push("check.next");
+            return Promise.resolve({ "": 12 });
+          }),
+        ],
+        ctrlC,
+        // Longer than the test may take: waiting for the run times it out.
+        { runTimeoutMs: 60_000 },
+      );
+
+      expect(started).toEqual(["check.interrupted"]);
+      expect(run.files).toEqual([]);
+      expect(run.code).toBe(130);
+    });
+
+    it("starts no further run of the same scenario", async () => {
+      const ctrlC = createCtrlC();
+      let runs = 0;
+      const run = await runScenarios(
+        [
+          scenario("check.interrupted", () => {
+            runs++;
+            ctrlC.press();
+            // This run finishes, but the two after it must not start.
+            return Promise.resolve({ "": 12 });
+          }),
+        ],
+        ctrlC,
+        { runs: 3 },
+      );
+
+      expect(runs).toBe(1);
+      expect(run.files).toEqual([]);
+      expect(run.code).toBe(130);
+    });
+
+    it("starts no scenario after Ctrl-C before the first one", async () => {
+      const ctrlC = createCtrlC();
+      const started: string[] = [];
+      const run = await runScenarios(
+        [
+          scenario("check.first", () => {
+            started.push("check.first");
+            return Promise.resolve({ "": 12 });
+          }),
+        ],
+        ctrlC,
+        // Pressed while the datasets are seeded.
+        { seed: () => ctrlC.press() },
+      );
+
+      expect(started).toEqual([]);
+      expect(run.log).not.toContain("running");
+      expect(run.files).toEqual([]);
+      expect(run.code).toBe(130);
+    });
+
+    it("stops listening for Ctrl-C when a run ends normally", async () => {
+      const ctrlC = createCtrlC();
+      const run = await runScenarios(
+        [scenario("check.quick", () => Promise.resolve({ "": 12 }))],
+        ctrlC,
+      );
+
+      expect(run.code).toBe(0);
+      expect(run.files).toHaveLength(1);
+      expect(ctrlC.listening).toBe(false);
+    });
   });
 });
