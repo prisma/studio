@@ -3,10 +3,14 @@ import { existsSync } from "node:fs";
 import { type Browser, chromium, type Page } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { summarizeSamples } from "../core/stats";
 import type { AppDriver, TargetSession } from "../targets/types";
+import { applyBudgets, getBudgetResult } from "./budgets";
 import { UI_DATASETS } from "./datasets";
+import { toMetrics } from "./report";
 import type { RunValues, ScenarioContext } from "./scenario";
-import { createScenarios } from "./scenarios";
+import { createScenarios, TYPED_TEXT } from "./scenarios";
+import { LONG_TASK_THRESHOLD_MS } from "./stats";
 
 // Needs Playwright's Chromium (`pnpm exec playwright install chromium`).
 const canRun = existsSync(chromium.executablePath());
@@ -131,5 +135,118 @@ describe.skipIf(!canRun)("loading scenarios in Chromium", () => {
 
     expect(values[""]).toBeGreaterThanOrEqual(LAYOUT_MS);
     expect(values["max-long-task"]).toBeGreaterThanOrEqual(LAYOUT_MS - 20);
+  });
+});
+
+const SLOW_KEY_MS = 120;
+
+/** A table with a search box whose keydown handler runs `onKeyDown`. */
+function searchPage(onKeyDown: string): string {
+  return `
+  <table><tr><td>row</td></tr></table>
+  <button id="open">Search</button>
+  <input id="search" style="display: none">
+  <script>
+    ${BUSY}
+    const input = document.getElementById("search");
+    document.getElementById("open").addEventListener("click", () => {
+      input.style.display = "";
+      input.focus();
+    });
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") {
+        input.style.display = "none";
+        return;
+      }
+      ${onKeyDown}
+    });
+  </script>`;
+}
+
+function searchContext(html: string): ScenarioContext {
+  const searchDriver = {
+    cell: (page: Page) => page.locator("td").first(),
+    async gotoTable(page: Page) {
+      await page.goto(`${ORIGIN}/search`);
+    },
+    probeSelectors: driver.probeSelectors,
+    searchControl: (page: Page) => page.locator("#open"),
+    searchInput: (page: Page) => page.locator("#search"),
+    setRowsPerPage: () => Promise.resolve(),
+    waitForRows: () => Promise.resolve(),
+  } as unknown as AppDriver;
+
+  return {
+    browser,
+    datasets: UI_DATASETS,
+    driver: searchDriver,
+    log: () => undefined,
+    session: {
+      driver: searchDriver,
+      async newContext(target) {
+        const context = await target.newContext();
+
+        await context.route(`${ORIGIN}/search`, (route) =>
+          route.fulfill({ body: html, contentType: "text/html" }),
+        );
+        return context;
+      },
+      stop: () => Promise.resolve(),
+    },
+  };
+}
+
+describe.skipIf(!canRun)("typing scenarios in Chromium", () => {
+  const search = () =>
+    createScenarios().find((item) => item.id === "type.search.r500")!;
+
+  beforeAll(async () => {
+    browser = await chromium.launch();
+  });
+
+  afterAll(async () => {
+    await browser?.close();
+  });
+
+  it("times each typed key from its keydown to the next paint, so a 120 ms key handler shows in every key and goes over the 50 ms budget", async () => {
+    const fast = await search().run(searchContext(searchPage("")));
+    const slow = await search().run(
+      searchContext(searchPage(`busy(${SLOW_KEY_MS});`)),
+    );
+    const fastKeys = fast[""] as number[];
+    const slowKeys = slow[""] as number[];
+    const [slowMetric] = applyBudgets(toMetrics(search(), [slow], "wide71"));
+
+    expect(fastKeys).toHaveLength(TYPED_TEXT.length);
+    expect(slowKeys).toHaveLength(TYPED_TEXT.length);
+    expect(summarizeSamples(fastKeys).median).toBeLessThan(SLOW_KEY_MS);
+    expect(Math.min(...slowKeys)).toBeGreaterThanOrEqual(SLOW_KEY_MS);
+    expect(getBudgetResult(slowMetric!)).toMatchObject({
+      max: 50,
+      over: true,
+    });
+  });
+
+  it("leaves 150 ms between keys, so work deferred until typing pauses for 100 ms, as the SQL editor's autocomplete is, runs between keys inside the window", async () => {
+    const autocomplete = searchPage(
+      `clearTimeout(window.later); window.later = setTimeout(() => busy(${SLOW_KEY_MS}), 100);`,
+    );
+    const values = await search().run(searchContext(autocomplete));
+
+    // More than one run: pausing only after the last key would give one.
+    expect(values.tbt).toBeGreaterThanOrEqual(
+      2 * (SLOW_KEY_MS - LONG_TASK_THRESHOLD_MS),
+    );
+    expect(values["max-long-task"]).toBeGreaterThanOrEqual(SLOW_KEY_MS);
+  });
+
+  it("fails the run when a typed key doesn't reach the search box", async () => {
+    const dropsDigits = searchPage(
+      "if (/[0-9]/.test(event.key)) event.preventDefault();",
+    );
+
+    await expect(search().run(searchContext(dropsDigits))).rejects.toThrow(
+      `the search box holds "${TYPED_TEXT}"`,
+    );
   });
 });

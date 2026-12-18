@@ -75,6 +75,40 @@ describe("UI budgets", () => {
     });
   });
 
+  it("holds each typed key to 50 ms at p95, so a 120 ms keystroke is flagged", () => {
+    const [slow, fast] = applyBudgets([
+      metric("ui.type.search.r500", [20, 22, 25, 30, 120]),
+      metric("ui.type.sql-editor.rows1k", [12, 15, 18, 20, 40]),
+    ]);
+
+    expect(getBudgetResult(slow!)).toMatchObject({
+      max: 50,
+      over: true,
+      statistic: "p95",
+    });
+    expect(getBudgetResult(fast!)).toMatchObject({ max: 50, over: false });
+  });
+
+  it("holds the typing scenarios' keys and the cell editor's opening key to the typing budget, and none of their other metrics", () => {
+    const keys = [
+      "ui.type.cell-editor.r500",
+      "ui.type.cell-editor.r500.open",
+      "ui.type.search.r500",
+      "ui.type.sql-editor.rows1k",
+    ];
+    const others = [
+      "ui.type.cell-editor.r500.max-long-task",
+      "ui.type.search.r500.tbt",
+      "ui.type.search.r500.main-thread",
+      "ui.type.sql-editor.rows1k.dom-nodes",
+      "ui.type.sql-editor.rows1k.data-requests",
+      "ui.type.sql-editor.rows1k.data-bytes",
+    ];
+
+    expect(keys.map((id) => findBudget(id)?.max)).toEqual([50, 50, 50, 50]);
+    expect(others.filter((id) => findBudget(id))).toEqual([]);
+  });
+
   it("has a budget for every main timing metric", () => {
     const ids = [
       "ui.open.cold",
@@ -87,6 +121,9 @@ describe("UI budgets", () => {
       "ui.open.large-values",
       "ui.sidebar.many-tables",
       "ui.schema.many-tables",
+      "ui.type.cell-editor.r500",
+      "ui.type.search.r500",
+      "ui.type.sql-editor.rows1k",
     ];
 
     expect(ids.filter((id) => !findBudget(id))).toEqual([]);

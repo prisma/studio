@@ -146,6 +146,28 @@ ui.schema.many-tables.dom-nodes count deterministic
 ui.schema.many-tables.data-requests count deterministic
 ui.schema.many-tables.data-bytes bytes deterministic
 ui.schema.many-tables.nodes count deterministic
+ui.type.cell-editor.r500 ms timing
+ui.type.cell-editor.r500.open ms timing
+ui.type.cell-editor.r500.max-long-task ms timing
+ui.type.cell-editor.r500.tbt ms timing
+ui.type.cell-editor.r500.main-thread ms timing
+ui.type.cell-editor.r500.dom-nodes count deterministic
+ui.type.cell-editor.r500.data-requests count deterministic
+ui.type.cell-editor.r500.data-bytes bytes deterministic
+ui.type.search.r500 ms timing
+ui.type.search.r500.max-long-task ms timing
+ui.type.search.r500.tbt ms timing
+ui.type.search.r500.main-thread ms timing
+ui.type.search.r500.dom-nodes count deterministic
+ui.type.search.r500.data-requests count deterministic
+ui.type.search.r500.data-bytes bytes deterministic
+ui.type.sql-editor.rows1k ms timing
+ui.type.sql-editor.rows1k.max-long-task ms timing
+ui.type.sql-editor.rows1k.tbt ms timing
+ui.type.sql-editor.rows1k.main-thread ms timing
+ui.type.sql-editor.rows1k.dom-nodes count deterministic
+ui.type.sql-editor.rows1k.data-requests count deterministic
+ui.type.sql-editor.rows1k.data-bytes bytes deterministic
 `
   .trim()
   .split("\n");

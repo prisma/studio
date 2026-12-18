@@ -12,7 +12,7 @@ import { openBenchDatabase } from "../core/postgres";
 import { validateResults } from "../core/validate";
 import { createLocalTarget } from "../targets/local/index";
 import { parseUiBenchArgs, runUiBench } from "./run";
-import { createScenarios } from "./scenarios";
+import { createScenarios, TYPED_TEXT } from "./scenarios";
 
 // It builds the package, seeds PostgreSQL and drives Chromium: a heavy local
 // suite, like the local target's own test.
@@ -109,6 +109,17 @@ describe.skipIf(!canRun)("pnpm bench:ui on PostgreSQL", () => {
           ),
       );
     expect(empty).toEqual([]);
+    // Each typing scenario times every key it typed: one sample per key.
+    // In the cell editor, the key that opens the editor is timed apart.
+    const typing = results.metrics
+      .filter((metric) => /^ui\.type\.[^.]+\.[^.]+(\.open)?$/.test(metric.id))
+      .map((metric) => `${metric.id} ${metric.samples.length}`);
+    expect(typing).toEqual([
+      `ui.type.cell-editor.r500 ${TYPED_TEXT.length - 1}`,
+      "ui.type.cell-editor.r500.open 1",
+      `ui.type.search.r500 ${TYPED_TEXT.length}`,
+      `ui.type.sql-editor.rows1k ${TYPED_TEXT.length}`,
+    ]);
 
     expect(secrets.length).toBeGreaterThan(0);
     for (const secret of secrets) {

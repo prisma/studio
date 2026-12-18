@@ -47,6 +47,13 @@ export const UI_BUDGETS: readonly Budget[] = [
     statistic: "p95",
   },
   {
+    ids: /^ui\.type\.[a-z0-9-]+\.[a-z0-9]+(\.open)?$/,
+    max: 50,
+    reason:
+      "Show each typed key within 50 ms (Studio's typing target, about 50 ms per keystroke).",
+    statistic: "p95",
+  },
+  {
     ids: /^ui\.(page\.next\.r\d+(\.back)?|open\.large-values|schema\.many-tables)$/,
     max: 1000,
     reason:

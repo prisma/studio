@@ -94,6 +94,8 @@ export interface AppDriver {
   gotoSchema(page: Page, database: BenchDatabase): Promise<void>;
   /** Navigates to `database` without choosing a table. */
   gotoDatabase(page: Page, database: BenchDatabase): Promise<void>;
+  /** Navigates to the SQL editor of `database`. */
+  gotoSql(page: Page, database: BenchDatabase): Promise<void>;
 
   /** A data cell, by row index on the current page and column position. */
   cell(page: Page, rowIndex: number, columnIndex: number): Locator;
@@ -115,6 +117,21 @@ export interface AppDriver {
   focusedRowIndex(page: Page): Promise<number | null>;
   /** Row indexes on the current page that are selected. */
   selectedRowIndexes(page: Page): Promise<number[]>;
+  /** The text field of the editor open on a grid cell. */
+  cellEditor(page: Page): Locator;
+  /** Grid cells with an edit that is staged but not saved. */
+  stagedCells(page: Page): Locator;
+  /** The control that opens the table's search box. */
+  searchControl(page: Page): Locator;
+  /** The table's search box. */
+  searchInput(page: Page): Locator;
+
+  /** The SQL editor's text, which takes the keyboard when focused. */
+  sqlEditor(page: Page): Locator;
+  /** The control that runs the SQL in the editor. */
+  runSqlControl(page: Page): Locator;
+  /** Rows the last SQL run returned, or null while there is no result. */
+  sqlResultRowCount(page: Page): Promise<number | null>;
 
   /** Table links in the sidebar. */
   sidebarTables(page: Page): Locator;
