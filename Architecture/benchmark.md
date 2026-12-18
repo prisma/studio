@@ -609,7 +609,7 @@ and has run with Bun 1.4.5 on macOS (arm64).
 | Metric | How |
 | --- | --- |
 | `max-long-task`, `tbt` | A Long Tasks API observer in the page. It sees only tasks over 50 ms, so `max-long-task` is 0 when there were none. Chromium reports durations in whole milliseconds, so a 50.4 ms task reads 50. Total blocking time is the sum of each task's time over 50 ms, as in Lighthouse. A browser without the Long Tasks API fails the scenario rather than report no long tasks. |
-| First paint of an element or of new text (`open.cold`, `sidebar.many-tables`, the first row's text after a page turn, `open.large-values`, the schema's first node) | Checked in every animation frame. The time is taken in the first task after the frame it was first painted in, so tasks queued before that, such as React effects, count too. |
+| First paint of an element or of new text (`open.cold`, `sidebar.many-tables`, the first row's text after a page turn, `open.large-values`, `open.sidebar.*`, the schema's first node) | Checked in every animation frame. The time is taken in the first task after the frame it was first painted in, so tasks queued before that, such as React effects, count too. |
 | Input latency (`row-click`, `arrow-keys`, scroll `step-latency`) | From the input event's `timeStamp` to the first frame painted after it (`requestAnimationFrame`, then a `MessageChannel` message). A click counts from `pointerdown`, so it includes the few milliseconds between pressing and releasing the button. A scroll step counts from the last wheel event before the scroll, so a wheel event that scrolled nothing isn't counted into the next step. Input is real: the pointer moves to its target in steps, and keys and the wheel go through Playwright. |
 | `main-thread` | Chrome DevTools Protocol (CDP) `Performance.getMetrics`: the change in `TaskDuration` over the measured window. |
 | `data-requests`, `data-bytes`, `asset-bytes` | CDP `Network` events. |
@@ -657,6 +657,8 @@ outside the page, so a page that stops painting fails its scenario.
 | `grid.row-click.r25/r100/r500` | Six row clicks |
 | `grid.scroll-x.r500`, `grid.scroll-y.r500` | 20 wheel steps of 300 px |
 | `open.large-values` | Open a page of large text and JSON values from the sidebar |
+| `open.sidebar.wide71.cold`, `open.sidebar.rows5m.cold` | In a loaded Studio, open the 71-column table (coming from the 5M-row table) or the 5M-row table (coming from the 71-column table) from the sidebar for the first time, until the frame its first rows were painted in |
+| `open.sidebar.wide71.warm`, `open.sidebar.rows5m.warm` | The same, but returning to a table opened earlier in the page, whose rows Studio still has cached |
 | `sidebar.many-tables` | Open the 1,500-table database, until the frame the first sidebar table was painted in |
 | `schema.many-tables` | Open the schema visualizer with 1,500 tables, until its nodes are laid out and the page is quiet (the first frame after its last task over 50 ms) |
 
@@ -664,6 +666,31 @@ outside the page, so a page that stops painting fails its scenario.
 which watches for the first row and the first sidebar link from the start
 of the page. Waiting for them after `page.goto` would add the time until
 the page's load event.
+
+The `open.sidebar.*` scenarios time the "time to first rows" people meet
+most often: switching tables in a Studio that is already open.
+Every run starts in a fresh browser context, so Studio's row cache starts
+empty, and the order of visits sets its state:
+
+- `cold` opens the other table by URL, then clicks this one in the
+  sidebar: its rows have never been fetched.
+- `warm` opens this table by URL, clicks the other one, then clicks this
+  one again. Studio keeps a table's rows for 5 minutes after you leave
+  the table and never marks them stale (see `Architecture/db-state.md`),
+  so the return shows the cached rows.
+
+Each scenario checks the state it claims: it fails if the cold click
+fetched nothing, if the warm click sent any data request, or if the
+table's first row is already in the page before the click. Cold and warm
+describe Studio's cache in the page only. PostgreSQL's own caches are not
+cleared between runs, so after a warmup run they are warm in both.
+
+Before the click, the pointer rests on a grid cell, as it would for
+someone working in the table, and travels from there to the sidebar link
+in steps. The wait for the first row starts before the click, so rows
+shown from the cache are timed from the frame they were painted in, even
+when that is before the click returns. These scenarios have no budget
+yet, neither for their main metric nor for long tasks.
 
 Every scenario except `bundle` and `load.script` also records
 `max-long-task`, `tbt` and `dom-nodes` over its measured window. All but
