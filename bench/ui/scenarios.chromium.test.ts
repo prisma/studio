@@ -10,6 +10,7 @@ import { UI_DATASETS } from "./datasets";
 import { toMetrics } from "./report";
 import type { RunValues, ScenarioContext } from "./scenario";
 import { createScenarios, TYPED_TEXT } from "./scenarios";
+import { LONG_TASK_THRESHOLD_MS } from "./stats";
 
 // Needs Playwright's Chromium (`pnpm exec playwright install chromium`).
 const canRun = existsSync(chromium.executablePath());
@@ -226,12 +227,16 @@ describe.skipIf(!canRun)("typing scenarios in Chromium", () => {
     });
   });
 
-  it("leaves 150 ms between keys, so work deferred until typing pauses for 100 ms, as the SQL editor's autocomplete is, runs inside the window", async () => {
+  it("leaves 150 ms between keys, so work deferred until typing pauses for 100 ms, as the SQL editor's autocomplete is, runs between keys inside the window", async () => {
     const autocomplete = searchPage(
       `clearTimeout(window.later); window.later = setTimeout(() => busy(${SLOW_KEY_MS}), 100);`,
     );
     const values = await search().run(searchContext(autocomplete));
 
+    // More than one run: pausing only after the last key would give one.
+    expect(values.tbt).toBeGreaterThanOrEqual(
+      2 * (SLOW_KEY_MS - LONG_TASK_THRESHOLD_MS),
+    );
     expect(values["max-long-task"]).toBeGreaterThanOrEqual(SLOW_KEY_MS);
   });
 
