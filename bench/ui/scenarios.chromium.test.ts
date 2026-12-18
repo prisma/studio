@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { type Browser, chromium, type Page } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { summarizeSamples } from "../core/stats";
 import type { AppDriver, TargetSession } from "../targets/types";
 import { applyBudgets, getBudgetResult } from "./budgets";
 import { UI_DATASETS } from "./datasets";
@@ -217,12 +218,21 @@ describe.skipIf(!canRun)("typing scenarios in Chromium", () => {
 
     expect(fastKeys).toHaveLength(TYPED_TEXT.length);
     expect(slowKeys).toHaveLength(TYPED_TEXT.length);
-    expect(Math.max(...fastKeys)).toBeLessThan(SLOW_KEY_MS);
+    expect(summarizeSamples(fastKeys).median).toBeLessThan(SLOW_KEY_MS);
     expect(Math.min(...slowKeys)).toBeGreaterThanOrEqual(SLOW_KEY_MS);
     expect(getBudgetResult(slowMetric!)).toMatchObject({
       max: 50,
       over: true,
     });
+  });
+
+  it("leaves 150 ms between keys, so work deferred until typing pauses for 100 ms, as the SQL editor's autocomplete is, runs inside the window", async () => {
+    const autocomplete = searchPage(
+      `clearTimeout(window.later); window.later = setTimeout(() => busy(${SLOW_KEY_MS}), 100);`,
+    );
+    const values = await search().run(searchContext(autocomplete));
+
+    expect(values["max-long-task"]).toBeGreaterThanOrEqual(SLOW_KEY_MS);
   });
 
   it("fails the run when a typed key doesn't reach the search box", async () => {

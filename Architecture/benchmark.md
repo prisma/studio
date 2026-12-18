@@ -702,17 +702,20 @@ the two scroll scenarios record `main-thread`, `data-requests` and
 
 The typing scenarios press the keys of `orders42` one at a time with
 Playwright's keyboard, waiting for three quiet frames after each, as the
-arrow-key scenarios do. Their main metric holds one input-to-next-paint
-time per key; in the cell editor, the key that opens the editor is timed
-apart as `open`, so opening it doesn't hide the time of typing in it.
-Their window ends a few frames after the last key, before the work a
-pause in typing starts later: the search's query (350 ms) and the SQL
-editor's lint (500 ms). A key slower than that delay lets the work start
-between keys, inside the window, and `data-requests` counts it. They
-change no data: the cell editor is left with Escape, and the scenario
-fails if an edit is staged or the cell shows a different value; the
-search is closed with Escape, which drops a query that hasn't started;
-the typed SQL line is never run.
+arrow-key scenarios do, and at least 150 ms from key to key (about 80
+words a minute). Their main metric holds one input-to-next-paint time per
+key; in the cell editor, the key that opens the editor is timed apart as
+`open`, so opening it doesn't hide the typing (the window's long-task
+metrics cover both). Work Studio defers until typing pauses for less than
+150 ms, such as the SQL editor's autocomplete (100 ms), runs between keys
+and shows in the long-task metrics. The window ends before work deferred
+longer: the SQL draft's save (250 ms), the search's query (350 ms) and
+the lint (500 ms); a key slower than such a delay lets it start inside
+the window, where `data-requests` counts it. They change no data: the
+cell editor is left with Escape, and the scenario fails if an edit is
+staged or the cell shows a different value; the search is closed with
+Escape, which drops a query that hasn't started, and the scenario waits
+for one that has; the typed SQL line is never run.
 
 ### Budgets (`bench/ui/budgets.ts`)
 

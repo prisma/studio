@@ -70,11 +70,16 @@ function expectState(condition: boolean, message: string): void {
   }
 }
 
+/** A fast typist's pace from key to key, about 80 words a minute. */
+const KEY_INTERVAL_MS = 150;
+
 /**
  * Types `TYPED_TEXT` into whatever has focus, one real key press at a time,
- * and returns the measured window with one latency per key. The window ends
- * a few quiet frames after the last key, before any debounced work a pause
- * in typing starts (the search's 350 ms, the SQL lint's 500 ms).
+ * at most one every `KEY_INTERVAL_MS`, so work deferred until typing pauses
+ * for less (the SQL editor's 100 ms autocomplete) runs between keys, as for
+ * a person. Returns the window, with one latency per key; it ends before
+ * work deferred longer (the SQL draft's 250 ms save, the search's 350 ms
+ * query, the SQL lint's 500 ms).
  */
 async function typeText(
   page: Page,
@@ -82,9 +87,12 @@ async function typeText(
 ): Promise<{ keys: number[]; result: WindowResult }> {
   await probe.begin();
   for (const key of TYPED_TEXT) {
+    const nextKeyAt = Date.now() + KEY_INTERVAL_MS;
     await page.keyboard.press(key);
     await probe.settle({ quietFrames: 3 });
+    await page.waitForTimeout(Math.max(0, nextKeyAt - Date.now()));
   }
+  await probe.settle({ quietFrames: 3 });
   const result = await probe.end();
   const keys = result.interactions
     .filter((interaction) => interaction.type === "key")
@@ -653,9 +661,8 @@ function typeInCellEditor(rowsPerPage: number): Scenario {
           "no editor is open before typing",
         );
 
-        // The first key opens the editor with that key in it; the rest go
-        // into the editor. They are timed apart, so opening the editor
-        // doesn't hide the time of typing in it.
+        // The first key opens the editor with that key in it and is timed
+        // apart from the rest; the window's long-task metrics cover both.
         const { keys, result } = await typeText(page, probe);
         const [open, ...typed] = keys;
         const draft = await editor.inputValue();
@@ -712,10 +719,11 @@ function typeInSearch(rowsPerPage: number): Scenario {
         const { keys, result } = await typeText(page, probe);
         const typed = await input.inputValue();
 
-        // Close the search before its debounce runs a query, so the next
-        // run starts with the database idle.
+        // Escape drops a query the 350 ms debounce hasn't started; wait for
+        // one it has, so the next run starts with the database idle.
         await page.keyboard.press("Escape");
         await input.waitFor({ state: "hidden" });
+        await probe.settle();
 
         expectState(
           typed === TYPED_TEXT,
