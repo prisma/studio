@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 
 import studio from "../../demo/ppg-dev/compute-service";
+import app from "../../module";
 import {
   buildPreviewCommentBody,
   PREVIEW_COMMENT_MARKER,
@@ -14,7 +15,7 @@ describe("buildPreviewCommentBody", () => {
     expect(
       buildPreviewCommentBody({
         branchName: "codex/public-origin-main",
-        serviceName: "demo",
+        serviceName: "studio.demo",
         serviceUrl: "https://example.cdg.prisma.build",
       }),
     ).toBe(
@@ -23,7 +24,7 @@ describe("buildPreviewCommentBody", () => {
         "Compute preview deployed with Prisma Composer.",
         "",
         "Environment: `codex/public-origin-main`",
-        "Service: `demo`",
+        "Service: `studio.demo`",
         "Preview: https://example.cdg.prisma.build",
       ].join("\n"),
     );
@@ -105,7 +106,9 @@ describe("Composer preview workflow", () => {
       "github.ref_name != github.event.repository.default_branch",
     );
     expect(workflow).toContain("PREVIEW_BRANCH_NAME: ${{ github.ref_name }}");
-    expect(workflow).toContain(`PREVIEW_SERVICE_NAME: ${studio.name}`);
+    expect(workflow).toContain(
+      `PREVIEW_SERVICE_NAME: ${app.name}.${studio.name}`,
+    );
     expect(workflow).not.toContain("PREVIEW_PR_NUMBER:");
   });
 

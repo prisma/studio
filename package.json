@@ -301,10 +301,8 @@
   "pnpm": {
     "overrides": {
       "@tanstack/query-core": "5.90.19",
-      "@alchemy.run/sigil>react": "19.2.4",
       "@prisma/orm-toolchain>prettier": "3.9.9",
-      "eslint-plugin-prettier>prettier": "3.8.1",
-      "react-reconciler>react": "19.2.4"
+      "eslint-plugin-prettier>prettier": "3.8.1"
     }
   },
   "dependencies": {

@@ -10,10 +10,7 @@ with one `demo` service from `demo/ppg-dev/compute-service.ts`; its address, and
 name on the platform, is `studio.demo`. This is demo infrastructure;
 Composer MUST stay in dev dependencies and MUST NOT enter the published library API.
 
-The root Module and its child service MUST have distinct logical IDs. Composer
-publishes both nodes to the branch's application topology; duplicate IDs are
-rejected by the platform even when the Compute deployment succeeds. The root
-MUST remain `studio` to target the connected project, and the service MUST be `demo`.
+Composer publishes the app root and the service to the branch's application topology under their addresses, which are distinct because every address below the root starts with the app name. The root MUST remain `studio` to target the connected project, and the service MUST be `demo`.
 
 The service MUST use Composer's directory build adapter with
 `dependencies: "bundled"` to include the complete `deploy/` artifact, with
@@ -96,7 +93,7 @@ build-machine files and fail Linux assembly. Generated Composer and Alchemy
 directories MUST be gitignored and excluded from lint/typecheck.
 
 The bundled server MUST read its HTTP port from `service.port()` through the
-prebuilt-assets module and bind `0.0.0.0`. The root Module MUST bind its reserved
+prebuilt-assets module and bind `0.0.0.0`. The app root MUST bind the service's reserved
 port parameter to `8080`, which Composer also uses for Compute's HTTP mapping.
 The bundled server MUST rely on its actual `Bun.serve` bind to detect port
 conflicts. A successful TCP connection probe does not establish whether this
@@ -123,7 +120,7 @@ helper. The connection's cleanup does not depend on a workflow firing on deletio
 Successful non-default branch deploys MUST update one sticky PR comment on each
 already-open PR for that same repository branch, using the action's `url` output.
 The existing `<!-- studio-compute-preview -->` marker MUST be retained, and the
-comment MUST show the exact environment name and `demo` service. Only comments owned
+comment MUST show the exact environment name and the `studio.demo` service. Only comments owned
 by `github-actions[bot]` may be edited. A branch without an open PR still deploys;
 its URL remains available in the action's workflow summary.
 
@@ -142,10 +139,8 @@ no Composer state, Composer refuses to overwrite it. Use a fresh empty project o
 clear the obsolete environment explicitly before deploying.
 
 Before merging, connect the intended project, rerun the branch workflow, and verify
-the preview URL.
+the preview URL. The merge push then deploys the stable demo on the default branch.
 
-Upgrading Composer is one-way for each environment. Composer 0.45 renames the
-service's platform resources to its full address and stores its variables on the
-service; an older Composer that deploys the same environment afterwards stops or
-recreates its resources. So an environment MUST NOT be redeployed from a commit
-that pins an older Composer, for example by rerunning an old workflow run. The merge push then deploys the stable demo on the default branch.
+Upgrading Composer is one-way for each environment. Since 0.35, Composer names every platform resource by its full address (`studio.demo`), and since 0.45 it stores the variables it sets on each service. An older Composer that deploys an upgraded environment afterwards stops, or looks for the old names and recreates the resources. So an environment MUST NOT be redeployed from a commit that pins an older Composer: do not rerun an old workflow run, and do not revert a Composer upgrade on `main`; fix forward instead.
+
+Studio moved from Composer 0.28 straight to 0.45. Composer's guide asks an environment last deployed before 0.35 to deploy once with 0.35 to 0.39 first, because otherwise a service can receive another service's old variable until its next deployment. Studio's app has one service with no dependencies and no databases or buckets, so there is no other service's variable to receive. The direct upgrade was tested on a preview environment that Composer 0.28 had deployed first. The hosted demo keeps no data, so if an environment's upgrade still fails, deleting that environment (its Git branch, or for production the deployed resources in Prisma Console) and deploying again loses nothing.

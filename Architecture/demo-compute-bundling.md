@@ -52,7 +52,7 @@ Composer node build with `dependencies: "bundled"`, retaining the database and
 Streams assets at their relative paths. Composer supplies the process bootstrap
 and runtime configuration; Studio MUST NOT generate a fixed-port Compute entrypoint. Source-mode `pnpm demo:ppg`
 continues to use `STUDIO_DEMO_PORT` and defaults to `4310`.
-The root Module binds the hosted service's Composer port parameter to `8080`;
+The app root binds the hosted service's Composer port parameter to `8080`;
 the server still reads `service.port()`. Bundled mode MUST let `Bun.serve`
 perform the port binding without a preceding TCP probe, since Compute's
 network can accept a probe without proving this process can bind the listener.

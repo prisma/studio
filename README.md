@@ -713,10 +713,10 @@ CI yet; run it locally for browser behaviour changes.
 `prisma.config.ts` names it as the entry. Its one `demo` service
 packages the seeded ephemeral database. Streams is disabled in hosted previews;
 the source demo started with `pnpm demo:ppg` includes Streams.
-The module and service have distinct names so Composer can publish their topology
-to Prisma Console, where the service's address is `studio.demo`. Renaming the service from `studio` to `demo` replaces its hosted
+Composer publishes their topology to Prisma Console, where the service's address
+is `studio.demo`. Renaming the service from `studio` to `demo` replaces its hosted
 URL on the next deployment; the project remains `studio`.
-The root Module binds its Composer port parameter to 8080 for the app and
+The app root binds the service's Composer port parameter to 8080 for the app and
 Compute's HTTP mapping; the bundled server reads this through `service.port()`.
 The Composer packages are development tools; consumers of the Studio npm library
 need no Composer dependency or deployment configuration.
