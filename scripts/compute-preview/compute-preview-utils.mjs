@@ -7,7 +7,7 @@ export function buildPreviewCommentBody(args) {
     PREVIEW_COMMENT_MARKER,
     "Compute preview deployed with Prisma Composer.",
     "",
-    `Stage: \`${branchName}\``,
+    `Environment: \`${branchName}\``,
     `Service: \`${serviceName}\``,
     `Preview: ${serviceUrl}`,
   ];

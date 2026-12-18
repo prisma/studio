@@ -21,7 +21,7 @@
  *
  * Deploy:
  *
- *   pnpm exec prisma deploy module.ts --stage <branch-name>
+ *   pnpm exec prisma deploy --environment <branch-name>
  */
 
 import { existsSync, realpathSync } from "node:fs";

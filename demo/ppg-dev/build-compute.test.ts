@@ -227,6 +227,7 @@ describe("build-compute", () => {
       build: assemblyBuild,
       address: studio.name,
       cwd: assemblyCwd,
+      configDirectory: process.cwd(),
     });
 
     const readOnlyHome = join(assemblyCwd, "read-only-home");

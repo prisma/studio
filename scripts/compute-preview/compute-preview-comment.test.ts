@@ -52,7 +52,9 @@ describe("push deployment PR feedback", () => {
       "https://api.github.com/repos/prisma/studio/issues/comments/8",
     );
     expect(request.mock.calls[2]?.[1]).toMatchObject({ method: "PATCH" });
-    expect(request.mock.calls[2]?.[1]?.body).toContain("Stage: `feature/foo`");
+    expect(request.mock.calls[2]?.[1]?.body).toContain(
+      "Environment: `feature/foo`",
+    );
     expect(request.mock.calls[2]?.[1]?.body).toContain(preview.serviceUrl);
   });
 

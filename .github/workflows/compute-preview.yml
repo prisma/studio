@@ -38,10 +38,10 @@ jobs:
           "$HOME/.bun/bin/bun" --version
 
       # The action selects production for the default branch and otherwise uses
-      # the exact branch name as its stage. The Git connection supplies OIDC.
+      # the exact branch name as its environment. The Git connection supplies OIDC.
       - name: Deploy Studio
         id: deploy
-        uses: prisma/cloud-deploy-action@8cef831d59df59dde55117e5119a3bef060b3bd2 # v1
+        uses: prisma/cloud-deploy-action@85c7a2ff6a37729b1cbd24adb2f132037b70349a # v1.13.1
         with:
           module: module.ts
           install-command: pnpm install --frozen-lockfile
@@ -81,6 +81,6 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
           GITHUB_TOKEN: ${{ github.token }}
           PREVIEW_BRANCH_NAME: ${{ github.ref_name }}
-          PREVIEW_SERVICE_NAME: demo
+          PREVIEW_SERVICE_NAME: studio.demo
           PREVIEW_SERVICE_URL: ${{ steps.deploy.outputs.url }}
         run: node scripts/compute-preview/compute-preview-comment.mjs

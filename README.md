@@ -673,7 +673,7 @@ listener, avoiding Streams' lock and SQLite writes to Compute's read-only home.
 Run the built preview through Composer locally (Node 22.18+ and Bun 1.3.10+):
 
 ```sh
-pnpm exec prisma dev module.ts
+pnpm exec prisma dev
 ```
 
 Open the service URL printed by Composer. The service declares
@@ -684,7 +684,7 @@ the source demo still defaults to port 4310.
 Deploy a branch preview with an existing `prisma auth login` session:
 
 ```sh
-pnpm exec prisma deploy module.ts --stage <branch-name>
+pnpm exec prisma deploy --environment <branch-name>
 ```
 
 ## What CI Runs
@@ -709,20 +709,21 @@ CI yet; run it locally for browser behaviour changes.
 
 ## Compute Preview Deploys
 
-`module.ts` declares the `studio` Composer app. Its one `demo` service
+`module.ts` declares the `studio` Composer app, and the `deploy` section of
+`prisma.config.ts` names it as the entry. Its one `demo` service
 packages the seeded ephemeral database. Streams is disabled in hosted previews;
 the source demo started with `pnpm demo:ppg` includes Streams.
-The module and service have distinct names so Composer can publish their topology
-to Prisma Console. Renaming the service from `studio` to `demo` replaces its hosted
+Composer publishes their topology to Prisma Console, where the service's address
+is `studio.demo`. Renaming the service from `studio` to `demo` replaces its hosted
 URL on the next deployment; the project remains `studio`.
-The root Module binds its Composer port parameter to 8080 for the app and
+The app root binds the service's Composer port parameter to 8080 for the app and
 Compute's HTTP mapping; the bundled server reads this through `service.port()`.
 The Composer packages are development tools; consumers of the Studio npm library
 need no Composer dependency or deployment configuration.
 
 `.github/workflows/compute-preview.yml` runs the official Prisma deploy action on
 branch pushes and manual workflow runs. The default branch (`main`) publishes the
-stable hosted demo; every other branch uses its exact Git name as a Composer stage.
+stable hosted demo; every other branch uses its exact Git name as a Composer environment.
 Later pushes converge the same environment without slug collisions. Fork repositories
 skip the job. A successful preview push updates one sticky URL comment on each
 already-open PR for that branch; opening a PR alone does not deploy it. The action
@@ -768,10 +769,10 @@ Deleting a Git branch lets the repository connection remove the preview's servic
 databases, and buckets automatically. Prisma protects production and the default
 branch from this cleanup; Studio does not run a custom teardown job.
 
-Composer stages do not adopt the old hand-created preview services. Remove those
+Composer environments do not adopt the old hand-created preview services. Remove those
 obsolete services explicitly in Prisma Console after the new previews are working.
 A branch containing resources without Composer state must be cleared explicitly
-or replaced by an unused stage before Composer can manage it.
+or replaced by an unused environment before Composer can manage it.
 
 ## Development Workflow
 

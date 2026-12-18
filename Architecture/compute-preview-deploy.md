@@ -5,14 +5,12 @@ This document is normative for the hosted demo and branch-scoped Prisma Composer
 ## Purpose and Application
 
 Studio needs a stable hosted demo and isolated branch previews without managing
-Compute resources by hand. `module.ts` declares the `studio` app with one `demo`
-service from `demo/ppg-dev/compute-service.ts`. This is demo infrastructure;
+Compute resources by hand. `module.ts` declares the `studio` app root (`appRoot()`)
+with one `demo` service from `demo/ppg-dev/compute-service.ts`; its address, and its
+name on the platform, is `studio.demo`. This is demo infrastructure;
 Composer MUST stay in dev dependencies and MUST NOT enter the published library API.
 
-The root Module and its child service MUST have distinct logical IDs. Composer
-publishes both nodes to the branch's application topology; duplicate IDs are
-rejected by the platform even when the Compute deployment succeeds. The root
-MUST remain `studio` to target the connected project, and the service MUST be `demo`.
+Composer publishes the app root and the service to the branch's application topology under their addresses, which are distinct because every address below the root starts with the app name. The root MUST remain `studio` to target the connected project, and the service MUST be `demo`.
 
 The service MUST use Composer's directory build adapter with
 `dependencies: "bundled"` to include the complete `deploy/` artifact, with
@@ -23,14 +21,15 @@ lifecycle directly, since the public starter always launches Streams and writes
 its state into the application's read-only home. Query execution MUST remain
 direct TCP. Source-mode `pnpm demo:ppg` continues to run the complete Streams demo.
 
-`prisma.config.ts` MUST register `prismaCloud()`, `nodeBuild()`, and `prismaState()`
-in its `composer` section. Hosted state lets a fresh CI checkout converge the same
+`prisma.config.ts` MUST name `./module.ts` as the `entry` and register `prismaCloud()`,
+`nodeBuild()`, and `prismaState()` in its `deploy` section. Hosted state lets a fresh CI checkout converge the same
 environment without custom resource state. The configured `ap-southeast-1` region
 is used only when creating a project; an existing project keeps its region.
-The CLI, Composer packages, and Alchemy executable MUST be pinned in dev
-dependencies. Alchemy is direct because pnpm does not expose transitive bins.
-Composer packages are pinned to `0.28.0-dev.3`, the published version introducing
-the bundled-dependencies mode, until that mode is available in a stable release.
+The `prisma` CLI and the Composer packages MUST be pinned to exact versions in dev
+dependencies, and moved together: `prisma` MUST be the release whose dependencies
+name the same Composer version, or `prisma deploy` stops with `CLI.SECOND_PACKAGE_COPY`.
+Composer runs Alchemy in process from its own dependency, so Studio does not list
+`alchemy` or `effect`.
 
 ## Running the Server as Another App's Service
 
@@ -66,9 +65,9 @@ project; the browser's current workspace does not change an existing CLI session
 - Deploys MUST run on branch pushes and MAY be rerun manually. Opening a PR alone
   does not trigger a deployment. Fork repositories MUST skip the deployment job.
 - Deploys MUST check out the triggering commit. The official action MUST select
-  production for the default branch and an isolated stage for other branches.
-  Studio MUST NOT override the stage with a PR merge ref or force `main` into a stage.
-- Stage names MUST retain the exact Git ref, including slashes and case. Composer
+  production for the default branch and an isolated environment for other branches.
+  Studio MUST NOT override the environment with a PR merge ref or force `main` into one.
+- Environment names MUST retain the exact Git ref, including slashes and case. Composer
   validates Git refs; Studio MUST NOT slug or truncate them. Distinct branches
   such as `feature/foo` and `feature-foo` must stay distinct.
 - The service name MUST remain `demo` inside every environment. Composer manages
@@ -80,6 +79,8 @@ project; the browser's current workspace does not change an existing CLI session
 
 The workflow MUST use the pinned official `prisma/cloud-deploy-action` with
 `install-command: pnpm install --frozen-lockfile` and `module: module.ts`.
+The pinned action MUST read the run report of the Composer version Studio pins:
+Composer 0.45 writes version 3, which the action reads from v1.13.1.
 Its build command MUST run `pnpm build:deploy` followed by the Composer assembly
 regression test and the assembled database bundle boot test on Linux,
 before deployment. The action runs the installed Prisma CLI under Bun.
@@ -92,7 +93,7 @@ build-machine files and fail Linux assembly. Generated Composer and Alchemy
 directories MUST be gitignored and excluded from lint/typecheck.
 
 The bundled server MUST read its HTTP port from `service.port()` through the
-prebuilt-assets module and bind `0.0.0.0`. The root Module MUST bind its reserved
+prebuilt-assets module and bind `0.0.0.0`. The app root MUST bind the service's reserved
 port parameter to `8080`, which Composer also uses for Compute's HTTP mapping.
 The bundled server MUST rely on its actual `Bun.serve` bind to detect port
 conflicts. A successful TCP connection probe does not establish whether this
@@ -119,7 +120,7 @@ helper. The connection's cleanup does not depend on a workflow firing on deletio
 Successful non-default branch deploys MUST update one sticky PR comment on each
 already-open PR for that same repository branch, using the action's `url` output.
 The existing `<!-- studio-compute-preview -->` marker MUST be retained, and the
-comment MUST show the exact stage name and `demo` service. Only comments owned
+comment MUST show the exact environment name and the `studio.demo` service. Only comments owned
 by `github-actions[bot]` may be edited. A branch without an open PR still deploys;
 its URL remains available in the action's workflow summary.
 
@@ -139,3 +140,7 @@ clear the obsolete environment explicitly before deploying.
 
 Before merging, connect the intended project, rerun the branch workflow, and verify
 the preview URL. The merge push then deploys the stable demo on the default branch.
+
+Upgrading Composer is one-way for each environment. Since 0.35, Composer names every platform resource by its full address (`studio.demo`), and since 0.45 it stores the variables it sets on each service. An older Composer that deploys an upgraded environment afterwards stops, or looks for the old names and recreates the resources. So an environment MUST NOT be redeployed from a commit that pins an older Composer: do not rerun an old workflow run, and do not revert a Composer upgrade on `main`; fix forward instead.
+
+Studio moved from Composer 0.28 straight to 0.45. Composer's guide asks an environment last deployed before 0.35 to deploy once with 0.35 to 0.39 first, because otherwise a service can receive another service's old variable until its next deployment. Studio's app has one service with no dependencies and no databases or buckets, so there is no other service's variable to receive. The direct upgrade was tested on a preview environment that Composer 0.28 had deployed first: the service was updated in place, kept its URL, passed the `/api/config` check, and the 0.28 variables (`COMPOSER_DEMO_ORIGIN`, `COMPOSER_DEMO_PORT`) were deleted. The hosted demo keeps no data, so if an environment's upgrade still fails, removing it and deploying again loses nothing. Call Composer's `destroy` operation from `@prisma/composer/control` with the pinned Composer, as Composer's deploy guide shows under "Removing an app or an environment", then rerun the branch's workflow once it returns `ok`. It removes the environment's resources and its Platform branch but keeps the Git branch, so an open pull request stays open; deleting the Git branch would close it. The environment then gets a new generated URL, as Composer's deploy guide says of recreated apps: take the new URL from the rerun workflow's output, and update every link to the old one. The call needs `environment` (the Git branch name, or `'production'` for `main`), `config: { value, file }`, where `value` is the `deploy` section of `prisma.config.ts` and `file` is that file's path, `PRISMA_SERVICE_TOKEN` and `PRISMA_WORKSPACE_ID` in the environment (it does not use a `prisma auth login` session), and a finished `pnpm build:deploy`, because it assembles the app as a deploy does. For production, when nothing else in the project holds an app, a database or a bucket (a preview environment, or a service made by hand), it also deletes the `studio` project, which then has to be created and connected again as described under Git Connection and Credentials. Do not delete production's resources by hand in Prisma Console, because Composer's hosted deploy state would still list them.

@@ -4,17 +4,18 @@ import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 
 import studio from "../../demo/ppg-dev/compute-service";
+import app from "../../module";
 import {
   buildPreviewCommentBody,
   PREVIEW_COMMENT_MARKER,
 } from "./compute-preview-utils.mjs";
 
 describe("buildPreviewCommentBody", () => {
-  it("retains the sticky marker and reports the Composer service and stage", () => {
+  it("retains the sticky marker and reports the Composer service and environment", () => {
     expect(
       buildPreviewCommentBody({
         branchName: "codex/public-origin-main",
-        serviceName: "demo",
+        serviceName: "studio.demo",
         serviceUrl: "https://example.cdg.prisma.build",
       }),
     ).toBe(
@@ -22,8 +23,8 @@ describe("buildPreviewCommentBody", () => {
         PREVIEW_COMMENT_MARKER,
         "Compute preview deployed with Prisma Composer.",
         "",
-        "Stage: `codex/public-origin-main`",
-        "Service: `demo`",
+        "Environment: `codex/public-origin-main`",
+        "Service: `studio.demo`",
         "Preview: https://example.cdg.prisma.build",
       ].join("\n"),
     );
@@ -63,7 +64,7 @@ describe("Composer preview workflow", () => {
     expect(result.stderr).not.toContain("Unexpected request");
   });
 
-  it("deploys branch pushes with OIDC and lets the action select production or the exact preview stage", async () => {
+  it("deploys branch pushes with OIDC and lets the action select production or the exact preview environment", async () => {
     const workflow = await readFile(
       new URL("../../.github/workflows/compute-preview.yml", import.meta.url),
       "utf8",
@@ -76,6 +77,7 @@ describe("Composer preview workflow", () => {
     expect(workflow).toContain("  push:");
     expect(workflow).toContain("id-token: write");
     expect(workflow).not.toContain("          stage:");
+    expect(workflow).not.toContain("          environment:");
     expect(workflow).toContain("pnpm build:deploy &&");
     expect(workflow).toContain("demo/ppg-dev/compute-service.test.ts");
     expect(workflow).toContain("demo/ppg-dev/build-compute.test.ts");
@@ -104,7 +106,9 @@ describe("Composer preview workflow", () => {
       "github.ref_name != github.event.repository.default_branch",
     );
     expect(workflow).toContain("PREVIEW_BRANCH_NAME: ${{ github.ref_name }}");
-    expect(workflow).toContain(`PREVIEW_SERVICE_NAME: ${studio.name}`);
+    expect(workflow).toContain(
+      `PREVIEW_SERVICE_NAME: ${app.name}.${studio.name}`,
+    );
     expect(workflow).not.toContain("PREVIEW_PR_NUMBER:");
   });
 
