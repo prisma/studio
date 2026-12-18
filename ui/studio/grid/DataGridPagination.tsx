@@ -548,8 +548,8 @@ function RowCount(props: { label: string }) {
 
 /**
  * Tracks whether the row count gets a tooltip and a Tab stop: only while it is
- * cut short and still readable, that is, while at least one digit and the
- * ellipsis show, and while it lies wholly inside every box that clips it.
+ * cut short and still readable, that is, while at least its first digit and
+ * the ellipsis show, and while it lies wholly inside every box that clips it.
  *
  * A narrow footer can squeeze the count to its padding, or push it past the
  * card's edge. A Tab stop there would land on nothing readable, open no
@@ -623,51 +623,96 @@ function isRowCountReadablyTruncated(
     return false;
   }
 
-  const style = getComputedStyle(node);
+  // Everything is compared in `getBoundingClientRect` pixels, which include
+  // any CSS `zoom` on an ancestor, so a host page that scales Studio gets the
+  // same answer. `clientWidth` and the like are scaled to match.
   const box = node.getBoundingClientRect();
   // Half a pixel of slack for sub-pixel layout.
   const isInsideClippingBoxes = clippingBoxes.every((clippingBox) => {
-    const clip = clippingBox.getBoundingClientRect();
-    const left = clip.left + clippingBox.clientLeft;
+    const clip = getInnerBox(clippingBox);
 
-    return (
-      box.left >= left - 0.5 &&
-      box.right <= left + clippingBox.clientWidth + 0.5
-    );
+    return box.left >= clip.left - 0.5 && box.right <= clip.right + 0.5;
   });
 
   if (!isInsideClippingBoxes) {
     return false;
   }
 
+  const style = getComputedStyle(node);
+  const scale = getScale(node, box);
   const textWidth =
-    node.clientWidth -
-    parseFloat(style.paddingLeft) -
-    parseFloat(style.paddingRight);
+    (node.clientWidth -
+      parseFloat(style.paddingLeft) -
+      parseFloat(style.paddingRight)) *
+    scale;
 
-  return textWidth >= getReadableWidth(style);
+  return textWidth >= getReadableWidth(node, style, scale);
+}
+
+/** How much an element is scaled, for example by CSS `zoom`. */
+function getScale(element: HTMLElement, box: DOMRect): number {
+  return element.offsetWidth > 0 ? box.width / element.offsetWidth : 1;
+}
+
+/** An element's box inside its borders, where it clips its content. */
+function getInnerBox(element: HTMLElement): { left: number; right: number } {
+  const box = element.getBoundingClientRect();
+  const scale = getScale(element, box);
+  const left = box.left + element.clientLeft * scale;
+
+  return { left, right: left + element.clientWidth * scale };
+}
+
+/**
+ * The width of the count's first character and an ellipsis: the least that
+ * still shows part of the number. The character is measured in place, so it
+ * has the count's real font and figures; the ellipsis is measured on a
+ * canvas, falling back to 1em where text can't be measured there.
+ */
+function getReadableWidth(
+  node: HTMLElement,
+  style: CSSStyleDeclaration,
+  scale: number,
+): number {
+  const fontSize = parseFloat(style.fontSize);
+  let firstCharacterWidth = fontSize * scale;
+  const text = node.firstChild;
+
+  if (text instanceof Text && text.length > 0) {
+    const range = document.createRange();
+
+    range.setStart(text, 0);
+    range.setEnd(text, 1);
+    firstCharacterWidth = range.getBoundingClientRect().width;
+  }
+
+  return firstCharacterWidth + getEllipsisWidth(style, fontSize) * scale;
 }
 
 let measuringContext: CanvasRenderingContext2D | null | undefined;
 
-/**
- * The width of one digit and an ellipsis in the count's font: the least that
- * still shows part of the number. Falls back to 1.5em where text can't be
- * measured.
- */
-function getReadableWidth(style: CSSStyleDeclaration): number {
+function getEllipsisWidth(
+  style: CSSStyleDeclaration,
+  fontSize: number,
+): number {
   if (measuringContext === undefined) {
     measuringContext = document.createElement("canvas").getContext("2d");
   }
 
-  // Some engines leave the `font` shorthand of a computed style empty.
-  if (!measuringContext || !style.font) {
-    return parseFloat(style.fontSize) * 1.5;
+  if (!measuringContext) {
+    return fontSize;
   }
 
-  measuringContext.font = style.font;
+  // Built from the longhands: Chrome leaves the computed `font` shorthand
+  // empty when, for example, `font-feature-settings` is set.
+  measuringContext.font = [
+    style.fontStyle,
+    style.fontWeight,
+    style.fontSize,
+    style.fontFamily,
+  ].join(" ");
 
-  return measuringContext.measureText("0\u2026").width;
+  return measuringContext.measureText("\u2026").width;
 }
 
 function getRowCountLabel(

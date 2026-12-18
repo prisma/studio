@@ -192,6 +192,59 @@ afterEach(async () => {
   context = undefined;
 });
 
+/**
+ * Resizes the window one pixel at a time and, at each width, compares the row
+ * count's Tab stop with what the browser shows: it must have one exactly while
+ * at least its first digit and the ellipsis are visible. Returns the widths
+ * where they disagree, and those where it has a Tab stop.
+ */
+async function sweepRowCountTabStops(from: number, to: number) {
+  const missed: number[] = [];
+  const extra: number[] = [];
+  const tabStops: number[] = [];
+
+  for (let width = from; width <= to; width++) {
+    await page.setViewportSize({ height: 900, width });
+    await page.waitForTimeout(150);
+    // Measures, in the count's own font, the narrowest text the browser
+    // still shows a digit in: its first character and "…".
+    const state = await rowCountLabel().evaluate((el) => {
+      const style = getComputedStyle(el);
+      const box = el.getBoundingClientRect();
+      // CSS `zoom` scales boxes but not `clientWidth`.
+      const scale = box.width / (el as HTMLElement).offsetWidth;
+      const probe = el.cloneNode() as HTMLElement;
+      probe.textContent = `${el.textContent[0]}\u2026`;
+      probe.style.cssText =
+        "position:absolute;visibility:hidden;width:auto;padding:0;display:inline-block";
+      el.parentElement!.append(probe);
+      const digitAndEllipsis = probe.getBoundingClientRect().width;
+      probe.remove();
+      return {
+        showsDigit:
+          el.scrollWidth > el.clientWidth &&
+          (el.clientWidth -
+            parseFloat(style.paddingLeft) -
+            parseFloat(style.paddingRight)) *
+            scale >=
+            digitAndEllipsis,
+        tabStop: el.getAttribute("tabindex") === "0",
+      };
+    });
+    if (state.showsDigit && !state.tabStop) {
+      missed.push(width);
+    }
+    if (!state.showsDigit && state.tabStop) {
+      extra.push(width);
+    }
+    if (state.tabStop) {
+      tabStops.push(width);
+    }
+  }
+
+  return { extra, missed, tabStops };
+}
+
 describe("the table footer with infinite scroll", () => {
   it("shows page controls while paging", async () => {
     await openTable();
@@ -521,6 +574,77 @@ describe("the table footer with infinite scroll", () => {
     await expect(infiniteScrollSwitch().boundingBox()).resolves.toEqual(
       switchBox,
     );
+  });
+
+  it.each([
+    { from: 405, infinite: true, to: 430 },
+    { from: 640, infinite: false, to: 656 },
+  ])(
+    "has a Tab stop exactly while a digit still shows (infinite scroll $infinite, $from-$to px)",
+    async ({ from, infinite, to }) => {
+      await openTable(from, { tableName: wideTable.name });
+      if (infinite) {
+        await infiniteScrollSwitch().click();
+        await expect.poll(() => pageControls().count()).toBe(0);
+      }
+
+      const { extra, missed, tabStops } = await sweepRowCountTabStops(from, to);
+
+      expect(missed).toEqual([]);
+      expect(extra).toEqual([]);
+      expect(tabStops.length).toBeGreaterThan(0);
+    },
+  );
+
+  it("has a Tab stop exactly while a digit still shows in a page zoomed out with CSS", async () => {
+    await openTable(400, { tableName: wideTable.name });
+    await infiniteScrollSwitch().click();
+    await expect.poll(() => pageControls().count()).toBe(0);
+    // A host page can scale Studio with CSS `zoom`. Zoomed out, the page
+    // still fits the window, so focusing the count scrolls nothing.
+    await page.evaluate(() => {
+      document.documentElement.style.zoom = "0.9";
+    });
+
+    const { extra, missed, tabStops } = await sweepRowCountTabStops(360, 400);
+
+    expect(missed).toEqual([]);
+    expect(extra).toEqual([]);
+    expect(tabStops.length).toBeGreaterThan(0);
+
+    // Where it has a Tab stop, Tab reaches it and shows the full count.
+    await page.setViewportSize({ height: 900, width: tabStops[0]! });
+    await expect.poll(() => rowCountLabel().getAttribute("tabindex")).toBe("0");
+    await infiniteScrollSwitch().focus();
+    await page.keyboard.press("Tab");
+    await expect.poll(isRowCountFocused).toBe(true);
+    await expect
+      .poll(() =>
+        page
+          .getByRole("tooltip")
+          .filter({ hasText: /^2,600 rows$/ })
+          .isVisible(),
+      )
+      .toBe(true);
+    await expect(footerScrollLeft()).resolves.toBe(0);
+  });
+
+  it("has a Tab stop exactly while a digit still shows in a page zoomed in with CSS", async () => {
+    await openTable(500, { tableName: wideTable.name });
+    await infiniteScrollSwitch().click();
+    await expect.poll(() => pageControls().count()).toBe(0);
+    // Zoomed in, the page is taller than the window, and focusing anything
+    // below the fold scrolls the page (which closes tooltips), so this only
+    // checks where the count has a Tab stop.
+    await page.evaluate(() => {
+      document.documentElement.style.zoom = "1.1";
+    });
+
+    const { extra, missed, tabStops } = await sweepRowCountTabStops(440, 480);
+
+    expect(missed).toEqual([]);
+    expect(extra).toEqual([]);
+    expect(tabStops.length).toBeGreaterThan(0);
   });
 
   it("adds no Tab stop while the whole row count fits", async () => {
