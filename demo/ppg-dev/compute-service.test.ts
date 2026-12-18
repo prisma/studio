@@ -60,7 +60,7 @@ describe("Studio Composer app", () => {
     const services = graph.nodes.filter(({ node }) => node.kind === "service");
 
     expect(services).toHaveLength(1);
-    expect(services[0]?.id).toBe("demo");
+    expect(services[0]?.id).toBe("studio.demo");
     expect(studio.build).toMatchObject({
       type: "node",
       dir: "../../deploy",
@@ -97,6 +97,7 @@ describe("Studio Composer app", () => {
         build,
         address: studio.name,
         cwd,
+        configDirectory: process.cwd(),
         report: (report) => reports.push(report),
       });
       const bundleDir = join(artifact.dir, "bundle");

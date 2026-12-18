@@ -10,7 +10,7 @@ import {
 } from "./compute-preview-utils.mjs";
 
 describe("buildPreviewCommentBody", () => {
-  it("retains the sticky marker and reports the Composer service and stage", () => {
+  it("retains the sticky marker and reports the Composer service and environment", () => {
     expect(
       buildPreviewCommentBody({
         branchName: "codex/public-origin-main",
@@ -22,7 +22,7 @@ describe("buildPreviewCommentBody", () => {
         PREVIEW_COMMENT_MARKER,
         "Compute preview deployed with Prisma Composer.",
         "",
-        "Stage: `codex/public-origin-main`",
+        "Environment: `codex/public-origin-main`",
         "Service: `demo`",
         "Preview: https://example.cdg.prisma.build",
       ].join("\n"),
@@ -63,7 +63,7 @@ describe("Composer preview workflow", () => {
     expect(result.stderr).not.toContain("Unexpected request");
   });
 
-  it("deploys branch pushes with OIDC and lets the action select production or the exact preview stage", async () => {
+  it("deploys branch pushes with OIDC and lets the action select production or the exact preview environment", async () => {
     const workflow = await readFile(
       new URL("../../.github/workflows/compute-preview.yml", import.meta.url),
       "utf8",
@@ -76,6 +76,7 @@ describe("Composer preview workflow", () => {
     expect(workflow).toContain("  push:");
     expect(workflow).toContain("id-token: write");
     expect(workflow).not.toContain("          stage:");
+    expect(workflow).not.toContain("          environment:");
     expect(workflow).toContain("pnpm build:deploy &&");
     expect(workflow).toContain("demo/ppg-dev/compute-service.test.ts");
     expect(workflow).toContain("demo/ppg-dev/build-compute.test.ts");
