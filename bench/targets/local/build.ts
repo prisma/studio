@@ -16,13 +16,14 @@ import { existsSync, readFileSync } from "node:fs";
 import {
   mkdir,
   mkdtemp,
+  readdir,
   readFile,
   rm,
   stat,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, extname, join, relative, resolve } from "node:path";
+import { dirname, extname, join, relative, resolve, sep } from "node:path";
 import { brotliCompressSync, constants, gzipSync } from "node:zlib";
 
 import { build, type Metafile, type Plugin } from "esbuild";
@@ -182,8 +183,8 @@ export function captureBuildSourceState(repoRoot: string): string | undefined {
 }
 
 interface BuildStamp {
-  mtimeMs: number;
-  size: number;
+  /** Every file under `dist/`: its path there and the SHA-256 of its bytes. */
+  files: [path: string, sha256: string][];
   source?: string;
 }
 
@@ -191,9 +192,39 @@ function buildStampPath(repoRoot: string): string {
   return resolve(repoRoot, "node_modules/.cache/studio-bench/build-stamp.json");
 }
 
-async function readPackageUiStat(repoRoot: string) {
-  const { mtimeMs, size } = await stat(resolve(repoRoot, "dist/ui/index.js"));
-  return { mtimeMs, size };
+/**
+ * Hashes every file under `dist/`, sorted by path, so an edited, added or
+ * removed file changes the result. It hashes content, not size and time, so
+ * an edit that keeps both still counts.
+ */
+async function hashDistFiles(repoRoot: string): Promise<BuildStamp["files"]> {
+  const distDir = resolve(repoRoot, "dist");
+  const files: BuildStamp["files"] = [];
+
+  async function visit(dir: string): Promise<void> {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      const name = relative(distDir, path).split(sep).join("/");
+
+      if (entry.isDirectory()) {
+        await visit(path);
+      } else if (entry.isFile()) {
+        files.push([
+          name,
+          createHash("sha256")
+            .update(await readFile(path))
+            .digest("hex"),
+        ]);
+      } else {
+        // `pnpm build` writes only files. Reading a named pipe would wait for
+        // a writer, and a link could point anywhere.
+        throw new Error(`dist/${name} is not a regular file`);
+      }
+    }
+  }
+
+  await visit(distDir);
+  return files.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
 /**
@@ -205,15 +236,16 @@ export async function writeBenchBuildStamp(
   source: string | undefined,
 ): Promise<void> {
   const path = buildStampPath(repoRoot);
-  const stamp: BuildStamp = { ...(await readPackageUiStat(repoRoot)), source };
+  const stamp: BuildStamp = { files: await hashDistFiles(repoRoot), source };
   await mkdir(dirname(path), { recursive: true });
   await writeFile(path, JSON.stringify(stamp));
 }
 
 /**
  * Fails unless `dist/` is the one `buildPackage` produced, from the source
- * that is checked out now. A plain `pnpm build` compiles development-only
- * checks into Studio, and a build of another commit measures other code.
+ * that is checked out now, with no file edited, added or removed since. A
+ * plain `pnpm build` compiles development-only checks into Studio, and a
+ * build of another commit measures other code.
  */
 export async function assertBenchBuild(
   repoRoot: string,
@@ -221,17 +253,16 @@ export async function assertBenchBuild(
 ): Promise<void> {
   const [stamp, current] = await Promise.all([
     readFile(buildStampPath(repoRoot), "utf8").then(
-      (text) => JSON.parse(text) as BuildStamp,
+      (text) => JSON.parse(text) as Partial<BuildStamp>,
       () => null,
     ),
-    readPackageUiStat(repoRoot).catch(() => null),
+    hashDistFiles(repoRoot).catch(() => null),
   ]);
 
   if (
     !stamp ||
     !current ||
-    stamp.mtimeMs !== current.mtimeMs ||
-    stamp.size !== current.size ||
+    JSON.stringify(stamp.files) !== JSON.stringify(current) ||
     source === undefined ||
     stamp.source !== source
   ) {
