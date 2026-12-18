@@ -487,7 +487,8 @@ export function DataGridPagination(props: DataGridPaginationProps) {
  * ellipsis and becomes a Tab stop with a tooltip that shows the full count on
  * hover, keyboard focus or a tap. While the whole count fits, it is plain text
  * and adds nothing to the Tab order; so does a count with no readable text
- * left (see `useRowCountTooltip`).
+ * left (see `useRowCountTooltip`). A count that has focus when that happens
+ * keeps its Tab stop until focus leaves it.
  */
 function RowCount(props: { label: string }) {
   const { label } = props;
@@ -495,6 +496,10 @@ function RowCount(props: { label: string }) {
   // Controlled, so the tooltip closes when the count fits again and a tap
   // can open it (Radix opens tooltips only on hover and keyboard focus).
   const [isOpen, setIsOpen] = useState(false);
+  // A count that has focus keeps its Tab stop until it loses focus, even once
+  // it fits again or no digit shows: taking `tabIndex` away from the focused
+  // element would send focus to the page.
+  const [isFocused, setIsFocused] = useState(false);
 
   useEffect(() => {
     if (!hasTooltip) {
@@ -532,8 +537,10 @@ function RowCount(props: { label: string }) {
               event.preventDefault();
               setIsOpen(true);
             }}
+            onFocus={() => setIsFocused(true)}
+            onBlur={() => setIsFocused(false)}
             // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
-            tabIndex={hasTooltip ? 0 : undefined}
+            tabIndex={hasTooltip || isFocused ? 0 : undefined}
           >
             {label}
           </span>

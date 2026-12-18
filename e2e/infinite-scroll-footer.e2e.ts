@@ -475,6 +475,47 @@ describe("the table footer with infinite scroll", () => {
       ).resolves.toBe(true);
     });
 
+    it("keeps focus when the window grows until the whole count fits", async () => {
+      await openTable(420);
+      await turnOnInfiniteScroll();
+      await page.keyboard.press("Tab");
+      await expect.poll(isRowCountFocused).toBe(true);
+      await expect.poll(() => rowCountTooltip().isVisible()).toBe(true);
+
+      // The count no longer needs a tooltip, but it still has focus, so it
+      // keeps its Tab stop instead of sending focus to the page.
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await expect.poll(isRowCountTruncated).toBe(false);
+      await expect.poll(() => rowCountTooltip().count()).toBe(0);
+      await expect(isRowCountFocused()).resolves.toBe(true);
+
+      // Shift+Tab still goes back to the switch, and then the count, which
+      // fits, is no longer a Tab stop.
+      await page.keyboard.press("Shift+Tab");
+      await expect(
+        infiniteScrollSwitch().evaluate((el) => el === document.activeElement),
+      ).resolves.toBe(true);
+      await expect
+        .poll(() => rowCountLabel().getAttribute("tabindex"))
+        .toBeNull();
+    });
+
+    it("keeps focus when the window shrinks until no digit shows", async () => {
+      await openTable(420);
+      await turnOnInfiniteScroll();
+      await page.keyboard.press("Tab");
+      await expect.poll(isRowCountFocused).toBe(true);
+
+      await page.setViewportSize({ width: 380, height: 800 });
+      await expect.poll(() => rowCountTooltip().count()).toBe(0);
+      await expect(isRowCountFocused()).resolves.toBe(true);
+
+      await page.keyboard.press("Shift+Tab");
+      await expect
+        .poll(() => rowCountLabel().getAttribute("tabindex"))
+        .toBeNull();
+    });
+
     it("closes its tooltip with Escape without clearing the cell selection", async () => {
       await openTable(420);
       await turnOnInfiniteScroll();
