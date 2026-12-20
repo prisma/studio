@@ -475,7 +475,7 @@ Pinning and drag reordering now animate the affected header and visible cells wi
 ## Column Stats for PostgreSQL Columns
 
 The chart button in a column header (next to pin and sort, reachable with Tab and Enter) shows what a column holds without writing SQL: how many distinct values it has, its most common values with their share of rows, the share of all other values, and the share of NULLs.
-Studio reads these numbers from Postgres's own planner statistics (`pg_stats`), with one catalog query per open and a five-second timeout, so they appear at once on a table of any size and never scan it. They are estimates from a sample, cover the whole table rather than the current filter, and say when Postgres last analysed the table; a table that was never analysed shows "No statistics yet".
+Studio reads these numbers from Postgres's own planner statistics (`pg_stats`), with one catalog query per open and a five-second timeout, so they appear at once on a table of any size and never scan it. They are estimates from a sample, cover the whole table rather than the current filter, and say when Postgres last analysed the table; a table that was never analysed shows "No statistics yet", and a view says Postgres keeps no statistics for views.
 Only the PostgreSQL adapter offers it, and only in the table view, not for SQL results.
 
 ## Readable PostgreSQL Type Names

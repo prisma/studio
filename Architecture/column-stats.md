@@ -13,12 +13,15 @@ This document is normative for column stats: the popover a column header's chart
 
 - Column stats MUST come from the database's own statistics, never from scanning the table. There are no fallback queries and Studio never runs `ANALYZE`.
 - `Adapter.columnStats` is optional. Its presence is the capability: the UI offers column stats only when it is defined. Only the PostgreSQL adapter implements it.
-- The PostgreSQL adapter runs one catalog query per popover open, with `COLUMN_STATS_TIMEOUT_MS` (5 s) combined with the caller's abort signal. A timeout is reported as a plain sentence; other failures pass the database's message through.
+- The PostgreSQL adapter runs one catalog query per popover open, aborted after `COLUMN_STATS_TIMEOUT_MS` (5 s) or when the caller's signal aborts (combined by hand with an `AbortController`, so it does not depend on `AbortSignal.any`). A timeout is reported as a plain sentence; other failures pass the database's message through, with a line saying to reopen to try again.
 - The query reads `pg_stats` joined to `pg_class` (for `reltuples`) and `pg_stat_user_tables` (for the later of `last_analyze` and `last_autoanalyze`). Schema, table and column names are bound parameters.
-- `pg_stats` keeps a separate `inherited = true` row for a table together with its inheritance or partition children. The query uses that row when the table has children (`relhassubclass`) or is partitioned (`relkind = 'p'`), matching the table view, which reads the parent with its children.
+- `pg_stats` keeps a separate `inherited = true` row for a table together with its inheritance or partition children. The query uses that row when the table has children (`relhassubclass`) or is partitioned (`relkind = 'p'`), matching the table view, which reads the parent with its children. That row's negative `n_distinct` is a share of all rows in the tree, so the row count it is multiplied by is the sum of `reltuples` over the parent and its descendants (partitioned parents hold no rows), or unknown when any of them was never analysed. Studio's introspection does not list partitioned tables today, so the `relkind = 'p'` case only matters to other adapter callers.
 - `most_common_vals` is an `anyarray`, which cannot be unnested, so it is printed as text and read back as `text[]`. When that does not split one-to-one with `most_common_freqs` (element types with their own delimiter), no values are shown rather than mismatched ones. Array columns show whole-array values; `most_common_elems` is out of scope.
-- `n_distinct`: positive is a count; negative is minus the distinct share of rows, multiplied by `reltuples`; `-1` means every value is unique; `0`, or a negative value with unknown `reltuples`, is shown as unknown.
+- `n_distinct`: positive is a count; negative is minus the distinct share of rows, multiplied by the row count; `-(1 - null_frac)` (exactly `-1` without NULLs) means every non-NULL value is unique; `0`, or a negative value with an unknown row count, is shown as unknown.
+- The parser keeps at most `MAX_COMMON_VALUES` (10) most common values; the other values' share and count are computed after that cut, so every row is accounted for once.
 - No `pg_stats` row (never analysed, or the user may not read the column, since `pg_stats` hides such rows) MUST show "No statistics yet", not an error.
+- Views never have statistics. The result says so (`isView`), and the popover says "No statistics for views" instead of promising statistics after the next analyse.
+- The popover content is portalled, but React events still bubble to the header cell, which is a drag handle, so it stops `mousedown` and `pointerdown`: selecting text in it must never reorder columns.
 
 ## Presentation
 
@@ -34,5 +37,6 @@ Autovacuum never runs in Prisma Postgres dev, so `demo/ppg-dev/seed-database.ts`
 ## Testing Requirements
 
 - Parser unit tests for `n_distinct` (positive, negative, `-1`, unknown), `null_frac`, most common values, the other values share and count, and missing statistics.
-- Real-PGlite adapter tests for skewed data, inheritance and partition parents, a never-analysed table, names that need quoting, and the MySQL and SQLite adapters lacking the method.
-- `e2e/column-stats.e2e.ts` against the Postgres demo: the popover's numbers on a table with a known distribution, dark mode, the analysed seed, keyboard access, the empty state, and no button in the SQL view.
+- Parser tests for more than 10 common values and a unique column with NULLs.
+- Real-PGlite adapter tests for skewed data, inheritance and partition parents (including an empty parent over unique children), a never-analysed table, a view, names that need quoting, the timeout, and the MySQL and SQLite adapters lacking the method.
+- `e2e/column-stats.e2e.ts` against the Postgres demo: the popover's numbers on a table with a known distribution, dark mode, the analysed seed, keyboard access, dragging inside the popover leaving the column order alone, the empty state, and no button in the SQL view.

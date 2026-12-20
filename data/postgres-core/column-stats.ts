@@ -10,6 +10,9 @@ import { getPostgreSQLBuilder } from "./builder";
  */
 export const COLUMN_STATS_TIMEOUT_MS = 5_000;
 
+/** The most common values Studio lists; the rest count as other values. */
+export const MAX_COMMON_VALUES = 10;
+
 export interface ColumnStatsRow {
   analyzed_at: number | string | null;
   has_stats: boolean | null;
@@ -17,6 +20,7 @@ export interface ColumnStatsRow {
   most_common_vals: unknown;
   n_distinct: number | string | null;
   null_frac: number | string | null;
+  relkind: string | null;
   reltuples: number | string | null;
 }
 
@@ -28,6 +32,11 @@ export interface ColumnStatsRow {
  * inheritance or partition children together. Studio's table view reads the
  * parent with its children, so that row is the one to use whenever the
  * table has children; a partitioned table only has that row.
+ *
+ * That row's negative `n_distinct` is a share of the parent's and children's
+ * rows together, so the row count adds up the whole inheritance tree
+ * (partitioned parents hold no rows of their own). It is unknown (-1) when
+ * any table in the tree was never analysed or vacuumed.
  *
  * `most_common_vals` is an `anyarray`, which no function can unnest, so it
  * is printed as text and read back as `text[]`.
@@ -44,7 +53,17 @@ export function getColumnStatsQuery(
       s.n_distinct::float8 as n_distinct,
       to_json((s.most_common_vals::text)::text[]) as most_common_vals,
       to_json(s.most_common_freqs::float8[]) as most_common_freqs,
-      c.reltuples::float8 as reltuples,
+      c.relkind::text as relkind,
+      case when s.inherited then (
+        with recursive tree(oid) as (
+          select c.oid
+          union all
+          select i.inhrelid from pg_catalog.pg_inherits i join tree on i.inhparent = tree.oid
+        )
+        select case when bool_or(t_cls.reltuples < 0) then -1 else sum(t_cls.reltuples) end
+        from tree join pg_catalog.pg_class t_cls on t_cls.oid = tree.oid
+        where t_cls.relkind <> 'p'
+      ) else c.reltuples end::float8 as reltuples,
       (extract(epoch from greatest(t.last_analyze, t.last_autoanalyze)) * 1000)::float8 as analyzed_at
     from pg_catalog.pg_class c
     join pg_catalog.pg_namespace n on n.oid = c.relnamespace
@@ -87,7 +106,7 @@ export function parseColumnStatsRow(
   // back as `text[]` one-to-one; show no values rather than mismatched ones.
   const mostCommonValues =
     values.length === freqs.length
-      ? values.map((value, index) => ({
+      ? values.slice(0, MAX_COMMON_VALUES).map((value, index) => ({
           fraction: clampFraction(freqs[index] ?? 0),
           value: String(value),
         }))
@@ -115,14 +134,25 @@ export function parseColumnStatsRow(
       ? null
       : Math.max(0, distinctCount - mostCommonValues.length);
 
+  // A column whose values all differ is stored as -(1 - null_frac): exactly
+  // -1 without NULLs. Postgres keeps it as a float4, so allow for rounding.
+  const isEveryValueUnique =
+    nDistinct !== null &&
+    nDistinct < 0 &&
+    Math.abs(nDistinct + (1 - nullFraction)) < 1e-4;
+
   return {
     distinctCount,
-    isEveryValueUnique: nDistinct === -1,
+    isEveryValueUnique,
     mostCommonValues,
     nullFraction,
     otherValuesCount,
     otherValuesFraction,
   };
+}
+
+export function isViewRow(row: ColumnStatsRow | undefined) {
+  return row?.relkind === "v";
 }
 
 export function parseAnalyzedAt(row: ColumnStatsRow | undefined) {

@@ -106,7 +106,11 @@ export function ColumnStatsPopover(props: ColumnStatsPopoverProps) {
         aria-label={`Column stats for ${column.name}`}
         className="flex w-80 flex-col p-0"
         data-testid="column-stats-popover"
+        // React events from the portalled popover still bubble to the header
+        // cell, which is a drag handle: pressing here must not start a drag.
         onClick={(event) => event.stopPropagation()}
+        onMouseDown={(event) => event.stopPropagation()}
+        onPointerDown={(event) => event.stopPropagation()}
         role="dialog"
       >
         <div className="flex items-center justify-between gap-2 px-4 pt-4">
@@ -139,11 +143,14 @@ function ColumnStatsBody(props: { state: LoadState }) {
         <span className="break-words text-muted-foreground">
           {state.message}
         </span>
+        <span className="text-xs text-muted-foreground">
+          Close and reopen to try again.
+        </span>
       </div>
     );
   }
 
-  const { analyzedAt, stats } = state.result;
+  const { analyzedAt, isView, stats } = state.result;
 
   if (!stats) {
     return (
@@ -151,9 +158,13 @@ function ColumnStatsBody(props: { state: LoadState }) {
         <span className="flex h-9 w-9 items-center justify-center rounded-md bg-muted text-muted-foreground">
           <ChartBar size={16} />
         </span>
-        <span className="text-sm font-medium">No statistics yet</span>
+        <span className="text-sm font-medium">
+          {isView ? "No statistics for views" : "No statistics yet"}
+        </span>
         <span className="text-xs text-muted-foreground">
-          They appear after Postgres next analyses this table.
+          {isView
+            ? "Postgres keeps statistics for tables, not views."
+            : "They appear after Postgres next analyses this table."}
         </span>
       </div>
     );
@@ -197,7 +208,7 @@ function StatsBreakdown(props: { stats: ColumnStats }) {
       </div>
       {(stats.mostCommonValues.length > 0 || showOtherValues) && (
         <ul className="flex flex-col gap-2" aria-label="Most common values">
-          {stats.mostCommonValues.slice(0, 10).map((entry, index) => (
+          {stats.mostCommonValues.map((entry, index) => (
             <ShareRow
               key={index}
               barClassName="bg-chart-1"

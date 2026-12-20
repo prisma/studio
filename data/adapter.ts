@@ -500,6 +500,8 @@ export interface AdapterColumnStatsResult {
    * when the database does not say.
    */
   analyzedAt: number | null;
+  /** The relation is a view, which never has statistics of its own. */
+  isView: boolean;
   query: Query<unknown>;
   /** `null` when there are no statistics for the column (yet). */
   stats: ColumnStats | null;

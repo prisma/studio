@@ -57,6 +57,7 @@ function result(
 ): AdapterColumnStatsResult {
   return {
     analyzedAt: Date.now() - 2 * 60 * 60 * 1000,
+    isView: false,
     query: { parameters: [], sql: "" },
     stats,
     ...overrides,
@@ -220,6 +221,18 @@ describe("column stats popover", () => {
     expect(document.querySelector("button:not([aria-label])")).toBe(null);
   });
 
+  it("says a view has no statistics, rather than promising some", async () => {
+    render(() =>
+      Promise.resolve([null, result({ isView: true, stats: null })]),
+    );
+    await openStats();
+
+    const text = popoverText();
+    expect(text).toContain("No statistics for views");
+    expect(text).toContain("Postgres keeps statistics for tables, not views.");
+    expect(text).not.toContain("next analyses");
+  });
+
   it("shows a failure in plain words", async () => {
     render(() =>
       Promise.resolve([
@@ -234,6 +247,7 @@ describe("column stats popover", () => {
     const alert = document.querySelector('[role="alert"]');
     expect(alert?.textContent).toContain("Couldn't read the statistics");
     expect(alert?.textContent).toContain("permission denied for table visits");
+    expect(alert?.textContent).toContain("Close and reopen to try again.");
   });
 });
 

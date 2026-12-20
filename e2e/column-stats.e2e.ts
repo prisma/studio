@@ -236,6 +236,33 @@ describe("column stats", () => {
     await page.getByTestId("column-stats-popover").waitFor({ state: "hidden" });
   });
 
+  it("does not move the column when dragging inside the popover", async () => {
+    const page = await openTable(TABLE);
+    const columnOrder = () =>
+      page
+        .locator("th[data-grid-header-column-id]")
+        .evaluateAll((headers) =>
+          headers.map((header) =>
+            header.getAttribute("data-grid-header-column-id"),
+          ),
+        );
+    const before = await columnOrder();
+    const popover = await openStats(page, "country");
+
+    // Press on a value label and drag, as when selecting text to copy it.
+    const label = (await popover
+      .getByText("DE", { exact: true })
+      .boundingBox())!;
+    await page.mouse.move(label.x + 2, label.y + label.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(label.x - 300, label.y + label.height / 2, {
+      steps: 15,
+    });
+    await page.mouse.up();
+
+    expect(await columnOrder()).toEqual(before);
+  });
+
   it("says there are no statistics for a table that was never analysed", async () => {
     const page = await openTable(RAW_TABLE);
     const popover = await openStats(page, "label");

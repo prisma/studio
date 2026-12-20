@@ -1,5 +1,5 @@
 import { PGlite } from "@electric-sql/pglite";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import type { Adapter, Column } from "../adapter";
 import { createMySQLAdapter } from "../mysql-core";
@@ -24,6 +24,7 @@ function row(overrides: Partial<ColumnStatsRow>): ColumnStatsRow {
     most_common_vals: [],
     n_distinct: 0,
     null_frac: 0,
+    relkind: "r",
     reltuples: 1000,
     ...overrides,
   };
@@ -136,6 +137,33 @@ describe("parseColumnStatsRow", () => {
     expect(stats?.mostCommonValues).toEqual([]);
   });
 
+  it("shows at most 10 common values and counts the rest as other values", () => {
+    const values = Array.from({ length: 40 }, (_, index) => `v${index}`);
+    const stats = parseColumnStatsRow(
+      row({
+        most_common_freqs: values.map(() => 1 / 60),
+        most_common_vals: values,
+        n_distinct: 2040,
+      }),
+    );
+
+    expect(stats?.mostCommonValues.map((entry) => entry.value)).toEqual(
+      values.slice(0, 10),
+    );
+    expect(stats?.otherValuesCount).toBe(2030);
+    expect(stats?.otherValuesFraction).toBeCloseTo(50 / 60, 3);
+  });
+
+  it("reads a unique column with NULLs as every value unique", () => {
+    // Postgres stores -(1 - null_frac) for a column whose values all differ.
+    const stats = parseColumnStatsRow(
+      row({ n_distinct: -0.8, null_frac: 0.2, reltuples: 1000 }),
+    );
+
+    expect(stats?.isEveryValueUnique).toBe(true);
+    expect(stats?.distinctCount).toBe(800);
+  });
+
   it("returns null when there are no statistics", () => {
     expect(parseColumnStatsRow(undefined)).toBe(null);
     expect(parseColumnStatsRow(row({ has_stats: false }))).toBe(null);
@@ -204,6 +232,14 @@ describe("postgres-core columnStats (PGlite)", () => {
       create table "public"."events_1" partition of "public"."events" for values from (0) to (100);
       insert into "public"."events" select 'click', g from generate_series(0, 39) g;
       analyze "public"."events";
+
+      create table "public"."uparent" ("code" text);
+      create table "public"."uchild" () inherits ("public"."uparent");
+      insert into "public"."uchild" select 'code-' || g from generate_series(1, 1000) g;
+      analyze "public"."uchild";
+      analyze "public"."uparent";
+
+      create view "public"."visits_view" as select * from "public"."visits";
 
       create schema "odd ""schema""";
       create table "odd ""schema""".";drop table x;--" ("col""umn" text);
@@ -286,6 +322,57 @@ describe("postgres-core columnStats (PGlite)", () => {
     expect(error).toBe(null);
     expect(result!.stats!.nullFraction).toBeCloseTo(1 / 3, 5);
     expect(result!.stats!.mostCommonValues[0]?.value).toBe("v");
+  });
+
+  it("counts the children's rows for a parent whose values are unique", async () => {
+    const [, result] = await adapter.columnStats!(
+      { column: column("uparent", "code") },
+      options(),
+    );
+
+    expect(result!.stats!.isEveryValueUnique).toBe(true);
+    expect(result!.stats!.distinctCount).toBe(1000);
+  });
+
+  it("says a view has no statistics of its own", async () => {
+    const [error, result] = await adapter.columnStats!(
+      { column: column("visits_view", "country") },
+      options(),
+    );
+
+    expect(error).toBe(null);
+    expect(result!.stats).toBe(null);
+    expect(result!.isView).toBe(true);
+  });
+
+  it("gives up with a plain message when Postgres does not answer in time", async () => {
+    vi.useFakeTimers();
+
+    try {
+      const hanging = createPostgresAdapter({
+        executor: {
+          execute: (_query, executeOptions) =>
+            new Promise((resolve) => {
+              executeOptions?.abortSignal?.addEventListener("abort", () =>
+                resolve([new Error("This operation was aborted")]),
+              );
+            }),
+        },
+      });
+      const pending = hanging.columnStats!(
+        { column: column("visits", "country") },
+        options(),
+      );
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      const [error] = await pending;
+
+      expect(error?.message).toBe(
+        "Postgres did not return the statistics within 5 seconds.",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("reports a failed query as an error", async () => {
