@@ -200,6 +200,11 @@ describe("column stats popover", () => {
     await openStats();
 
     expect(popoverText()).toContain("every value is unique");
+    // With no common values listed, the remaining row is not "other" values.
+    const rows = [
+      ...document.querySelectorAll('[data-testid="column-stats-row"]'),
+    ].map((row) => row.textContent);
+    expect(rows).toEqual(["300 values100%", "NULL0%"]);
   });
 
   it("shows the empty state when there are no statistics", async () => {

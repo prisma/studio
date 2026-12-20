@@ -261,11 +261,14 @@ function ShareRow(props: {
 function formatOtherValues(stats: ColumnStats) {
   const count = stats.otherValuesCount;
 
+  // With no common values listed above it, this row holds every value.
+  const noun = stats.mostCommonValues.length === 0 ? "" : "other ";
+
   if (count === null || count === 0) {
-    return "Other values";
+    return noun ? "Other values" : "Values";
   }
 
-  return count === 1 ? "1 other value" : `${formatCount(count)} other values`;
+  return count === 1 ? `1 ${noun}value` : `${formatCount(count)} ${noun}values`;
 }
 
 function formatCount(value: number) {
