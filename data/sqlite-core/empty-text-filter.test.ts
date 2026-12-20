@@ -38,12 +38,13 @@ describe("sqlite-core empty text filtering", () => {
         "ts" datetime not null default current_timestamp,
         "dd" date not null default '2020-01-01',
         "bl" blob not null default x'00',
-        "j" json not null default '{}'
+        "j" json not null default '{}',
+        "nn" integer not null
       );
-      insert into "f" ("id", "t", "v", "d", "dt") values
-        (1, 'a', 'a', 'a', '2020-01-01'),
-        (2, '', '', '', ''),
-        (3, null, null, 'x', null);
+      insert into "f" ("id", "t", "v", "d", "dt", "nn") values
+        (1, 'a', 'a', 'a', '2020-01-01', 1),
+        (2, '', '', '', '', 2),
+        (3, null, null, 'x', null, 3);
     `);
 
     const [error, introspection] = await adapter.introspect({});
@@ -117,9 +118,10 @@ describe("sqlite-core empty text filtering", () => {
 
   // Every row holds the column's default. A comparison with the empty value
   // finds no row, and `is` / `is not` with an empty value check for NULL, as
-  // they do on a text column.
+  // they do on a text column. (The filter input turns an empty boolean into
+  // `false`, so boolean columns are only covered with the raw value below.)
   it.each(
-    ["n", "r", "b", "ts", "dd", "bl", "j"].flatMap((column) =>
+    ["n", "r", "ts", "dd", "bl", "j"].flatMap((column) =>
       (
         [
           ["=", []],
@@ -148,6 +150,17 @@ describe("sqlite-core empty text filtering", () => {
       await expect(
         idsFor(column, operator, "", { raw: true }),
       ).resolves.toEqual([]);
+    },
+  );
+
+  // Without a default, `''` used to reach the database, which compared the
+  // integer column with it as text, so `!=` found every row.
+  it.each(["=", "!="] as const)(
+    "NOT NULL integer without a default: raw empty value with %s finds no row",
+    async (operator) => {
+      await expect(idsFor("nn", operator, "", { raw: true })).resolves.toEqual(
+        [],
+      );
     },
   );
 });

@@ -123,9 +123,10 @@ describeMysql("mysql-core empty text filtering", () => {
 
   // Every row holds the column's default. A comparison with the empty value
   // finds no row, and `is` / `is not` with an empty value check for NULL, as
-  // they do on a text column.
+  // they do on a text column. (The filter input turns an empty boolean into
+  // `false`, so boolean columns are only covered with the raw value below.)
   it.each(
-    ["n", "dc", "b", "dt", "ts", "tm", "en", "vb"].flatMap((column) =>
+    ["n", "dc", "dt", "ts", "tm", "en", "vb"].flatMap((column) =>
       (
         [
           ["=", []],

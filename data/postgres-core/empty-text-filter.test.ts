@@ -46,12 +46,13 @@ describe("postgres-core empty text filtering", () => {
         "u" uuid not null default '00000000-0000-0000-0000-000000000000',
         "by" bytea not null default '\\x00',
         "ia" int[] not null default '{}',
-        "ed" "public"."email" not null default 'x@y'
+        "ed" "public"."email" not null default 'x@y',
+        "ivn" interval not null
       );
-      insert into "public"."f" ("id", "t", "v", "d", "iv", "e", "ci") values
-        (1, 'a', 'a', 'a', '1 day', 'a@b', 'a'),
-        (2, '', '', '', null, null, ''),
-        (3, null, null, 'x', null, null, null);
+      insert into "public"."f" ("id", "t", "v", "d", "iv", "e", "ci", "ivn") values
+        (1, 'a', 'a', 'a', '1 day', 'a@b', 'a', '1 day'),
+        (2, '', '', '', null, null, '', '2 days'),
+        (3, null, null, 'x', null, null, null, '3 days');
     `);
 
     const [error, introspection] = await adapter.introspect({});
@@ -129,30 +130,19 @@ describe("postgres-core empty text filtering", () => {
 
   // Every row holds the column's default. A comparison with the empty value
   // finds no row, and `is` / `is not` with an empty value check for NULL, as
-  // they do on a text column.
+  // they do on a text column. (The filter input turns an empty boolean into
+  // `false`, so boolean columns are only covered with the raw value below.)
   it.each(
-    [
-      "n",
-      "ivd",
-      "ts",
-      "dt",
-      "tm",
-      "j",
-      "en",
-      "b",
-      "u",
-      "by",
-      "ia",
-      "ed",
-    ].flatMap((column) =>
-      (
-        [
-          ["=", []],
-          ["!=", []],
-          ["is", []],
-          ["is not", [1, 2, 3]],
-        ] as const
-      ).map(([operator, ids]) => [column, operator, ids] as const),
+    ["n", "ivd", "ts", "dt", "tm", "j", "en", "u", "by", "ia", "ed"].flatMap(
+      (column) =>
+        (
+          [
+            ["=", []],
+            ["!=", []],
+            ["is", []],
+            ["is not", [1, 2, 3]],
+          ] as const
+        ).map(([operator, ids]) => [column, operator, ids] as const),
     ),
   )(
     "NOT NULL %s with a default: %s with an empty value finds %j",
@@ -175,6 +165,15 @@ describe("postgres-core empty text filtering", () => {
       await expect(
         idsFor(column, operator, "", { raw: true }),
       ).resolves.toEqual([]);
+    },
+  );
+
+  // Without a default, `''` used to reach the database, which rejects it
+  // for an interval.
+  it.each(["=", "!="] as const)(
+    "NOT NULL interval without a default: %s with an empty value finds no row",
+    async (operator) => {
+      await expect(idsFor("ivn", operator, "")).resolves.toEqual([]);
     },
   );
 });
