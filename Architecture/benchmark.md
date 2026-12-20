@@ -992,8 +992,10 @@ dependency-free files from `bench/core`.
     redaction in `bench/core/redact.ts` would change, keys included).
 - It refuses a run whose credentials check failed but that has results
   files.
-- It never replaces a file the store already holds. If copying a results
-  file fails, it removes the ones it had copied.
+- It never replaces a file the store already holds. It writes the new
+  `index.json` beside the old one and then renames it over it, so the
+  index is always whole. If recording fails partway, it removes the files
+  and folders it had written, so the store is as it was.
 - Its errors are one line of fixed text, plus the name of a results file
   it refuses (names are checked first). They never quote a file's
   contents or an argument.
@@ -1001,7 +1003,7 @@ dependency-free files from `bench/core`.
 
 ### Size budget
 
-Measured from two CI runs at scale 0.01 in December 2026:
+Measured from three CI runs at scale 0.01 in December 2026:
 - a run's data and ui files are 0.33 MB together (0.26 MB and 0.07 MB);
 - git compresses the first run to 29 KB and each later one to about 13 KB,
   because each file is close to the one before;

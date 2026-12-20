@@ -13,6 +13,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmdirSync,
   rmSync,
   writeFileSync,
@@ -173,48 +174,72 @@ export function recordRun(options: {
     })),
   };
 
-  const runFolder = path.join(store, folder);
-  const newFolder = !existsSync(runFolder);
-  const copied: string[] = [];
-
-  try {
-    for (const { source, entry } of files) {
-      const target = path.join(runFolder, `${entry.suite}.json`);
-      mkdirSync(runFolder, { recursive: true });
-      // COPYFILE_EXCL: never overwrite a file the store already holds. The
-      // record job's sparse clone has no `runs/` files on disk, so it also
-      // refuses to commit a change to a file the branch already holds.
-      copyFileSync(source, target, constants.COPYFILE_EXCL);
-      copied.push(target);
-    }
-  } catch (error) {
-    // Leave the store as it was: remove only what this call copied, and the
-    // run's folder only if this call created it and it is empty.
-    for (const file of copied) rmSync(file, { force: true });
-    if (newFolder) {
-      try {
-        rmdirSync(runFolder);
-      } catch {
-        // Not empty, or already gone.
-      }
-    }
-    throw error;
-  }
-
-  if (!existsSync(path.join(store, "README.md"))) {
-    writeFileSync(path.join(store, "README.md"), README);
-  }
-
   const updated: HistoryIndex = {
     schemaVersion: 1,
     runs: [...index.runs, run],
   };
-  writeFileSync(
-    path.join(store, "index.json"),
-    `${JSON.stringify(updated, null, 2)}\n`,
-  );
+  const runFolder = path.join(store, folder);
+  const readme = path.join(store, "README.md");
+  const newIndex = path.join(store, ".index.json.tmp");
+  const written: string[] = [];
+  let firstNewFolder: string | undefined;
+
+  try {
+    if (files.length > 0) {
+      firstNewFolder = mkdirSync(runFolder, { recursive: true });
+    }
+    for (const { source, entry } of files) {
+      const target = path.join(runFolder, `${entry.suite}.json`);
+      // COPYFILE_EXCL: never overwrite a file the store already holds. The
+      // record job's sparse clone has no `runs/` files on disk, so it also
+      // refuses to commit a change to a file the branch already holds.
+      copyFileSync(source, target, constants.COPYFILE_EXCL);
+      written.push(target);
+    }
+    if (!existsSync(readme)) {
+      writeFileSync(readme, README);
+      written.push(readme);
+    }
+    // The new index goes beside the old one and then replaces it, so
+    // index.json is always a whole index, the old one or the new one.
+    written.push(newIndex);
+    writeFileSync(newIndex, `${JSON.stringify(updated, null, 2)}\n`);
+    renameSync(newIndex, path.join(store, "index.json"));
+  } catch (error) {
+    undoWrites(written, runFolder, firstNewFolder);
+    throw error;
+  }
 
   return summarize("recorded", run, updated);
+}
+
+/**
+ * Leaves the store as it was after a failed recording: removes the files
+ * this call wrote, then the folders it created, deepest first, each only if
+ * empty. Each removal is tried even when another fails, and none of their
+ * errors replaces the one that stopped the recording.
+ */
+function undoWrites(
+  written: string[],
+  runFolder: string,
+  firstNewFolder: string | undefined,
+): void {
+  for (const file of [...written].reverse()) {
+    try {
+      rmSync(file, { force: true });
+    } catch {
+      // Keep going: the other files can still be removed.
+    }
+  }
+  if (firstNewFolder === undefined) return;
+  for (let folder = runFolder; ; folder = path.dirname(folder)) {
+    try {
+      rmdirSync(folder);
+    } catch {
+      return; // Not empty: a file in it couldn't be removed.
+    }
+    if (folder === firstNewFolder) return;
+  }
 }
 
 /**

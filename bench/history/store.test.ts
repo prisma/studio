@@ -1,9 +1,11 @@
 import { spawnSync } from "node:child_process";
 import {
+  copyFileSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -11,7 +13,7 @@ import {
 import os from "node:os";
 import path from "node:path";
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { BenchResults } from "../core/format";
 import { redactDeep } from "../core/redact";
@@ -23,6 +25,22 @@ import {
   type RunContext,
   STORE_BUDGET_BYTES,
 } from "./store";
+
+// The real file system, with these calls wrapped so that a test can make one
+// of them fail (see "recordRun when the file system fails").
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  const wrapped = {
+    ...actual,
+    copyFileSync: vi.fn(actual.copyFileSync),
+    renameSync: vi.fn(actual.renameSync),
+    rmSync: vi.fn(actual.rmSync),
+    writeFileSync: vi.fn(actual.writeFileSync),
+  };
+  return { ...wrapped, default: wrapped };
+});
+
+const real = await vi.importActual<typeof import("node:fs")>("node:fs");
 
 const COMMIT = "1582eaabd1e760c1f48be3a2c135d172dda7a092";
 const OTHER_COMMIT = "0dc3dd55768d652220d5732bae2d2c8409c11531";
@@ -40,6 +58,9 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  for (const wrapped of [copyFileSync, renameSync, rmSync, writeFileSync]) {
+    vi.mocked(wrapped).mockReset();
+  }
   rmSync(root, { force: true, recursive: true });
 });
 
@@ -628,6 +649,98 @@ describe("recordRun", () => {
       storeBytes: STORE_BUDGET_BYTES + bytes,
       overBudget: true,
     });
+  });
+});
+
+describe("recordRun when the file system fails", () => {
+  const RUN_FOLDER = [
+    "runs",
+    "runs/2026",
+    "runs/2026/12",
+    "runs/2026/12/50160215174-1",
+  ];
+
+  function failure(code: string): Error {
+    return Object.assign(new Error(`${code}: simulated`), { code });
+  }
+
+  /** Makes every write of the store's index (or a copy of it) fail. */
+  function failIndexWrites(code: string, partial?: string): void {
+    vi.mocked(writeFileSync).mockImplementation((file, data, options) => {
+      if (path.basename(String(file)).includes("index.json")) {
+        if (partial !== undefined) real.writeFileSync(file, partial);
+        throw failure(code);
+      }
+      real.writeFileSync(file, data, options);
+    });
+  }
+
+  it("keeps index.json as it was and removes what it copied when writing the index fails partway", () => {
+    writeResults("data-1.json", ciResults());
+    recordRun({ store, results, context: context() });
+    const before = listStore();
+    const index = readFileSync(path.join(store, "index.json"));
+    failIndexWrites("ENOSPC", '{\n  "schemaVersion": 1,\n  "ru');
+
+    expect(() =>
+      recordRun({ store, results, context: context({ runId: "50160215175" }) }),
+    ).toThrow(/ENOSPC/);
+    expect(listStore()).toEqual(before);
+    expect(readFileSync(path.join(store, "index.json"))).toEqual(index);
+  });
+
+  it("leaves a new store empty when putting the new index in place fails", () => {
+    writeResults("data-1.json", ciResults());
+    writeResults("ui-1.json", ciResults({ suite: "ui" }));
+    vi.mocked(renameSync).mockImplementation(() => {
+      throw failure("EXDEV");
+    });
+
+    expect(() => recordRun({ store, results, context: context() })).toThrow(
+      /EXDEV/,
+    );
+    expect(listStore()).toEqual([]);
+  });
+
+  it("rethrows the copy's error when removing an earlier copy fails", () => {
+    writeResults("data-1.json", ciResults());
+    writeResults("ui-1.json", ciResults({ suite: "ui" }));
+    vi.mocked(copyFileSync).mockImplementation((source, target, mode) => {
+      if (String(target).endsWith(`${path.sep}ui.json`)) throw failure("EIO");
+      real.copyFileSync(source, target, mode);
+    });
+    vi.mocked(rmSync).mockImplementation((target, options) => {
+      if (String(target).endsWith(`${path.sep}data.json`)) {
+        throw failure("EBUSY");
+      }
+      real.rmSync(target, options);
+    });
+
+    expect(() => recordRun({ store, results, context: context() })).toThrow(
+      /EIO/,
+    );
+    expect(listStore()).toEqual([
+      ...RUN_FOLDER,
+      "runs/2026/12/50160215174-1/data.json",
+    ]);
+  });
+
+  it("keeps removing what it wrote when one removal fails, and rethrows the first error", () => {
+    writeResults("data-1.json", ciResults());
+    writeResults("ui-1.json", ciResults({ suite: "ui" }));
+    failIndexWrites("ENOSPC");
+    vi.mocked(rmSync).mockImplementation((target, options) => {
+      if (String(target).endsWith(`${path.sep}ui.json`)) throw failure("EBUSY");
+      real.rmSync(target, options);
+    });
+
+    expect(() => recordRun({ store, results, context: context() })).toThrow(
+      /ENOSPC/,
+    );
+    expect(listStore()).toEqual([
+      ...RUN_FOLDER,
+      "runs/2026/12/50160215174-1/ui.json",
+    ]);
   });
 });
 
