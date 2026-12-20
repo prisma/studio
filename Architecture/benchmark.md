@@ -1033,7 +1033,12 @@ Only the `record` job in `.github/workflows/bench.yml` writes, through
   up to 5 times. If it still fails, re-run its failed job: recording the
   same attempt again changes nothing.
 - A manual run on another branch writes to `bench-history-trial` instead,
-  to try a change to recording. Delete that branch afterwards.
+  to try a change to recording; delete `bench-history-trial` afterwards.
+  The index copies the run's branch name, so recording refuses a name with
+  characters other than letters, digits, `.`, `_`, `-` and `/`.
+- Each run of the workflow outside a pull request has a concurrency group
+  of its own, so a nightly, push or manual run never waits for another
+  run of the same commit or replaces one.
 
 ### Size budget
 

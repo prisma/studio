@@ -29,11 +29,11 @@ on:
 permissions:
   contents: read
 
-# A new push to a PR cancels that PR's older run. Other runs share a group only
-# with runs of the same commit (a push to main, the nightly run, a manual run):
-# a second one waits for the first, and a third replaces the one waiting.
+# A new push to a PR cancels that PR's older run. Every other run (a push to
+# main, the nightly run, a manual run) has a group of its own, so none waits
+# for another or replaces one: each is recorded in the benchmark history.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

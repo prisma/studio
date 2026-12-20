@@ -627,6 +627,7 @@ describe("recordRun", () => {
     ["an invalid repository", { repository: "prisma/../x" }],
     ["an invalid commit date", { committedAt: "2026-13-45T99:00:00Z" }],
     ["an invalid branch", { branch: "main\nx" }],
+    ["a branch name with other characters", { branch: "bench+history" }],
     ["an unknown step outcome", { outcomes: { data: "maybe" } }],
   ])("refuses a run with %s", (_name, overrides) => {
     expect(() =>
