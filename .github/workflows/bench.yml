@@ -4,10 +4,16 @@
 # reports: a flagged regression never fails the job. See "CI reporting job" in
 # Architecture/benchmark.md.
 #
-# Security: this runs on `pull_request` (never `pull_request_target`), uses no
-# secrets and only reads the repository, so fork PRs get the same read-only
-# token. The database is a throwaway service container whose password is not a
-# secret; a step still checks that it never reaches the uploaded artifact.
+# It also runs nightly and by hand, and on main the `record` job adds each
+# run's results to the benchmark history on the `bench-history` branch (see
+# "Benchmark history" in Architecture/benchmark.md). A manual run on another
+# branch writes to `bench-history-trial` instead.
+#
+# Security: this runs on `pull_request` (never `pull_request_target`) and uses
+# no secrets. Only the `record` job can write, and it never runs for pull
+# requests; fork PRs get a read-only token whatever a workflow asks for. The
+# database is a throwaway service container whose password is not a secret; a
+# step still checks that it never reaches the uploaded artifact.
 name: bench
 
 on:
@@ -15,14 +21,19 @@ on:
   push:
     branches:
       - main
+  # The nightly run for the benchmark history, at a quiet minute of the hour.
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
 
 permissions:
   contents: read
 
-# A new push to a PR cancels that PR's older run. On main every commit gets its
-# own group, so no run is cancelled or skipped and each keeps its results.
+# A new push to a PR cancels that PR's older run. Every other run (a push to
+# main, the nightly run, a manual run) has a group of its own, so none waits
+# for another or replaces one: each is recorded in the benchmark history.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -52,6 +63,14 @@ jobs:
           --health-retries 30
     env:
       DB_PASSWORD: studio-bench-ci-only
+    # For the record job: which attempt uploaded the results, and how each
+    # step ended, to say why a run failed.
+    outputs:
+      attempt: ${{ github.run_attempt }}
+      tests: ${{ steps.tests.outcome }}
+      data: ${{ steps.data.outcome }}
+      ui: ${{ steps.ui.outcome }}
+      credentials: ${{ steps.credentials.outcome }}
     steps:
       # On a PR, HEAD is the merge commit and HEAD^1 the base branch, whose
       # baseline the PR is compared with.
@@ -150,6 +169,7 @@ jobs:
       # status, or exit 1 with no failed scenario in the results.
       # It takes 8.5 to 11 minutes.
       - name: Run the browser benchmark
+        id: ui
         if: ${{ !cancelled() && (steps.data.outcome == 'success' || steps.data.outcome == 'failure') }}
         timeout-minutes: 20
         env:
@@ -229,3 +249,102 @@ jobs:
             bench-comparison/
           retention-days: 90
           if-no-files-found: warn
+
+  # Adds this run's results to the benchmark history (see "Benchmark history"
+  # in Architecture/benchmark.md), also after a failed benchmark. The only job
+  # that can write to the repository: it never runs for pull requests,
+  # installs nothing, restores no cache and runs no benchmark code. It has no
+  # concurrency group; when another run pushed first, it retries.
+  record:
+    name: record history
+    needs: bench
+    if: ${{ always() && github.repository == 'prisma/studio' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      # A manual run on a branch other than main writes to a trial branch, so
+      # a change to recording can be tried without touching the history.
+      STORE_BRANCH: ${{ github.ref == 'refs/heads/main' && 'bench-history' || 'bench-history-trial' }}
+      ATTEMPT: ${{ needs.bench.outputs.attempt || github.run_attempt }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            bench/core
+            bench/history
+
+      - name: Setup Node
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+
+      # Downloads nothing when the benchmark uploaded no results; the run is
+      # then recorded with its reason and no files.
+      - name: Download the results
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: bench-results-main-${{ github.run_id }}-${{ env.ATTEMPT }}
+          path: artifact
+
+      - name: Record the run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULT: ${{ needs.bench.result }}
+          TESTS: ${{ needs.bench.outputs.tests }}
+          DATA: ${{ needs.bench.outputs.data }}
+          UI: ${{ needs.bench.outputs.ui }}
+          CREDENTIALS: ${{ needs.bench.outputs.credentials }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [ -d artifact/bench-results ]; then args=(--results artifact/bench-results); fi
+          committed_at=$(git log -1 --format=%cI)
+          remote="https://github.com/$GITHUB_REPOSITORY.git"
+          basic=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          echo "::add-mask::$basic"
+          # Only `git push` needs the token, not the processes that read the results.
+          unset GH_TOKEN
+          recorded=false
+          for try in 1 2 3 4 5; do
+            rm -rf store
+            # ls-remote matches the end of a name, so compare the whole ref.
+            if [ -n "$(git ls-remote "$remote" "refs/heads/$STORE_BRANCH" | awk -v ref="refs/heads/$STORE_BRANCH" '$2 == ref')" ]; then
+              git clone --quiet --depth 1 --filter=blob:none --sparse --branch "$STORE_BRANCH" "$remote" store
+            else
+              git init --quiet --initial-branch "$STORE_BRANCH" store
+            fi
+            node bench/history/cli.ts --store store "${args[@]}" \
+              --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" --run-attempt "$ATTEMPT" \
+              --commit "$GITHUB_SHA" --committed-at "$committed_at" --branch "$GITHUB_REF_NAME" \
+              --event "$GITHUB_EVENT_NAME" --result "$RESULT" \
+              --outcome "tests=$TESTS" --outcome "data=$DATA" --outcome "ui=$UI" --outcome "credentials=$CREDENTIALS" \
+              | tee summary.md
+            git -C store add --sparse -A
+            if git -C store diff --cached --quiet; then recorded=true; break; fi
+            # Only new files and the index may change. The sparse clone has no
+            # runs/ files on disk, so the CLI can't see a file it would replace.
+            changed=$(git -C store diff --cached --name-status --no-renames | awk -F '\t' '!($1 == "A" || ($1 == "M" && $2 == "index.json"))')
+            if [ -n "$changed" ]; then
+              echo "::error::Recording would change or delete files $STORE_BRANCH already holds, so nothing was committed."
+              exit 1
+            fi
+            git -C store -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit --quiet -m "Record benchmark run $GITHUB_RUN_ID-$ATTEMPT ($GITHUB_EVENT_NAME, ${GITHUB_SHA:0:7})"
+            if git -C store -c http.extraheader="AUTHORIZATION: basic $basic" push --quiet "$remote" "HEAD:refs/heads/$STORE_BRANCH"; then
+              recorded=true
+              break
+            fi
+            if [ "$try" -lt 5 ]; then
+              echo "The push was refused, most likely because another run updated $STORE_BRANCH first; trying again ($try of 5)."
+              sleep "$((try * 5))"
+            fi
+          done
+          cat summary.md >> "$GITHUB_STEP_SUMMARY"
+          if [ "$recorded" != true ]; then
+            echo "::error::Could not push to $STORE_BRANCH after 5 tries."
+            exit 1
+          fi

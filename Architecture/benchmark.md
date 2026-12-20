@@ -826,11 +826,11 @@ main metric has the row tiers or the 1 s limit.
 
 ## CI reporting job
 
-`.github/workflows/bench.yml` runs on every pull request and every push to `main`, on an `ubuntu-24.04` runner. It installs Playwright's Chromium, then runs the benchmark's own tests (`pnpm vitest run --project bench`): the real-server tests and the browser probe's Chromium tests. `pnpm test` runs those only once `pnpm bench:install` has run and Chromium is installed, and the `ci` workflow installs neither. The heavy tests (`STUDIO_INCLUDE_HEAVY_LOCAL_TESTS=1`) stay off: they build Studio again, and the browser benchmark runs every scenario anyway. It then runs the data benchmark and the browser benchmark (`pnpm bench:ui`, which builds Studio for production) against a real PostgreSQL 17 service container, compares the query benchmark's results with the committed baseline (`pnpm bench:compare`), writes the comparison to the job summary and uploads the JSON results as an artifact. The browser benchmark's results are reported without a comparison for now (see Updating the baseline). The job takes 11 to 14 minutes, 8.5 to 11 of them in the browser benchmark.
+`.github/workflows/bench.yml` runs on every pull request and every push to `main`, nightly, and by hand (`workflow_dispatch`), on an `ubuntu-24.04` runner. It installs Playwright's Chromium, then runs the benchmark's own tests (`pnpm vitest run --project bench`): the real-server tests and the browser probe's Chromium tests. `pnpm test` runs those only once `pnpm bench:install` has run and Chromium is installed, and the `ci` workflow installs neither. The heavy tests (`STUDIO_INCLUDE_HEAVY_LOCAL_TESTS=1`) stay off: they build Studio again, and the browser benchmark runs every scenario anyway. It then runs the data benchmark and the browser benchmark (`pnpm bench:ui`, which builds Studio for production) against a real PostgreSQL 17 service container, compares the query benchmark's results with the committed baseline (`pnpm bench:compare`), writes the comparison to the job summary and uploads the JSON results as an artifact. The browser benchmark's results are reported without a comparison for now (see Updating the baseline). The job takes 11 to 14 minutes, 8.5 to 11 of them in the browser benchmark.
 
 The job only reports. Nothing it flags fails it, failed scenarios included: they show as failed in the summary. It goes red only when the benchmark's tests fail, when a benchmark or the comparison can't run (for example a benchmark that writes no results, stops for a reason other than a failed scenario, or runs past its time limit), or when a results file contains the database password or a symbolic link. Some of the tests run Studio's code, so a pull request can make them fail; the benchmarks still run then, so the summary shows what changed. The browser benchmark also runs when the data benchmark failed, so one broken suite doesn't hide the other. Each of those three steps has its own time limit, 5 minutes for the tests and for the data benchmark and 20 for the browser benchmark, under the job's 35: a hung step fails on its own, and the summary and upload still run. When a results file contains the password or a link, nothing is printed or uploaded.
 
-It runs on `pull_request`, never `pull_request_target`, with `permissions: contents: read` and no secrets, so a fork PR runs it with the same read-only token. It reports in the job summary rather than a PR comment for the same reason: a comment needs a write token. A fork PR controls the code that produces its own numbers, so its summary is advisory.
+It runs on `pull_request`, never `pull_request_target`, with `permissions: contents: read` and no secrets, so a fork PR runs it with the same read-only token. It reports in the job summary rather than a PR comment for the same reason: a comment needs a write token. A fork PR controls the code that produces its own numbers, so its summary is advisory. The only job that can write is `record`, which never runs for pull requests (see Benchmark history).
 
 ### Reading the summary
 
@@ -900,8 +900,11 @@ For a failing gate: don't fail on CI timings with these runners. A gate could fa
 
 ## Benchmark history
 
-CI artifacts expire after 90 days. To compare results over longer periods,
-`bench/history` records runs on `main` on the `bench-history` branch.
+CI artifacts expire after 90 days, so the results of runs on `main` are also
+kept on the `bench-history` branch, to compare results over longer periods. The
+`bench` workflow runs nightly at 03:17 UTC as well as on every push to
+`main`, so a quiet day still gets a point, and repeated runs of one commit
+show how much the runners vary.
 
 ### Store
 
@@ -1010,6 +1013,32 @@ dependency-free files from `bench/core`.
   it refuses (names are checked first). They never quote a file's
   contents or an argument.
 - Recording a run attempt again changes nothing.
+
+### Who writes
+
+Only the `record` job in `.github/workflows/bench.yml` writes, through
+`node bench/history/cli.ts`.
+
+- It runs after the `bench` job on the nightly schedule, on pushes to
+  `main` and on manual runs, also when the benchmark failed. It never runs
+  for pull requests.
+- It is the only job with `contents: write`. It installs no dependencies,
+  restores no cache and runs no benchmark code: plain Node, a sparse
+  checkout of `bench/core` and `bench/history`, and this run's artifact.
+  The token isn't in the environment of the process that reads the
+  results.
+- Its clone of the branch is sparse, so the files under `runs/` aren't on
+  disk. It refuses to commit anything but new files and `index.json`.
+- When another run pushed first, it fetches the branch again and retries,
+  up to 5 times. If it still fails, re-run its failed job: recording the
+  same attempt again changes nothing.
+- A manual run on another branch writes to `bench-history-trial` instead,
+  to try a change to recording; delete `bench-history-trial` afterwards.
+  The index copies the run's branch name, so recording refuses a name with
+  characters other than letters, digits, `.`, `_`, `-` and `/`.
+- Each run of the workflow outside a pull request has a concurrency group
+  of its own, so a nightly, push or manual run never waits for another
+  run of the same commit or replaces one.
 
 ### Size budget
 
