@@ -62,6 +62,7 @@ export function getInsertQuery(
       .insertInto(tableName)
       .values(
         applyTransformations({
+          bytesExpression: getBytesExpression,
           columns,
           context: "insert",
           supportsDefaultKeyword: true,
@@ -254,6 +255,7 @@ export function getUpdateQuery(
       .updateTable(tableName)
       .set(
         applyTransformations({
+          bytesExpression: getBytesExpression,
           columns,
           context: "update",
           supportsDefaultKeyword: true,
@@ -267,4 +269,9 @@ export function getUpdateQuery(
 
 function getCurrentTimestampMillis() {
   return sql<number | string>`cast(unix_timestamp(now(3)) * 1000 as unsigned)`;
+}
+
+/** Bytes from hex digits, decoded by MySQL itself. */
+function getBytesExpression(hexDigits: string) {
+  return sql`unhex(${hexDigits})`;
 }

@@ -7,6 +7,7 @@ import type {
   AdapterQueryDetails,
   AdapterUpdateDetails,
 } from "../adapter";
+import { assertHexDigits } from "../bytes";
 import {
   buildFullTableSearchPlan,
   getFullTableSearchExpression,
@@ -183,6 +184,7 @@ export function getInsertQuery(
       ? insert.defaultValues()
       : insert.values(
           applyTransformations({
+            bytesExpression: getBytesExpression,
             columns,
             context: "insert",
             supportsDefaultKeyword: false,
@@ -234,6 +236,7 @@ export function getUpdateQuery(
       .updateTable(tableName)
       .set(
         applyTransformations({
+          bytesExpression: getBytesExpression,
           columns,
           context: "update",
           supportsDefaultKeyword: false,
@@ -253,4 +256,15 @@ function getCurrentTimestampMillis() {
     eb.cast(sql`(julianday('now') - 2440587.5) * 86400000.0`, "integer"),
     "text",
   );
+}
+
+/**
+ * Bytes from hex digits as a blob literal. SQLite's `unhex()` only exists
+ * since 3.41, so the digits go into the statement, after a check that they
+ * are nothing but hex digit pairs.
+ */
+function getBytesExpression(hexDigits: string) {
+  assertHexDigits(hexDigits);
+
+  return sql.raw(`X'${hexDigits}'`);
 }

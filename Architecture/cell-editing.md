@@ -70,9 +70,16 @@ Selection rules MUST remain centralized here:
 - boolean -> `BooleanInput`
 - enum -> `EnumInput`
 - numeric -> `NumericInput`
+- binary (`editsAsBytes`) -> `RawInput` with `bytes`
 - fallback -> `RawInput`
 
 Do not duplicate datatype branching in callers.
+
+Binary cells (PRS-1463) MUST edit as the same `\x…` hex the grid shows, never as the Buffer JSON the value arrives in:
+
+- `editsAsBytes` (`ui/studio/input/bytes-draft.ts`) selects hex editing when the column is a bytes type (`isBytesDataType`) and the value is bytes. An empty cell edits as hex only when its column always holds bytes: a SQLite column declared without a type (BLOB affinity, any value) and a `bit` column (a bit string in PostgreSQL) keep the text editor, as does a non-bytes value such as text stored in a SQLite BLOB-affinity column.
+- The editor shows every byte (the grid's 64-byte preview is display only). A changed draft is staged only when it is `\x` followed by hex digit pairs (`parseBytesDraft`, surrounding whitespace ignored, `\x` alone is no bytes); anything else, including text and the old Buffer JSON, MUST block the save with a validation message, so text is never written as bytes. A cleared draft stages NULL (or leaves an insert cell untouched); in a NOT NULL column it is blocked, since `\x` is the empty value. The insert row's "Set to empty string" action is not offered for binary cells.
+- Valid hex is staged as Buffer JSON (`{ type: "Buffer", data }`), the shape the grid already receives and formats as hex. The data layer writes a bytes value in a bytes column through each dialect's own hex decoder: `applyTransformations` takes a required `bytesExpression` (`decode($1, 'hex')` in PostgreSQL, `unhex(?)` in MySQL, an `X'…'` literal in SQLite, whose `unhex()` only exists since 3.41 and whose digits are checked by `assertHexDigits` before they enter the statement). Query parameters cross the BFF as JSON, so bytes MUST NOT travel as an object parameter. `data/bytes.ts` holds the byte reading shared by the grid display and the write path.
 
 `RawInput` picks its field once, when the editor opens, so the field never swaps (and drops focus) mid-edit:
 

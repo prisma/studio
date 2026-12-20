@@ -1,6 +1,7 @@
 import { PGlite } from "@electric-sql/pglite";
 import {
   afterAll,
+  afterEach,
   beforeAll,
   describe,
   expect,
@@ -1889,6 +1890,118 @@ describe("postgres-core/dml", () => {
       expect(error).toBeNull();
       expect(await readPayloadHex()).toEqual(before);
       expect(before).toEqual(["48656c6c6f", "", null]);
+    });
+
+    // PRS-1463: the cell editor stages bytes as the JSON of a Node Buffer,
+    // the shape the grid receives them in. They must reach the column as
+    // exactly those bytes, never as the text of the JSON.
+    describe("writing edited bytes", () => {
+      const editedBytes = {
+        data: [0x00, 0x01, 0x27, 0x5c, 0x80, 0xff],
+        type: "Buffer",
+      };
+
+      afterEach(async () => {
+        await pglite.exec(`
+          delete from "public"."bytes_files";
+          insert into "public"."bytes_files" values
+            (1, '\\x48656c6c6f'::bytea, 'a'), (2, '\\x'::bytea, 'b'), (3, null, 'c');
+        `);
+      });
+
+      it("writes the bytes an edit stages, exactly", async () => {
+        const [row] = await selectGridRows();
+        const query = getUpdateQuery({
+          changes: { payload: editedBytes },
+          row: row!,
+          table: bytesTable,
+        });
+
+        // Parameters cross the BFF as JSON, so the bytes travel as text.
+        expect(
+          query.parameters.every(
+            (parameter) => typeof parameter !== "object" || parameter === null,
+          ),
+        ).toBe(true);
+
+        const [error] = await executor.execute(query);
+
+        expect(error).toBeNull();
+        expect(await readPayloadHex()).toEqual(["0001275c80ff", "", null]);
+      });
+
+      it("writes no bytes as an empty value, not NULL", async () => {
+        const rows = await selectGridRows();
+        const [error] = await executor.execute(
+          getUpdateQuery({
+            changes: { payload: { data: [], type: "Buffer" } },
+            row: rows[2]!,
+            table: bytesTable,
+          }),
+        );
+
+        expect(error).toBeNull();
+        expect(await readPayloadHex()).toEqual(["48656c6c6f", "", ""]);
+      });
+
+      it("writes back a value exactly as the grid received it", async () => {
+        const rows = await selectGridRows();
+        const [error] = await executor.execute(
+          getUpdateQuery({
+            changes: { payload: rows[0]!.payload },
+            row: rows[1]!,
+            table: bytesTable,
+          }),
+        );
+
+        expect(error).toBeNull();
+        expect(await readPayloadHex()).toEqual([
+          "48656c6c6f",
+          "48656c6c6f",
+          null,
+        ]);
+      });
+
+      it("writes the bytes of an inserted row", async () => {
+        const [error] = await executor.execute(
+          getInsertQuery({
+            rows: [{ id: 4, label: "d", payload: editedBytes }],
+            table: bytesTable,
+          }),
+        );
+
+        expect(error).toBeNull();
+        expect(await readPayloadHex()).toEqual([
+          "48656c6c6f",
+          "",
+          null,
+          "0001275c80ff",
+        ]);
+      });
+
+      it("writes a Buffer-shaped object in a JSON column as JSON", () => {
+        const query = getUpdateQuery({
+          changes: { payload: editedBytes },
+          row: { id: 1 },
+          table: {
+            ...bytesTable,
+            columns: {
+              ...bytesTable.columns,
+              payload: {
+                ...bytesTable.columns.payload!,
+                datatype: {
+                  ...bytesTable.columns.payload!.datatype,
+                  group: "json",
+                  name: "jsonb",
+                },
+              },
+            },
+          },
+        });
+
+        expect(query.sql).not.toContain("decode");
+        expect(query.parameters).toContainEqual(editedBytes);
+      });
     });
   });
 });

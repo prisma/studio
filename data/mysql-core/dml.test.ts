@@ -1,6 +1,7 @@
 import { createPool, type OkPacketParams, type Pool } from "mysql2/promise";
 import {
   afterAll,
+  afterEach,
   beforeAll,
   describe,
   expect,
@@ -1461,6 +1462,157 @@ describeMysql("mysql-core/dml", () => {
       expect(error).toBeNull();
       expect(await readPayloadHex()).toEqual(before);
       expect(before).toEqual(["48656c6c6f", "", null]);
+    });
+
+    // PRS-1463: the cell editor stages bytes as the JSON of a Node Buffer,
+    // the shape the grid receives them in. They must reach the column as
+    // exactly those bytes, never as the text of the JSON.
+    describe("writing edited bytes", () => {
+      const editedBytes = {
+        data: [0x00, 0x01, 0x27, 0x5c, 0x80, 0xff],
+        type: "Buffer",
+      };
+
+      afterEach(async () => {
+        await pool.query("delete from `bytes_files`");
+        await pool.query(
+          "insert into `bytes_files` values (1, X'48656C6C6F', 'a'), (2, X'', 'b'), (3, null, 'c')",
+        );
+      });
+
+      it("writes the bytes an edit stages, exactly", async () => {
+        const [row] = await selectGridRows();
+        const query = getUpdateQuery({
+          changes: { payload: editedBytes },
+          row: row!,
+          table: bytesTable,
+        });
+
+        // Parameters cross the BFF as JSON, so the bytes never travel as an
+        // object parameter.
+        expect(
+          query.parameters.every(
+            (parameter) => typeof parameter !== "object" || parameter === null,
+          ),
+        ).toBe(true);
+
+        const [error] = await executor.execute(query);
+
+        expect(error).toBeNull();
+        expect(await readPayloadHex()).toEqual(["0001275c80ff", "", null]);
+      });
+
+      it("writes no bytes as an empty value, not NULL", async () => {
+        const rows = await selectGridRows();
+        const [error] = await executor.execute(
+          getUpdateQuery({
+            changes: { payload: { data: [], type: "Buffer" } },
+            row: rows[2]!,
+            table: bytesTable,
+          }),
+        );
+
+        expect(error).toBeNull();
+        expect(await readPayloadHex()).toEqual(["48656c6c6f", "", ""]);
+      });
+
+      it("writes back a value exactly as the grid received it", async () => {
+        const rows = await selectGridRows();
+        const [error] = await executor.execute(
+          getUpdateQuery({
+            changes: { payload: rows[0]!.payload },
+            row: rows[1]!,
+            table: bytesTable,
+          }),
+        );
+
+        expect(error).toBeNull();
+        expect(await readPayloadHex()).toEqual([
+          "48656c6c6f",
+          "48656c6c6f",
+          null,
+        ]);
+      });
+
+      it("writes the bytes of an inserted row", async () => {
+        const [error] = await executor.execute(
+          getInsertQuery({
+            rows: [{ id: 4, label: "d", payload: editedBytes }],
+            table: bytesTable,
+          }),
+        );
+
+        expect(error).toBeNull();
+        expect(await readPayloadHex()).toEqual([
+          "48656c6c6f",
+          "",
+          null,
+          "0001275c80ff",
+        ]);
+      });
+
+      it.each([
+        { definition: "varbinary(16)", expected: "0001275c80ff" },
+        // binary(n) pads with zero bytes to its length, as MySQL always does.
+        { definition: "binary(8)", expected: "0001275c80ff0000" },
+        { definition: "bit(48)", expected: "0001275c80ff" },
+      ])(
+        "writes edited bytes to a $definition column",
+        async ({ definition, expected }) => {
+          const name = definition.replace(/\W/g, "_");
+          const typeName = definition.replace(/\(.*$/, "");
+
+          await pool.query(`drop table if exists \`bytes_${name}\``);
+          await pool.query(
+            `create table \`bytes_${name}\` (\`id\` int primary key, \`payload\` ${definition})`,
+          );
+
+          try {
+            const table: Table = {
+              columns: {
+                id: bytesTable.columns.id!,
+                payload: {
+                  ...bytesTable.columns.payload!,
+                  datatype: {
+                    ...bytesTable.columns.payload!.datatype,
+                    group: typeName === "bit" ? "raw" : "string",
+                    name: typeName,
+                  },
+                },
+              },
+              name: `bytes_${name}`,
+              schema: "studio",
+            };
+            const [insertError] = await executor.execute(
+              getInsertQuery({
+                rows: [{ id: 1, payload: { data: [], type: "Buffer" } }],
+                table,
+              }),
+            );
+
+            expect(insertError).toBeNull();
+
+            const [updateError] = await executor.execute(
+              getUpdateQuery({
+                changes: { payload: editedBytes },
+                row: { id: 1 },
+                table,
+              }),
+            );
+
+            expect(updateError).toBeNull();
+            expect(
+              (
+                await pool.query(
+                  `select lower(hex(cast(\`payload\` as binary))) as \`hex\` from \`bytes_${name}\``,
+                )
+              )[0],
+            ).toEqual([{ hex: expected }]);
+          } finally {
+            await pool.query(`drop table if exists \`bytes_${name}\``);
+          }
+        },
+      );
     });
   });
 });

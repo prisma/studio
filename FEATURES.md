@@ -453,6 +453,7 @@ Query results travel to the browser as JSON, which has no NaN or Infinity, so th
 
 Binary columns (PostgreSQL `bytea`, the MySQL/MariaDB `blob` and `binary` family, and SQLite `BLOB`) show their bytes as `\x`-prefixed hex, like `\x48656c6c6f`, in the table view; SQL query results keep the value as the driver delivers it. That is the same form psql and pgAdmin use, so values can be compared directly, and it is lossless.
 Long values are cut short in the cell with the total byte count. Cell, range and row copies carry the full hex, as do CSV and Markdown selection exports; JSON export keeps the raw Buffer JSON, so scripts get the machine-readable form. Studio decides by the column type, so a JSON column that merely contains a Buffer-shaped object is shown as JSON. The hex formatting is display-only: editing other columns of the row leaves the bytes untouched.
+Editing a binary cell shows the same `\x` hex, every byte of it, and saves exactly the bytes typed: `\x` followed by two hex digits per byte (`\x` alone is no bytes). Anything else, such as plain text, is rejected with a message before anything is staged, so text is never written into the column as bytes, and opening and closing the editor without a change writes nothing. A SQLite column declared without a type keeps the text editor unless it holds bytes.
 
 ## Command Palette
 

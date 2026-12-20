@@ -50,6 +50,7 @@ export function getInsertQuery(
       .insertInto(tableName)
       .values(
         applyTransformations({
+          bytesExpression: getBytesExpression,
           columns,
           context: "insert",
           supportsDefaultKeyword: true,
@@ -283,6 +284,7 @@ export function getUpdateQuery(
       .updateTable(tableName)
       .set(
         applyTransformations({
+          bytesExpression: getBytesExpression,
           columns,
           context: "update",
           supportsDefaultKeyword: true,
@@ -327,4 +329,9 @@ function getCurrentTimestampMillis() {
     eb.fn("floor", [eb(eb.fn("extract", [sql`epoch from now()`]), "*", 1_000)]),
     "text",
   );
+}
+
+/** Bytes from hex digits, decoded by PostgreSQL itself. */
+function getBytesExpression(hexDigits: string) {
+  return sql`decode(${hexDigits}, 'hex')`;
 }
