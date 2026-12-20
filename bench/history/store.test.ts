@@ -3,6 +3,8 @@ import {
   copyFileSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
+  type PathOrFileDescriptor,
   readdirSync,
   readFileSync,
   renameSync,
@@ -26,6 +28,9 @@ import {
   STORE_BUDGET_BYTES,
 } from "./store";
 
+// The paths of the files the code under test opened, by descriptor.
+const opened = vi.hoisted(() => new Map<number, string>());
+
 // The real file system, with these calls wrapped so that a test can make one
 // of them fail (see "recordRun when the file system fails").
 vi.mock("node:fs", async (importOriginal) => {
@@ -34,6 +39,11 @@ vi.mock("node:fs", async (importOriginal) => {
     ...actual,
     copyFileSync: vi.fn(actual.copyFileSync),
     mkdirSync: vi.fn(actual.mkdirSync),
+    openSync: vi.fn(((...args: Parameters<typeof actual.openSync>) => {
+      const fd = actual.openSync(...args);
+      opened.set(fd, String(args[0]));
+      return fd;
+    }) as typeof actual.openSync),
     renameSync: vi.fn(actual.renameSync),
     rmSync: vi.fn(actual.rmSync),
     writeFileSync: vi.fn(actual.writeFileSync),
@@ -62,6 +72,7 @@ afterEach(() => {
   for (const wrapped of [
     copyFileSync,
     mkdirSync,
+    openSync,
     renameSync,
     rmSync,
     writeFileSync,
@@ -685,10 +696,17 @@ describe("recordRun when the file system fails", () => {
     return Object.assign(new Error(`${code}: simulated`), { code });
   }
 
+  /** The name of the file a write is for, also when it goes by descriptor. */
+  function nameOf(file: PathOrFileDescriptor): string {
+    return path.basename(
+      typeof file === "number" ? (opened.get(file) ?? "") : String(file),
+    );
+  }
+
   /** Makes every write of the store's index (or a copy of it) fail. */
   function failIndexWrites(code: string, partial?: string): void {
     vi.mocked(writeFileSync).mockImplementation((file, data, options) => {
-      if (path.basename(String(file)).includes("index.json")) {
+      if (nameOf(file).includes("index.json")) {
         if (partial !== undefined) real.writeFileSync(file, partial);
         throw failure(code);
       }
@@ -726,7 +744,7 @@ describe("recordRun when the file system fails", () => {
   it("removes a README it wrote only partly", () => {
     writeResults("data-1.json", ciResults());
     vi.mocked(writeFileSync).mockImplementation((file, data, options) => {
-      if (path.basename(String(file)) === "README.md") {
+      if (nameOf(file) === "README.md") {
         real.writeFileSync(file, "# Studio bench");
         throw failure("ENOSPC");
       }
@@ -770,6 +788,27 @@ describe("recordRun when the file system fails", () => {
     ).toThrow(/EEXIST/);
     expect(listStore()).toEqual([...before, ".index.json.tmp"].sort());
     expect(readFileSync(path.join(store, "index.json"))).toEqual(index);
+  });
+
+  it("keeps a file already in the new index's place when opening it fails for another reason", () => {
+    writeResults("data-1.json", ciResults());
+    const existing = path.join(store, ".index.json.tmp");
+    writeFileSync(existing, "not this call's");
+    const isNewIndex = (file: PathOrFileDescriptor) =>
+      typeof file !== "number" && nameOf(file) === ".index.json.tmp";
+    vi.mocked(openSync).mockImplementation(((file, flags, mode) => {
+      if (isNewIndex(file)) throw failure("EMFILE");
+      return real.openSync(file, flags, mode);
+    }) as typeof openSync);
+    vi.mocked(writeFileSync).mockImplementation((file, data, options) => {
+      if (isNewIndex(file)) throw failure("EMFILE");
+      real.writeFileSync(file, data, options);
+    });
+
+    expect(() => recordRun({ store, results, context: context() })).toThrow(
+      /EMFILE/,
+    );
+    expect(readFileSync(existing, "utf8")).toBe("not this call's");
   });
 
   it("rethrows the copy's error when removing an earlier copy fails", () => {

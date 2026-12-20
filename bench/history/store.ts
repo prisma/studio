@@ -6,11 +6,13 @@
 // checked values and never prints what a file contains.
 
 import {
+  closeSync,
   constants,
   copyFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
   renameSync,
@@ -224,18 +226,20 @@ function makeFolders(folder: string, created: string[]): void {
 }
 
 /**
- * Writes a file that must not exist yet: it never writes through a file or
- * link already there. A failed write is noted too, since it may have left a
- * partial file, unless the file was already there.
+ * Writes a file that must not exist yet. Opening it with `wx` fails on any
+ * file or link already there, so nothing is written through one, and only a
+ * file this call created is noted, before a write that could leave it
+ * partly written.
  */
 function writeNewFile(file: string, content: string, created: string[]): void {
-  try {
-    writeFileSync(file, content, { flag: "wx" });
-  } catch (error) {
-    if ((error as { code?: unknown }).code !== "EEXIST") created.push(file);
-    throw error;
-  }
+  const fd = openSync(file, "wx");
+
   created.push(file);
+  try {
+    writeFileSync(fd, content);
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /**

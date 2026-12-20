@@ -983,13 +983,21 @@ dependency-free files from `bench/core`.
   - wasn't written on CI;
   - isn't formatted exactly as the harness writes results files (indented
     JSON and a newline);
-  - doesn't say it is results format v1, lacks a field that format
-    requires, or has an invalid environment, target, start time or dataset
+  - doesn't say it is results format v1, lacks `datasets`, `config` or
+    `metrics`, or has an invalid environment, target, start time or dataset
     scale;
   - is over 1 MB;
   - is a link or a folder;
-  - looks like it contains a credential (anything the harness's own
-    redaction in `bench/core/redact.ts` would change, keys included).
+  - looks like it contains a credential: anything, in a key or a value,
+    that `redactDeep()` in `bench/core/redact.ts` would change when it
+    knows no password. That is the shapes of other credentials listed
+    under Secrets, and the values of secret-named keys.
+- These checks cover what the index copies and the file's overall shape,
+  not the whole results schema: the harness validates each file against
+  the schema, and refuses to write one that still contains the database's
+  password, before it writes it (see Secrets). Recording uses neither,
+  because the validator is a dependency and the password isn't known to
+  the record job.
 - It refuses a run whose credentials check failed but that has results
   files.
 - It never replaces a file the store already holds. It writes the new
