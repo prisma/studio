@@ -490,7 +490,7 @@ function heldArrowKeys(rowsPerPage: number): Scenario {
         await page.waitForTimeout(400);
         await probe.settle();
 
-        const { values } = await measureFrames(probe, async () => {
+        const { result, values } = await measureFrames(probe, async () => {
           let maxLateMs = 0;
 
           for (const key of ["ArrowDown", "ArrowRight"]) {
@@ -508,9 +508,21 @@ function heldArrowKeys(rowsPerPage: number): Scenario {
           return { inputLateMs: maxLateMs };
         });
 
+        const keydowns = result.interactions.filter(
+          (interaction) => interaction.type === "key",
+        ).length;
+        const row = (await driver.focusedRowIndex(page)) ?? 0;
+
         expectState(
-          (await driver.focusedRowIndex(page)) === HELD_KEY_PRESSES,
-          `focus moved down ${HELD_KEY_PRESSES} rows`,
+          keydowns === 2 * HELD_KEY_PRESSES,
+          `the page received ${2 * HELD_KEY_PRESSES} keydowns (${keydowns})`,
+        );
+        // Studio ignores a repeat within 50 ms of its last move, so a grid
+        // that keeps up moves on about every other 33 ms repeat, and one too
+        // slow for that on every repeat. The press itself always moves.
+        expectState(
+          row >= 1 && row <= HELD_KEY_PRESSES,
+          `focus moved down 1 to ${HELD_KEY_PRESSES} rows (${row})`,
         );
 
         return values;

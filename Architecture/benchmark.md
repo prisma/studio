@@ -617,7 +617,7 @@ and has run with Bun 1.4.5 on macOS (arm64).
 | `max-long-task`, `tbt` | A Long Tasks API observer in the page. It sees only tasks over 50 ms, so `max-long-task` is 0 when there were none. Chromium reports durations in whole milliseconds, so a 50.4 ms task reads 50. Total blocking time is the sum of each task's time over 50 ms, as in Lighthouse. A browser without the Long Tasks API fails the scenario rather than report no long tasks. |
 | First paint of an element or of new text (`open.cold`, `sidebar.many-tables`, the first row's text after a page turn, `open.large-values`, `open.sidebar.*`, the schema's first node) | Checked in every animation frame. The time is taken in the first task after the frame it was first painted in, so tasks queued before that, such as React effects, count too. |
 | Input latency (`row-click`, `arrow-keys`, `type.*`, scroll `step-latency`) | From the input event's `timeStamp` to the first frame painted after it (`requestAnimationFrame`, then a `MessageChannel` message). A click counts from `pointerdown`, so it includes the few milliseconds between pressing and releasing the button. A scroll step counts from the last wheel event before the scroll, so a wheel event that scrolled nothing isn't counted into the next step. Input is real: the pointer moves to its target in steps, and keys and the wheel go through Playwright. |
-| Frames (continuous scroll and held key): p95 frame time, `longest-frame`, `slow-frames` | The gap between consecutive `requestAnimationFrame` timestamps, recorded only in these scenarios: from just before the first input (the probe's `begin()`) through the first frame painted after the input ended (after the page has received the last keydown, or after the scroll gesture has ended), whose duration ends when the next frame begins. `slow-frames` is the percent of frames that spanned more display refreshes than fit in 16.7 ms (see Frames). |
+| Frames (continuous scroll and held key): p95 frame time, `longest-frame`, `slow-frames` | The gap between consecutive `requestAnimationFrame` timestamps, recorded only in these scenarios: from a frame that begins before the first input (the probe's `begin()` returns once that frame is recorded) through the first frame painted after the input ended (after the page has received the last keydown, or after the scroll gesture has ended), whose duration ends when the next frame begins. `slow-frames` is the percent of frames that spanned more display refreshes than fit in 16.7 ms (see Frames). |
 | `main-thread` | Chrome DevTools Protocol (CDP) `Performance.getMetrics`: the change in `TaskDuration` over the measured window. |
 | `data-requests`, `data-bytes`, `asset-bytes` | CDP `Network` events. |
 | `dom-nodes` | The page's element count at the end of the window. |
@@ -684,6 +684,14 @@ draws a frame at every display refresh, the ~60 fps target.
   of CPU sends late keydowns in a burst, so
   `slow-frames.details.inputLateMs` records, per run, the most any keydown
   went out past its slot.
+- **Studio skips fast repeats.** The table view ignores a repeat keydown
+  within 50 ms of its last focus move (`FOCUSED_CELL_REPEAT_DELAY_MS` in
+  `ActiveTableView.tsx`). A grid that keeps up with 33 ms repeats moves
+  focus on about every other one, about 20 rows per key; a grid too slow
+  for that moves on every repeat. So the scenario checks that the page
+  received all 80 keydowns and that focus moved down 1 to 40 rows, and a
+  faster grid does less work in this scenario, as it would for a person
+  holding the key.
 - **Continuous scrolling is one scroll gesture.** The continuous scroll
   scenarios scroll 6,000 px with CDP `Input.synthesizeScrollGesture` (wheel
   events, 2,500 px/s, no momentum). Chromium sends the wheel events itself,
@@ -703,12 +711,14 @@ draws a frame at every display refresh, the ~60 fps target.
   reached the page.
 - **Tests.** `bench/ui/frames.chromium.test.ts` checks, on test pages, that
   a 30 ms busy wait in every frame makes over 80 % of frames slow, that an
-  idle page has under 20 %, that held keys keep their clock while the page
-  is busy, that Chromium merges the scroll gesture's wheel events while the
-  page is busy, that a busy page shows as a longer gesture, that the window
-  counts the whole frame that paints the last input and no frame after it,
-  and that a grid that can't scroll the whole distance fails the scenario.
-  It asserts on timing, so it runs only with
+  idle page has under 20 % (on a display of about 57 Hz or more; below
+  that every frame is slow), that held keys keep their clock while the
+  page is busy and, on a page that skips fast repeats as Studio does, pass
+  the scenario's checks, that Chromium merges the scroll gesture's wheel
+  events while the page is busy, that a busy page shows as a longer
+  gesture, that the window counts the whole frame that paints the last
+  input and no frame after it, and that a grid that can't scroll the whole
+  distance fails the scenario. It asserts on timing, so it runs only with
   `STUDIO_INCLUDE_HEAVY_LOCAL_TESTS=1`.
 
 ### Why Playwright and CDP rather than Lighthouse user flows

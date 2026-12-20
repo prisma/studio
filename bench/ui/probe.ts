@@ -93,7 +93,7 @@ interface InPageState {
 declare global {
   interface Window {
     __studioBench?: {
-      reset(recordFrames: boolean): number;
+      reset(recordFrames: boolean): number | Promise<number>;
       read(): InPageState;
       idleFrames(count: number, timeoutMs: number): Promise<number[]>;
       stopFrames(): Promise<void>;
@@ -233,18 +233,20 @@ function installInPageProbe(selectors: ProbeSelectors): void {
   // Frames are recorded only while a scenario asks: a frame callback in
   // every window would make Chromium paint frames other scenarios don't.
   // Each recording has its own number, so a stopped one ends at its next
-  // callback.
+  // callback. Resolves once the first frame has recorded its start.
   let recording = 0;
-  const recordFrames = () => {
-    const current = ++recording;
-    const tick = (now: number) => {
-      if (current === recording) {
-        state.frames.push(now);
-        requestAnimationFrame(tick);
-      }
-    };
-    requestAnimationFrame(tick);
-  };
+  const recordFrames = () =>
+    new Promise<void>((resolve) => {
+      const current = ++recording;
+      const tick = (now: number) => {
+        if (current === recording) {
+          state.frames.push(now);
+          resolve();
+          requestAnimationFrame(tick);
+        }
+      };
+      requestAnimationFrame(tick);
+    });
 
   window.__studioBench = {
     read: () => state,
@@ -254,10 +256,8 @@ function installInPageProbe(selectors: ProbeSelectors): void {
       state.longTasks = [];
       wheelStart = null;
       recording += 1;
-      if (frames) {
-        recordFrames();
-      }
-      return performance.now();
+      const startedAt = performance.now();
+      return frames ? recordFrames().then(() => startedAt) : startedAt;
     },
     // A frame's duration ends when the next one begins, so to count the
     // whole frame that shows the last input, its rendering included, this
@@ -423,13 +423,24 @@ export class Probe {
 
   /**
    * Starts a window now, on an already loaded page. With `frames`, the
-   * window also records every frame until `stopFrames()`.
+   * window also records every frame until `stopFrames()`, and this returns
+   * once the first frame has recorded its start, so input sent after it
+   * starts in a recorded frame.
    */
-  async begin(options: { frames?: boolean } = {}): Promise<void> {
-    this.startedAt = await this.page.evaluate(
-      (frames) => window.__studioBench!.reset(frames),
-      options.frames ?? false,
+  async begin(
+    options: { frames?: boolean; timeoutMs?: number } = {},
+  ): Promise<void> {
+    const { frames = false, timeoutMs = 10_000 } = options;
+    const reset = this.page.evaluate(
+      (record) => window.__studioBench!.reset(record),
+      frames,
     );
+
+    this.startedAt = frames
+      ? await withDeadline(reset, timeoutMs, () => {
+          throw new Error("The page did not paint a frame in time");
+        })
+      : await reset;
     this.baseline = await this.readCdpMetrics();
     this.resetNetwork();
   }

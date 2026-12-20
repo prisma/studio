@@ -11,7 +11,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { summarizeSamples } from "../core/stats";
 import type { AppDriver, TargetSession } from "../targets/types";
 import { UI_DATASETS } from "./datasets";
-import { frameStats } from "./frames";
+import { frameStats, isSlowFrame } from "./frames";
 import { Probe } from "./probe";
 import type { RunValues, ScenarioContext } from "./scenario";
 import { createScenarios } from "./scenarios";
@@ -41,7 +41,8 @@ interface InputEvent {
 
 /**
  * A stand-in for Studio's grid: a scroller whose focus moves one row per
- * ArrowDown, with content `width` px wide. With `jankMs`, every scroll and
+ * ArrowDown, with content `width` px wide. Like Studio, it ignores a repeat
+ * keydown within 50 ms of its last move. With `jankMs`, every scroll and
  * key press keeps the main thread busy that long, as a slow grid render
  * would. Every input event is reported to the test, which can't read the
  * page once the scenario closes it.
@@ -59,6 +60,7 @@ function gridPage(jankMs: number, width = 20_000): string {
         while (performance.now() < end) {}
       }
       window.focusedRow = 0;
+      let lastMove = -Infinity;
       document.getElementById("grid").addEventListener("scroll", () => {
         busy(${jankMs});
       }, { passive: true });
@@ -67,7 +69,11 @@ function gridPage(jankMs: number, width = 20_000): string {
       }, { capture: true, passive: true });
       addEventListener("keydown", (event) => {
         window.reportInput("key", event.timeStamp, event.repeat);
-        if (event.key === "ArrowDown") window.focusedRow += 1;
+        const now = Date.now();
+        if (!event.repeat || now - lastMove >= 50) {
+          lastMove = now;
+          if (event.key === "ArrowDown") window.focusedRow += 1;
+        }
         busy(${jankMs});
       }, { capture: true });
     </script>`;
@@ -147,6 +153,15 @@ async function runScenario(
   return { inputs, values: await scenario.run(context) };
 }
 
+/**
+ * The share of slow frames, in percent, an idle page stays under: 20, but
+ * on a display under about 57 Hz (50 Hz, say) no refresh fits 16.7 ms and
+ * its allowance, so every frame is slow.
+ */
+function idleSlowLimit(refreshIntervalMs: number): number {
+  return isSlowFrame(refreshIntervalMs, refreshIntervalMs) ? Infinity : 20;
+}
+
 function medianGap(inputs: InputEvent[]): number {
   const times = inputs.map((input) => input.time);
 
@@ -202,7 +217,7 @@ describe.skipIf(!canRun)("frames in Chromium", () => {
     expect(smooth.frameDurationsMs.length).toBeGreaterThan(15);
     expect(
       frameStats(smooth.frameDurationsMs, refreshIntervalMs).slowPercent,
-    ).toBeLessThan(20);
+    ).toBeLessThan(idleSlowLimit(refreshIntervalMs));
     expect(
       frameStats(janky.frameDurationsMs, refreshIntervalMs).slowPercent,
     ).toBeGreaterThan(80);
@@ -283,7 +298,9 @@ describe.skipIf(!canRun)("frames in Chromium", () => {
     const wheels = inputs.filter((input) => input.kind === "wheel");
     const refreshIntervalMs = values.refreshIntervalMs as number;
 
-    expect(values["slow-frames"]).toBeLessThan(20);
+    expect(values["slow-frames"]).toBeLessThan(
+      idleSlowLimit(refreshIntervalMs),
+    );
     expect(medianGap(wheels)).toBeGreaterThan(0.5 * refreshIntervalMs);
     expect(medianGap(wheels)).toBeLessThan(1.5 * refreshIntervalMs);
     expect(values.gestureMs).toBeGreaterThan(2_300);
@@ -334,7 +351,9 @@ describe.skipIf(!canRun)("frames in Chromium", () => {
     const keys = inputs.filter((input) => input.kind === "key");
 
     // 40 keydowns per key (ArrowDown, then ArrowRight): the press, then 39
-    // repeats, 33 ms apart. The scenario checks focus moved 40 rows.
+    // repeats, 33 ms apart. The scenario checks the page received all 80,
+    // and that focus moved down, by fewer rows than keydowns because the
+    // page ignores fast repeats as Studio does.
     expect(keys).toHaveLength(80);
     expect(keys.filter((key) => key.repeat)).toHaveLength(78);
     expect(medianGap(keys)).toBeGreaterThan(28);

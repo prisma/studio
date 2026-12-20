@@ -205,9 +205,27 @@ describe.skipIf(!canRun)("Probe in Chromium", () => {
     await expect(probe.measureRefreshInterval(40, 1_000)).rejects.toThrow(
       /refresh interval/,
     );
-    await probe.begin({ frames: true });
+    await expect(
+      probe.begin({ frames: true, timeoutMs: 1_000 }),
+    ).rejects.toThrow(/did not paint/);
     await expect(probe.stopFrames(1_000)).rejects.toThrow(/did not paint/);
   }, 30_000);
+
+  it("returns from begin() once the window's first frame is recorded, so input sent after it starts in a recorded frame", async () => {
+    const { page, probe } = await openPage("<p>idle</p>");
+    await probe.settle();
+    // Just after a frame, so the next one is a whole refresh away.
+    await page.evaluate(
+      () => new Promise((resolve) => requestAnimationFrame(resolve)),
+    );
+
+    await probe.begin({ frames: true });
+    const recorded = await page.evaluate(
+      () => window.__studioBench!.read().frames.length,
+    );
+
+    expect(recorded).toBeGreaterThan(0);
+  });
 
   it("settles at the first frame painted after the page's last long task", async () => {
     const { page, probe } = await openPage(`
