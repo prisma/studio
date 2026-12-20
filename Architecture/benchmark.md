@@ -994,8 +994,10 @@ dependency-free files from `bench/core`.
   files.
 - It never replaces a file the store already holds. It writes the new
   `index.json` beside the old one and then renames it over it, so the
-  index is always whole. If recording fails partway, it removes the files
-  and folders it had written, so the store is as it was.
+  index is always whole. It never writes through a file or link already
+  in the place of a file it creates. If recording fails partway, it
+  removes the files and folders it created, as far as it can. It then
+  exits with an error: don't commit that checkout.
 - Its errors are one line of fixed text, plus the name of a results file
   it refuses (names are checked first). They never quote a file's
   contents or an argument.

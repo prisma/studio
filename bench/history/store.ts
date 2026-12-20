@@ -181,64 +181,84 @@ export function recordRun(options: {
   const runFolder = path.join(store, folder);
   const readme = path.join(store, "README.md");
   const newIndex = path.join(store, ".index.json.tmp");
-  const written: string[] = [];
-  let firstNewFolder: string | undefined;
+  const created = { files: [] as string[], folders: [] as string[] };
 
   try {
-    if (files.length > 0) {
-      firstNewFolder = mkdirSync(runFolder, { recursive: true });
-    }
+    if (files.length > 0) makeFolders(runFolder, created.folders);
     for (const { source, entry } of files) {
       const target = path.join(runFolder, `${entry.suite}.json`);
       // COPYFILE_EXCL: never overwrite a file the store already holds. The
       // record job's sparse clone has no `runs/` files on disk, so it also
       // refuses to commit a change to a file the branch already holds.
       copyFileSync(source, target, constants.COPYFILE_EXCL);
-      written.push(target);
+      created.files.push(target);
     }
-    if (!existsSync(readme)) {
-      writeFileSync(readme, README);
-      written.push(readme);
-    }
+    if (!existsSync(readme)) writeNewFile(readme, README, created.files);
     // The new index goes beside the old one and then replaces it, so
     // index.json is always a whole index, the old one or the new one.
-    written.push(newIndex);
-    writeFileSync(newIndex, `${JSON.stringify(updated, null, 2)}\n`);
+    writeNewFile(
+      newIndex,
+      `${JSON.stringify(updated, null, 2)}\n`,
+      created.files,
+    );
     renameSync(newIndex, path.join(store, "index.json"));
   } catch (error) {
-    undoWrites(written, runFolder, firstNewFolder);
+    undoWrites(created);
     throw error;
   }
 
   return summarize("recorded", run, updated);
 }
 
+/** Creates a folder and its missing parents one at a time, noting each. */
+function makeFolders(folder: string, created: string[]): void {
+  const missing: string[] = [];
+
+  for (let dir = folder; !existsSync(dir); dir = path.dirname(dir)) {
+    missing.unshift(dir);
+  }
+  for (const dir of missing) {
+    mkdirSync(dir);
+    created.push(dir);
+  }
+}
+
 /**
- * Leaves the store as it was after a failed recording: removes the files
- * this call wrote, then the folders it created, deepest first, each only if
- * empty. Each removal is tried even when another fails, and none of their
- * errors replaces the one that stopped the recording.
+ * Writes a file that must not exist yet: it never writes through a file or
+ * link already there. A failed write is noted too, since it may have left a
+ * partial file, unless the file was already there.
  */
-function undoWrites(
-  written: string[],
-  runFolder: string,
-  firstNewFolder: string | undefined,
-): void {
-  for (const file of [...written].reverse()) {
+function writeNewFile(file: string, content: string, created: string[]): void {
+  try {
+    writeFileSync(file, content, { flag: "wx" });
+  } catch (error) {
+    if ((error as { code?: unknown }).code !== "EEXIST") created.push(file);
+    throw error;
+  }
+  created.push(file);
+}
+
+/**
+ * Tries to undo a failed recording: removes the files this call wrote, then
+ * the folders it created, deepest first (a folder only goes if it is empty).
+ * Each removal is tried even when another fails, and none of their errors
+ * replaces the one that stopped the recording. A file that can't be removed
+ * stays, with its folders.
+ */
+function undoWrites(created: { files: string[]; folders: string[] }): void {
+  for (const file of [...created.files].reverse()) {
     try {
       rmSync(file, { force: true });
     } catch {
       // Keep going: the other files can still be removed.
     }
   }
-  if (firstNewFolder === undefined) return;
-  for (let folder = runFolder; ; folder = path.dirname(folder)) {
+  for (const folder of [...created.folders].reverse()) {
     try {
       rmdirSync(folder);
     } catch {
-      return; // Not empty: a file in it couldn't be removed.
+      // Not empty: a file in it couldn't be removed.
     }
-    if (folder === firstNewFolder) return;
   }
 }
 

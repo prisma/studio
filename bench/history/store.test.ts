@@ -33,6 +33,7 @@ vi.mock("node:fs", async (importOriginal) => {
   const wrapped = {
     ...actual,
     copyFileSync: vi.fn(actual.copyFileSync),
+    mkdirSync: vi.fn(actual.mkdirSync),
     renameSync: vi.fn(actual.renameSync),
     rmSync: vi.fn(actual.rmSync),
     writeFileSync: vi.fn(actual.writeFileSync),
@@ -58,7 +59,13 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  for (const wrapped of [copyFileSync, renameSync, rmSync, writeFileSync]) {
+  for (const wrapped of [
+    copyFileSync,
+    mkdirSync,
+    renameSync,
+    rmSync,
+    writeFileSync,
+  ]) {
     vi.mocked(wrapped).mockReset();
   }
   rmSync(root, { force: true, recursive: true });
@@ -517,6 +524,20 @@ describe("recordRun", () => {
     expect(listStore()).not.toContain("index.json");
   });
 
+  it("never copies through a link the store already holds", () => {
+    const outside = path.join(root, "outside.json");
+    const folder = path.join(store, "runs/2026/12/50160215174-1");
+    writeFileSync(outside, "outside");
+    mkdirSync(folder, { recursive: true });
+    symlinkSync(outside, path.join(folder, "data.json"));
+    writeResults("data-1.json", ciResults());
+
+    expect(() => recordRun({ store, results, context: context() })).toThrow(
+      /EEXIST/,
+    );
+    expect(readFileSync(outside, "utf8")).toBe("outside");
+  });
+
   it("removes what it copied when a later copy fails", () => {
     const folder = path.join(store, "runs/2026/12/50160215174-1");
     mkdirSync(folder, { recursive: true });
@@ -700,6 +721,55 @@ describe("recordRun when the file system fails", () => {
       /EXDEV/,
     );
     expect(listStore()).toEqual([]);
+  });
+
+  it("removes a README it wrote only partly", () => {
+    writeResults("data-1.json", ciResults());
+    vi.mocked(writeFileSync).mockImplementation((file, data, options) => {
+      if (path.basename(String(file)) === "README.md") {
+        real.writeFileSync(file, "# Studio bench");
+        throw failure("ENOSPC");
+      }
+      real.writeFileSync(file, data, options);
+    });
+
+    expect(() => recordRun({ store, results, context: context() })).toThrow(
+      /ENOSPC/,
+    );
+    expect(listStore()).toEqual([]);
+  });
+
+  it("removes the parent folders it created when creating the run's folder fails", () => {
+    writeResults("data-1.json", ciResults());
+    vi.mocked(mkdirSync).mockImplementation(((dir, options) => {
+      if (String(dir).endsWith("50160215174-1")) {
+        // A recursive call creates the parent folders before it fails.
+        if (typeof options === "object" && options?.recursive === true) {
+          real.mkdirSync(path.dirname(String(dir)), { recursive: true });
+        }
+        throw failure("EACCES");
+      }
+      return real.mkdirSync(dir, options);
+    }) as typeof mkdirSync);
+
+    expect(() => recordRun({ store, results, context: context() })).toThrow(
+      /EACCES/,
+    );
+    expect(listStore()).toEqual([]);
+  });
+
+  it("refuses to write its new index through a file or link already in its place", () => {
+    writeResults("data-1.json", ciResults());
+    recordRun({ store, results, context: context() });
+    const before = listStore();
+    const index = readFileSync(path.join(store, "index.json"));
+    symlinkSync("index.json", path.join(store, ".index.json.tmp"));
+
+    expect(() =>
+      recordRun({ store, results, context: context({ runId: "50160215175" }) }),
+    ).toThrow(/EEXIST/);
+    expect(listStore()).toEqual([...before, ".index.json.tmp"].sort());
+    expect(readFileSync(path.join(store, "index.json"))).toEqual(index);
   });
 
   it("rethrows the copy's error when removing an earlier copy fails", () => {
