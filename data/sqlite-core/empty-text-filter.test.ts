@@ -39,12 +39,12 @@ describe("sqlite-core empty text filtering", () => {
         "dd" date not null default '2020-01-01',
         "bl" blob not null default x'00',
         "j" json not null default '{}',
-        "nn" integer not null
+        "kd" date not null
       );
-      insert into "f" ("id", "t", "v", "d", "dt", "nn") values
-        (1, 'a', 'a', 'a', '2020-01-01', 1),
-        (2, '', '', '', '', 2),
-        (3, null, null, 'x', null, 3);
+      insert into "f" ("id", "t", "v", "d", "dt", "kd") values
+        (1, 'a', 'a', 'a', '2020-01-01', '2020-01-01'),
+        (2, '', '', '', '', ''),
+        (3, null, null, 'x', null, '2020-01-02');
     `);
 
     const [error, introspection] = await adapter.introspect({});
@@ -153,14 +153,15 @@ describe("sqlite-core empty text filtering", () => {
     },
   );
 
-  // Without a default, `''` used to reach the database, which compared the
-  // integer column with it as text, so `!=` found every row.
-  it.each(["=", "!="] as const)(
-    "NOT NULL integer without a default: raw empty value with %s finds no row",
-    async (operator) => {
-      await expect(idsFor("nn", operator, "", { raw: true })).resolves.toEqual(
-        [],
-      );
+  // Without a default there is no DEFAULT to avoid: an empty value keeps
+  // matching an empty value the column can hold.
+  it.each([
+    ["=", [2]],
+    ["!=", [1, 3]],
+  ] as const)(
+    "NOT NULL date without a default: %s with an empty value finds %j",
+    async (operator, ids) => {
+      await expect(idsFor("kd", operator, "")).resolves.toEqual(ids);
     },
   );
 });

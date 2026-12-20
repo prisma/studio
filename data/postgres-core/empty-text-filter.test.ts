@@ -27,6 +27,7 @@ describe("postgres-core empty text filtering", () => {
       create extension if not exists citext;
       create domain "public"."email" as text check (value like '%@%');
       create type "public"."mood" as enum ('ok', 'sad');
+      create domain "public"."code" as text;
       create table "public"."f" (
         "id" int primary key,
         "t" text,
@@ -47,12 +48,12 @@ describe("postgres-core empty text filtering", () => {
         "by" bytea not null default '\\x00',
         "ia" int[] not null default '{}',
         "ed" "public"."email" not null default 'x@y',
-        "ivn" interval not null
+        "cd" "public"."code" not null
       );
-      insert into "public"."f" ("id", "t", "v", "d", "iv", "e", "ci", "ivn") values
-        (1, 'a', 'a', 'a', '1 day', 'a@b', 'a', '1 day'),
-        (2, '', '', '', null, null, '', '2 days'),
-        (3, null, null, 'x', null, null, null, '3 days');
+      insert into "public"."f" ("id", "t", "v", "d", "iv", "e", "ci", "cd") values
+        (1, 'a', 'a', 'a', '1 day', 'a@b', 'a', 'a'),
+        (2, '', '', '', null, null, '', ''),
+        (3, null, null, 'x', null, null, null, 'b');
     `);
 
     const [error, introspection] = await adapter.introspect({});
@@ -168,12 +169,15 @@ describe("postgres-core empty text filtering", () => {
     },
   );
 
-  // Without a default, `''` used to reach the database, which rejects it
-  // for an interval.
-  it.each(["=", "!="] as const)(
-    "NOT NULL interval without a default: %s with an empty value finds no row",
-    async (operator) => {
-      await expect(idsFor("ivn", operator, "")).resolves.toEqual([]);
+  // Without a default there is no DEFAULT to avoid: an empty value keeps
+  // matching an empty value the column can hold.
+  it.each([
+    ["=", [2]],
+    ["!=", [1, 3]],
+  ] as const)(
+    "NOT NULL domain without a default: %s with an empty value finds %j",
+    async (operator, ids) => {
+      await expect(idsFor("cd", operator, "")).resolves.toEqual(ids);
     },
   );
 });

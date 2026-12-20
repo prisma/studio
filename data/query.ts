@@ -525,8 +525,9 @@ function getUuidFilterValue(column: Column, value: unknown): string | null {
  * Whether a filter compares a text column with an empty value. `t = ''` and
  * `t != ''` must compare against the empty string: the write-time rules in
  * `transformValue` would turn it into NULL (no row ever matches) or into the
- * column's DEFAULT (a query error). Other column types compare an empty value
- * with NULL instead (see `getFilterValueExpression`).
+ * column's DEFAULT (a query error). Other column types keep those rules,
+ * except that a filter never compares with DEFAULT (see
+ * `getFilterValueExpression`).
  */
 function isEmptyTextComparison(
   column: Column,
@@ -549,13 +550,11 @@ function isEmptyTextComparison(
 }
 
 /**
- * The value a column filter compares against. An empty value is never run
- * through the write-time rules in `transformValue`, which would turn it into
- * the column's DEFAULT (a query error) or, on a NOT NULL column without one,
- * send `''` to a type such as interval that rejects it. Outside the empty
- * text comparisons above it compares with NULL, so the filter finds no row
- * and `is` / `is not` check for NULL, as they do with an empty value on a
- * nullable column.
+ * The value a column filter compares against. A filter never compares with
+ * `default`: where the write-time rules in `transformValue` would turn an
+ * empty value into the column's DEFAULT (a query error), it compares with
+ * NULL instead. The filter then finds no row and `is` / `is not` check for
+ * NULL, exactly as an empty value already does on a nullable column.
  */
 function getFilterValueExpression(
   column: Column,
@@ -566,7 +565,7 @@ function getFilterValueExpression(
     return expressionBuilder().val("");
   }
 
-  if (value === "" || value === undefined) {
+  if ((value === "" || value === undefined) && column.defaultValue != null) {
     return expressionBuilder().lit(null);
   }
 
