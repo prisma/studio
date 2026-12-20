@@ -9,9 +9,11 @@ import { createSQLiteAdapter } from "./adapter";
 
 // A text filter with an empty value compares against the empty string, not
 // NULL, whether the column is nullable or NOT NULL with a default
-// (PRS-1270). Other column types keep comparing an empty value with NULL, so
-// it finds nothing rather than erroring the query. Values go through
-// `coerceToValue`, as the filter inputs do.
+// (PRS-1270). Other column types compare an empty value with NULL, so it
+// finds nothing rather than erroring the query, also where the column is NOT
+// NULL with a default: a filter never compares with `default` (PRS-1736).
+// Values go through `coerceToValue`, as the filter inputs do, unless a case
+// passes the raw value a URL hash or an embedder can send.
 describe("sqlite-core empty text filtering", () => {
   let adapter: Adapter;
   let database: DatabaseSync;
@@ -29,7 +31,14 @@ describe("sqlite-core empty text filtering", () => {
         "t" text,
         "v" varchar(16),
         "d" text not null default 'x',
-        "dt" date
+        "dt" date,
+        "n" integer not null default 0,
+        "r" real not null default 0,
+        "b" boolean not null default 0,
+        "ts" datetime not null default current_timestamp,
+        "dd" date not null default '2020-01-01',
+        "bl" blob not null default x'00',
+        "j" json not null default '{}'
       );
       insert into "f" ("id", "t", "v", "d", "dt") values
         (1, 'a', 'a', 'a', '2020-01-01'),
@@ -54,6 +63,7 @@ describe("sqlite-core empty text filtering", () => {
     column: string,
     operator: FilterOperator,
     typed: string,
+    options: { raw?: boolean } = {},
   ) {
     const [error, result] = await adapter.query(
       {
@@ -66,7 +76,9 @@ describe("sqlite-core empty text filtering", () => {
               id: "empty-text-filter",
               kind: "ColumnFilter",
               operator,
-              value: coerceToValue(table.columns[column], operator, typed),
+              value: options.raw
+                ? typed
+                : coerceToValue(table.columns[column], operator, typed),
             },
           ],
           id: "root",
@@ -102,4 +114,40 @@ describe("sqlite-core empty text filtering", () => {
   ] as const)("%s %s %j finds %j", async (column, operator, typed, ids) => {
     await expect(idsFor(column, operator, typed)).resolves.toEqual(ids);
   });
+
+  // Every row holds the column's default. A comparison with the empty value
+  // finds no row, and `is` / `is not` with an empty value check for NULL, as
+  // they do on a text column.
+  it.each(
+    ["n", "r", "b", "ts", "dd", "bl", "j"].flatMap((column) =>
+      (
+        [
+          ["=", []],
+          ["!=", []],
+          ["is", []],
+          ["is not", [1, 2, 3]],
+        ] as const
+      ).map(([operator, ids]) => [column, operator, ids] as const),
+    ),
+  )(
+    "NOT NULL %s with a default: %s with an empty value finds %j",
+    async (column, operator, ids) => {
+      await expect(idsFor(column, operator, "")).resolves.toEqual(ids);
+    },
+  );
+
+  it.each([
+    ["n", "="],
+    ["n", "!="],
+    ["n", "<"],
+    ["r", ">="],
+    ["b", "="],
+  ] as const)(
+    "NOT NULL %s with a default: raw empty value with %s finds no row",
+    async (column, operator) => {
+      await expect(
+        idsFor(column, operator, "", { raw: true }),
+      ).resolves.toEqual([]);
+    },
+  );
 });
