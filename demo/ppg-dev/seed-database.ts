@@ -634,6 +634,10 @@ export async function seedDatabase(connectionString: string): Promise<void> {
     });
 
     await seedPrismaNextMigrations(sql);
+
+    // Autovacuum never runs in Prisma Postgres dev, so pg_stats would stay
+    // empty and column stats would only ever say "No statistics yet".
+    await sql.unsafe("analyze");
   } finally {
     await sql.end({ timeout: 5 });
   }

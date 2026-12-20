@@ -80,6 +80,7 @@ import type {
   GridCellCoordinate,
   GridPasteChange,
 } from "../../grid/cell-selection";
+import type { ColumnStatsLoader } from "../../grid/ColumnStatsPopover";
 import { DataGrid } from "../../grid/DataGrid";
 import { DataGridDraggableHeaderCell } from "../../grid/DataGridDraggableHeaderCell";
 import { DataGridHeader } from "../../grid/DataGridHeader";
@@ -165,6 +166,10 @@ export function ActiveTableView(_props: ViewProps) {
   } = useNavigation();
   const supportsFullTableSearch =
     adapter.capabilities?.fullTableSearch === true;
+  const loadColumnStats = useMemo<ColumnStatsLoader | undefined>(
+    () => adapter.columnStats?.bind(adapter),
+    [adapter],
+  );
   const selectionScopeKey = activeTable
     ? `${activeTable.schema}.${activeTable.name}`
     : undefined;
@@ -1538,6 +1543,7 @@ export function ActiveTableView(_props: ViewProps) {
                   header={header}
                   column={column}
                   isSortDisabled={hasStagedChanges}
+                  loadColumnStats={loadColumnStats}
                   onBlockedSortInteraction={triggerDiscardButtonWiggle}
                 />
               </DataGridDraggableHeaderCell>

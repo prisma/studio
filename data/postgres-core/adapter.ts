@@ -1,5 +1,6 @@
 import {
   type Adapter,
+  type AdapterColumnStatsResult,
   type AdapterDeleteResult,
   type AdapterError,
   type AdapterInsertResult,
@@ -26,6 +27,12 @@ import {
 import { asQuery, type Query, QueryResult } from "../query";
 import { createSqlEditorSchemaFromIntrospection } from "../sql-editor-schema";
 import type { Either } from "../type-utils";
+import {
+  COLUMN_STATS_TIMEOUT_MS,
+  getColumnStatsQuery,
+  parseAnalyzedAt,
+  parseColumnStatsRow,
+} from "./column-stats";
 import { POSTGRESQL_DATA_TYPES_TO_METADATA } from "./datatype";
 import {
   getDeleteQuery,
@@ -270,6 +277,43 @@ export function createPostgresAdapter(
       }
 
       return await lintWithExplainFallback(executor, details, options);
+    },
+
+    async columnStats(
+      details,
+      options,
+    ): Promise<Either<AdapterError, AdapterColumnStatsResult>> {
+      const query = getColumnStatsQuery(details.column, otherRequirements);
+      const timeoutSignal = AbortSignal.timeout(COLUMN_STATS_TIMEOUT_MS);
+      const abortSignal = AbortSignal.any([options.abortSignal, timeoutSignal]);
+
+      try {
+        const [error, rows] = await executor.execute(query, { abortSignal });
+
+        if (error) {
+          return createPostgresAdapterError({
+            error: timeoutSignal.aborted
+              ? new Error(
+                  `Postgres did not return the statistics within ${COLUMN_STATS_TIMEOUT_MS / 1000} seconds.`,
+                )
+              : error,
+            query,
+          });
+        }
+
+        const [row] = rows;
+
+        return [
+          null,
+          {
+            analyzedAt: parseAnalyzedAt(row),
+            query,
+            stats: parseColumnStatsRow(row),
+          },
+        ];
+      } catch (error: unknown) {
+        return createPostgresAdapterError({ error: error as Error, query });
+      }
     },
 
     async insert(
