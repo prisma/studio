@@ -13,6 +13,8 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  rmdirSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
@@ -148,6 +150,9 @@ export function recordRun(options: {
   if (context.result === "success" && files.length === 0) {
     refuse("The benchmark job succeeded but left no results files");
   }
+  if (context.outcomes.credentials === "failure" && files.length > 0) {
+    refuse("The run's credentials check failed but it has results files");
+  }
 
   const recordedAt = context.recordedAt.toISOString();
   const folder = `runs/${recordedAt.slice(0, 4)}/${recordedAt.slice(5, 7)}/${id}`;
@@ -168,16 +173,32 @@ export function recordRun(options: {
     })),
   };
 
-  for (const { source, entry } of files) {
-    mkdirSync(path.join(store, folder), { recursive: true });
-    // COPYFILE_EXCL: never overwrite a file the store already holds. The
-    // record job's sparse clone has no `runs/` files on disk, so it also
-    // refuses to commit a change to a file the branch already holds.
-    copyFileSync(
-      source,
-      path.join(store, folder, `${entry.suite}.json`),
-      constants.COPYFILE_EXCL,
-    );
+  const runFolder = path.join(store, folder);
+  const newFolder = !existsSync(runFolder);
+  const copied: string[] = [];
+
+  try {
+    for (const { source, entry } of files) {
+      const target = path.join(runFolder, `${entry.suite}.json`);
+      mkdirSync(runFolder, { recursive: true });
+      // COPYFILE_EXCL: never overwrite a file the store already holds. The
+      // record job's sparse clone has no `runs/` files on disk, so it also
+      // refuses to commit a change to a file the branch already holds.
+      copyFileSync(source, target, constants.COPYFILE_EXCL);
+      copied.push(target);
+    }
+  } catch (error) {
+    // Leave the store as it was: remove only what this call copied, and the
+    // run's folder only if this call created it and it is empty.
+    for (const file of copied) rmSync(file, { force: true });
+    if (newFolder) {
+      try {
+        rmdirSync(runFolder);
+      } catch {
+        // Not empty, or already gone.
+      }
+    }
+    throw error;
   }
 
   if (!existsSync(path.join(store, "README.md"))) {
@@ -348,7 +369,15 @@ function readResultsFiles(folder: string, commit: string) {
       return refuse("has an invalid target");
     }
 
-    const datasets = Array.isArray(parsed.datasets) ? parsed.datasets : [];
+    if (
+      !Array.isArray(parsed.datasets) ||
+      !isRecord(parsed.config) ||
+      !Array.isArray(parsed.metrics)
+    ) {
+      return refuse("lacks a field results format v1 requires");
+    }
+
+    const datasets: unknown[] = parsed.datasets;
     const scales = new Set(
       datasets.map((d) => (isRecord(d) ? d.scale : undefined)),
     );

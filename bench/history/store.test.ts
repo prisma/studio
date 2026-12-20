@@ -391,6 +391,21 @@ describe("recordRun", () => {
       "has an invalid target",
     ],
     [
+      "has no metrics",
+      { ...ciResults(), metrics: undefined },
+      "lacks a field results format v1 requires",
+    ],
+    [
+      "has no config",
+      { ...ciResults(), config: undefined },
+      "lacks a field results format v1 requires",
+    ],
+    [
+      "has datasets that are not a list",
+      { ...ciResults(), datasets: {} },
+      "lacks a field results format v1 requires",
+    ],
+    [
       "has a dataset scale of 0",
       ciResults({ datasets: [{ name: "rows5m", rows: 1, scale: 0 }] }),
       "has an invalid dataset scale",
@@ -479,6 +494,46 @@ describe("recordRun", () => {
       "earlier",
     );
     expect(listStore()).not.toContain("index.json");
+  });
+
+  it("removes what it copied when a later copy fails", () => {
+    const folder = path.join(store, "runs/2026/12/50160215174-1");
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(path.join(folder, "ui.json"), "earlier");
+    writeResults("data-1.json", ciResults());
+    writeResults("ui-1.json", ciResults({ suite: "ui" }));
+
+    expect(() => recordRun({ store, results, context: context() })).toThrow(
+      /EEXIST/,
+    );
+    expect(listStore()).toEqual([
+      "runs",
+      "runs/2026",
+      "runs/2026/12",
+      "runs/2026/12/50160215174-1",
+      "runs/2026/12/50160215174-1/ui.json",
+    ]);
+    expect(readFileSync(path.join(folder, "ui.json"), "utf8")).toBe("earlier");
+  });
+
+  it("refuses results files from a run whose credentials check failed", () => {
+    writeResults("data-1.json", ciResults());
+
+    expect(() =>
+      recordRun({
+        store,
+        results,
+        context: context({
+          result: "failure",
+          outcomes: { credentials: "failure" },
+        }),
+      }),
+    ).toThrow(
+      new HistoryError(
+        "The run's credentials check failed but it has results files, so nothing was recorded.",
+      ),
+    );
+    expect(listStore()).toEqual([]);
   });
 
   it("refuses two files for the same suite", () => {
@@ -622,7 +677,15 @@ describe("bench/history/cli.ts", () => {
     ],
     [
       ["--result", "success", "--nope"],
-      /^bench-history: Unknown option '--nope'[^\n]*\n$/,
+      "bench-history: An option is unknown, so nothing was recorded.\n",
+    ],
+    [
+      ["--result", "success", "postgres://bench:hunter2hunter2@db/bench"],
+      "bench-history: There is an argument without an option, so nothing was recorded.\n",
+    ],
+    [
+      ["--result", "success", "--store"],
+      "bench-history: An option has no value or the wrong kind of value, so nothing was recorded.\n",
     ],
     [
       ["--result", "failure", "--outcome", "data=maybe"],
@@ -642,7 +705,7 @@ describe("bench/history/cli.ts", () => {
 
       expect(run.status).toBe(1);
       expect(run.stdout).toBe("");
-      expect(run.stderr).toMatch(stderr);
+      expect(run.stderr).toBe(stderr);
       expect(listStore()).toEqual([]);
     },
   );

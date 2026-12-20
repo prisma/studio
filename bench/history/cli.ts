@@ -19,6 +19,15 @@ const FLAGS = [
   "result",
 ] as const;
 
+/** Fixed text for parseArgs' errors, whose own messages quote the argument. */
+const ARGUMENT_ERRORS: Record<string, string> = {
+  ERR_PARSE_ARGS_UNKNOWN_OPTION: "An option is unknown",
+  ERR_PARSE_ARGS_INVALID_OPTION_VALUE:
+    "An option has no value or the wrong kind of value",
+  ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL:
+    "There is an argument without an option",
+};
+
 function main(): void {
   const { values } = parseArgs({
     options: {
@@ -80,13 +89,14 @@ try {
   main();
 } catch (error) {
   // One line after a fixed prefix, so nothing can start a workflow command.
-  // Other errors could quote a file, so only their code is printed.
+  // Other errors could quote a file or an argument (a connection string
+  // passed by mistake), so only fixed text and their code are printed.
   const code = String((error as { code?: unknown }).code ?? "");
   const message =
     error instanceof HistoryError
       ? error.message
-      : code.startsWith("ERR_PARSE_ARGS")
-        ? `${(error as Error).message.split("\n")[0]}.`
+      : Object.hasOwn(ARGUMENT_ERRORS, code)
+        ? `${ARGUMENT_ERRORS[code]}, so nothing was recorded.`
         : `Recording failed (${/^[A-Z0-9_]+$/.test(code) ? code : "unexpected error"}); the store may be partly written, so don't commit it.`;
   process.stderr.write(`bench-history: ${message.replace(/\s+/g, " ")}\n`);
   process.exitCode = 1;

@@ -983,13 +983,20 @@ dependency-free files from `bench/core`.
   - wasn't written on CI;
   - isn't formatted exactly as the harness writes results files (indented
     JSON and a newline);
-  - doesn't say it is results format v1, or has an invalid environment,
-    target, start time or dataset scale;
+  - doesn't say it is results format v1, lacks a field that format
+    requires, or has an invalid environment, target, start time or dataset
+    scale;
   - is over 1 MB;
   - is a link or a folder;
   - looks like it contains a credential (anything the harness's own
     redaction in `bench/core/redact.ts` would change, keys included).
-- It never replaces a file the store already holds.
+- It refuses a run whose credentials check failed but that has results
+  files.
+- It never replaces a file the store already holds. If copying a results
+  file fails, it removes the ones it had copied.
+- Its errors are one line of fixed text, plus the name of a results file
+  it refuses (names are checked first). They never quote a file's
+  contents or an argument.
 - Recording a run attempt again changes nothing.
 
 ### Size budget
