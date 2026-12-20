@@ -34,7 +34,7 @@ jobs:
     runs-on: ubuntu-24.04
     # Above the steps' own limits below, so a hung step fails on its own and
     # the summary and upload still run: a job that times out runs no step.
-    timeout-minutes: 35
+    timeout-minutes: 45
     services:
       # Real PostgreSQL, pinned by digest because the `17` tag is rebuilt in place.
       postgres:
@@ -148,10 +148,11 @@ jobs:
       # results: like a failed query scenario, that shows as failed in the
       # summary and doesn't fail the step. Anything else does: another exit
       # status, or exit 1 with no failed scenario in the results.
-      # It takes 8.5 to 11 minutes.
+      # It takes about 20 minutes, about 4 of them in the held-key scenario,
+      # whose grid freezes for about 27 s per run here.
       - name: Run the browser benchmark
         if: ${{ !cancelled() && (steps.data.outcome == 'success' || steps.data.outcome == 'failure') }}
-        timeout-minutes: 20
+        timeout-minutes: 30
         env:
           STUDIO_BENCH_DATABASE_URL: postgres://bench:${{ env.DB_PASSWORD }}@127.0.0.1:5432/studio_bench
         run: |
