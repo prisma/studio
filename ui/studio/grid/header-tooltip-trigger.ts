@@ -1,6 +1,7 @@
 /**
- * Marks the grid header's tooltip triggers (the key, required, computed and
- * auto-increment icons, and the column name and type).
+ * Marks the grid's tooltip triggers: in the header, the key, required,
+ * computed and auto-increment icons and the column name and type; in the
+ * footer, a cut-off row count.
  *
  * Escape that closes one of their open tooltips only closes the tooltip: the
  * grid's page-wide Escape handler skips that press (see

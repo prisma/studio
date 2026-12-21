@@ -25,7 +25,15 @@ import {
 import { Input } from "@/ui/components/ui/input";
 import { Label } from "@/ui/components/ui/label";
 import { Switch } from "@/ui/components/ui/switch";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@/ui/components/ui/tooltip";
 import { cn } from "@/ui/lib/utils";
+
+import { HEADER_TOOLTIP_TRIGGER_ATTRIBUTE } from "./header-tooltip-trigger";
 
 export interface DataGridPaginationProps {
   className?: string;
@@ -194,11 +202,16 @@ export function DataGridPagination(props: DataGridPaginationProps) {
           // place. The switch line is h-8, as tall as the page controls, so a
           // one-line footer is the same height with or without them. The
           // footer aligns to the bottom (`items-end`) and the row count is
-          // h-8 too, so the row count shares the switch's line.
-          <div className="flex flex-wrap-reverse items-center gap-2">
+          // h-8 too, so the row count shares the switch's line. The switch
+          // and its label never shrink or wrap; when the line runs out of
+          // room, the row count gives way and ends in an ellipsis, with the
+          // full count in its tooltip. `flex-1` (basis 0) makes this row take
+          // the free space first and shrink only to its own minimum width, so
+          // the row count is cut only when the controls cannot shrink further.
+          <div className="flex flex-1 flex-wrap-reverse items-center gap-2">
             <div
               className={cn(
-                "flex h-8 items-center gap-2 px-1 font-sans text-xs",
+                "flex h-8 shrink-0 items-center gap-2 px-1 font-sans text-xs",
                 shouldBlockInteraction && "opacity-70",
               )}
             >
@@ -217,7 +230,7 @@ export function DataGridPagination(props: DataGridPaginationProps) {
                 }}
               />
               <Label
-                className="cursor-pointer font-sans text-xs font-normal text-muted-foreground"
+                className="cursor-pointer whitespace-nowrap font-sans text-xs font-normal text-muted-foreground"
                 htmlFor={infiniteScrollControlId}
                 onMouseDown={handleBlockedMouseDown}
               >
@@ -463,17 +476,266 @@ export function DataGridPagination(props: DataGridPaginationProps) {
             )}
           </div>
         )}
-        {rowCountLabel == null ? null : (
-          <span
-            className="flex h-8 shrink-0 items-center px-2 font-sans text-xs text-muted-foreground tabular-nums"
-            data-testid="data-grid-row-count"
-          >
-            {rowCountLabel}
-          </span>
-        )}
+        {rowCountLabel == null ? null : <RowCount label={rowCountLabel} />}
       </div>
     </div>
   );
+}
+
+/**
+ * The footer's row count. When the footer is too narrow for it, it ends in an
+ * ellipsis and becomes a Tab stop with a tooltip that shows the full count on
+ * hover, keyboard focus or a tap. While the whole count fits, it is plain text
+ * and adds nothing to the Tab order; so does a count with no readable text
+ * left (see `useRowCountTooltip`). A count that has focus when that happens
+ * keeps its Tab stop until focus leaves it.
+ */
+function RowCount(props: { label: string }) {
+  const { label } = props;
+  const [ref, hasTooltip] = useRowCountTooltip(label);
+  // Controlled, so the tooltip closes when the count fits again and a tap
+  // can open it (Radix opens tooltips only on hover and keyboard focus).
+  const [isOpen, setIsOpen] = useState(false);
+  // A count that has focus keeps its Tab stop until it loses focus, even once
+  // it fits again or no digit shows: taking `tabIndex` away from the focused
+  // element would send focus to the page.
+  const [isFocused, setIsFocused] = useState(false);
+
+  useEffect(() => {
+    if (!hasTooltip) {
+      setIsOpen(false);
+    }
+  }, [hasTooltip]);
+
+  // A focused count that fit and is cut short again gets its tooltip back, as
+  // focus would give it; no focus event fires, so Radix doesn't open it. It
+  // runs only when one of these changes, so Escape still keeps it closed.
+  useEffect(() => {
+    if (hasTooltip && isFocused && document.hasFocus()) {
+      setIsOpen(true);
+    }
+  }, [hasTooltip, isFocused]);
+
+  return (
+    <TooltipProvider delayDuration={300}>
+      <Tooltip
+        open={hasTooltip && isOpen}
+        onOpenChange={(open) => setIsOpen(open && hasTooltip)}
+      >
+        <TooltipTrigger asChild>
+          {/* Plain text, not a button: it has no action. It is focusable only
+              while it has a tooltip, so keyboard users can open it
+              (see Architecture/non-standard-ui.md). Its click handler only
+              lets a tap open the tooltip; keyboard focus already opens it. */}
+          {/* eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions */}
+          <span
+            ref={ref}
+            className="block h-8 min-w-0 truncate rounded-sm px-2 font-sans text-xs leading-8 text-muted-foreground tabular-nums outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+            data-testid="data-grid-row-count"
+            // Escape that closes this tooltip keeps the cell selection, as it
+            // does for the header's tooltips.
+            {...{ [HEADER_TOOLTIP_TRIGGER_ATTRIBUTE]: "" }}
+            onClick={(event) => {
+              if (!hasTooltip) {
+                return;
+              }
+
+              // Radix closes a tooltip when its trigger is clicked, which
+              // would close the one a tap just opened. Preventing the event
+              // skips that handler; a tap or click elsewhere still closes it.
+              event.preventDefault();
+              setIsOpen(true);
+            }}
+            onFocus={() => setIsFocused(true)}
+            onBlur={(event) => {
+              // The browser also fires blur when the whole window loses
+              // focus, for example on a switch to another app, but the count
+              // stays the active element then and gets focus back on return.
+              if (document.activeElement !== event.currentTarget) {
+                setIsFocused(false);
+              }
+            }}
+            // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
+            tabIndex={hasTooltip || isFocused ? 0 : undefined}
+          >
+            {label}
+          </span>
+        </TooltipTrigger>
+        <TooltipContent side="top" className="text-xs tabular-nums">
+          {label}
+        </TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
+  );
+}
+
+/**
+ * Tracks whether the row count gets a tooltip and a Tab stop: only while it is
+ * cut short and still readable, that is, while at least its first digit and
+ * the ellipsis show, and while it lies wholly inside every box that clips it.
+ *
+ * A narrow footer can squeeze the count to its padding, or push it past the
+ * card's edge. A Tab stop there would land on nothing readable, open no
+ * tooltip, and make the browser scroll the clipping box to bring it into
+ * view, shifting the card. The same scroll would happen for a count only
+ * partly inside a clipping box, so that one gets no Tab stop either.
+ *
+ * It measures again when the count, its footer or a clipping box is resized,
+ * when the window is resized (which zooming does too), and when `label`
+ * changes. Returns a callback ref for the count and whether it has a tooltip.
+ */
+function useRowCountTooltip(
+  label: string,
+): [(node: HTMLSpanElement | null) => void, boolean] {
+  const [node, setNode] = useState<HTMLSpanElement | null>(null);
+  const [hasTooltip, setHasTooltip] = useState(false);
+
+  useEffect(() => {
+    if (!node) {
+      setHasTooltip(false);
+      return;
+    }
+
+    const clippingBoxes: HTMLElement[] = [];
+
+    for (
+      let ancestor = node.parentElement;
+      ancestor;
+      ancestor = ancestor.parentElement
+    ) {
+      if (getComputedStyle(ancestor).overflowX !== "visible") {
+        clippingBoxes.push(ancestor);
+      }
+    }
+
+    const measure = () => {
+      setHasTooltip(isRowCountReadablyTruncated(node, clippingBoxes));
+    };
+
+    measure();
+    window.addEventListener("resize", measure);
+
+    if (typeof ResizeObserver === "undefined") {
+      return () => {
+        window.removeEventListener("resize", measure);
+      };
+    }
+
+    const observer = new ResizeObserver(measure);
+
+    for (const element of [node, node.parentElement, ...clippingBoxes]) {
+      if (element) {
+        observer.observe(element);
+      }
+    }
+
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [node, label]);
+
+  return [setNode, hasTooltip];
+}
+
+function isRowCountReadablyTruncated(
+  node: HTMLElement,
+  clippingBoxes: HTMLElement[],
+): boolean {
+  if (node.scrollWidth <= node.clientWidth) {
+    return false;
+  }
+
+  // Everything is compared in `getBoundingClientRect` pixels, which include
+  // any CSS `zoom` on an ancestor, so a host page that scales Studio gets the
+  // same answer. `clientWidth` and the like are scaled to match.
+  const box = node.getBoundingClientRect();
+  // Half a pixel of slack for sub-pixel layout.
+  const isInsideClippingBoxes = clippingBoxes.every((clippingBox) => {
+    const clip = getInnerBox(clippingBox);
+
+    return box.left >= clip.left - 0.5 && box.right <= clip.right + 0.5;
+  });
+
+  if (!isInsideClippingBoxes) {
+    return false;
+  }
+
+  const style = getComputedStyle(node);
+  const scale = getScale(node, box);
+  const textWidth =
+    (node.clientWidth -
+      parseFloat(style.paddingLeft) -
+      parseFloat(style.paddingRight)) *
+    scale;
+
+  return textWidth >= getReadableWidth(node, style, scale);
+}
+
+/** How much an element is scaled, for example by CSS `zoom`. */
+function getScale(element: HTMLElement, box: DOMRect): number {
+  return element.offsetWidth > 0 ? box.width / element.offsetWidth : 1;
+}
+
+/** An element's box inside its borders, where it clips its content. */
+function getInnerBox(element: HTMLElement): { left: number; right: number } {
+  const box = element.getBoundingClientRect();
+  const scale = getScale(element, box);
+  const left = box.left + element.clientLeft * scale;
+
+  return { left, right: left + element.clientWidth * scale };
+}
+
+/**
+ * The width of the count's first character and an ellipsis: the least that
+ * still shows part of the number. The character is measured in place, so it
+ * has the count's real font and figures; the ellipsis is measured on a
+ * canvas, falling back to 1em where text can't be measured there.
+ */
+function getReadableWidth(
+  node: HTMLElement,
+  style: CSSStyleDeclaration,
+  scale: number,
+): number {
+  const fontSize = parseFloat(style.fontSize);
+  let firstCharacterWidth = fontSize * scale;
+  const text = node.firstChild;
+
+  if (text instanceof Text && text.length > 0) {
+    const range = document.createRange();
+
+    range.setStart(text, 0);
+    range.setEnd(text, 1);
+    firstCharacterWidth = range.getBoundingClientRect().width;
+  }
+
+  return firstCharacterWidth + getEllipsisWidth(style, fontSize) * scale;
+}
+
+let measuringContext: CanvasRenderingContext2D | null | undefined;
+
+function getEllipsisWidth(
+  style: CSSStyleDeclaration,
+  fontSize: number,
+): number {
+  if (measuringContext === undefined) {
+    measuringContext = document.createElement("canvas").getContext("2d");
+  }
+
+  if (!measuringContext) {
+    return fontSize;
+  }
+
+  // Built from the longhands: Chrome leaves the computed `font` shorthand
+  // empty when, for example, `font-feature-settings` is set.
+  measuringContext.font = [
+    style.fontStyle,
+    style.fontWeight,
+    style.fontSize,
+    style.fontFamily,
+  ].join(" ");
+
+  return measuringContext.measureText("\u2026").width;
 }
 
 function getRowCountLabel(
