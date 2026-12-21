@@ -88,7 +88,14 @@ export function getInsertRefetchQuery(
   return compile(
     builder
       .selectFrom(tableName)
-      .$call(applyInferredRowFilters(criteria, columns))
+      // A row inserted with a bytes primary key is matched by its bytes, the
+      // same way they were written. Update and delete filters don't do this
+      // yet (PRS-2092).
+      .$call(
+        applyInferredRowFilters(criteria, columns, {
+          bytesExpression: getBytesExpression,
+        }),
+      )
       .select(Object.keys(columns))
       .select(getCurrentTimestampMillis().as("__ps_inserted_at__")),
   );

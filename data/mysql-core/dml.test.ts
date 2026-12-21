@@ -1551,6 +1551,60 @@ describeMysql("mysql-core/dml", () => {
         ]);
       });
 
+      it("reads back an inserted row whose primary key is bytes", async () => {
+        await pool.query("drop table if exists `bytes_pk`");
+        await pool.query(
+          "create table `bytes_pk` (`id` varbinary(16) primary key, `label` varchar(8))",
+        );
+
+        try {
+          const table: Table = {
+            columns: {
+              id: {
+                ...bytesTable.columns.payload!,
+                datatype: {
+                  ...bytesTable.columns.payload!.datatype,
+                  name: "varbinary",
+                },
+                name: "id",
+                nullable: false,
+                pkPosition: 1,
+                table: "bytes_pk",
+              },
+              label: { ...bytesTable.columns.label!, table: "bytes_pk" },
+            },
+            name: "bytes_pk",
+            schema: "studio",
+          };
+          const [insertError] = await executor.execute(
+            getInsertQuery({
+              rows: [{ id: editedBytes, label: "a" }],
+              table,
+            }),
+          );
+
+          expect(insertError).toBeNull();
+
+          const query = getInsertRefetchQuery({
+            criteria: [{ id: editedBytes }],
+            table,
+          });
+
+          const [refetchError, rows] = await executor.execute(query);
+
+          expect(refetchError).toBeNull();
+          expect(rows?.map((row) => row.label)).toEqual(["a"]);
+          expect(
+            query.parameters.every(
+              (parameter) =>
+                typeof parameter !== "object" || parameter === null,
+            ),
+          ).toBe(true);
+        } finally {
+          await pool.query("drop table if exists `bytes_pk`");
+        }
+      });
+
       it.each([
         { definition: "varbinary(16)", expected: "0001275c80ff" },
         // binary(n) pads with zero bytes to its length, as MySQL always does.

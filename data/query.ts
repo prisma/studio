@@ -143,8 +143,9 @@ export function compile<T = Record<string, unknown>>(
 export function applyInferredRowFilters(
   rows: Record<string, unknown>[],
   columns: Table["columns"],
+  options: { bytesExpression?: BytesExpressionBuilder } = {},
 ) {
-  const rowFilters = inferRowFilters(rows, columns);
+  const rowFilters = inferRowFilters(rows, columns, options);
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   return <QB extends WhereInterface<any, any>>(qb: QB): QB =>
@@ -228,6 +229,7 @@ export function inferFilterObject(
 export function inferRowFilters(
   rows: Record<string, unknown>[],
   columns: Table["columns"],
+  options: { bytesExpression?: BytesExpressionBuilder } = {},
 ): RowFilters {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const refs: ExpressionWrapper<any, any, any>[] = [];
@@ -252,7 +254,12 @@ export function inferRowFilters(
         refs[pkIndex] = eb.ref(columnName);
       }
 
-      valuesForRow[pkIndex] = transformValue(row[columnName] ?? null, column);
+      valuesForRow[pkIndex] = transformValue(
+        row[columnName] ?? null,
+        column,
+        true,
+        options,
+      );
     }
 
     values.push(
