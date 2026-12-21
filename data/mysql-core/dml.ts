@@ -284,12 +284,17 @@ function getBytesExpression(hexDigits: string) {
 }
 
 /**
- * Bytes as MySQL stores them in the column: a `binary(n)` column pads a
- * shorter value with zero bytes, and compares those bytes too, so a key
- * looked up without them matches no row.
+ * Bytes as MySQL compares them with the column's stored value. A `binary(n)`
+ * column pads a shorter value with zero bytes and compares those bytes too,
+ * and a `bit` column compares with a string as a number, so a key looked up
+ * as plain bytes matches no row in either.
  */
 function getStoredBytesExpression(hexDigits: string, column: Column) {
-  const { byteLength } = column.datatype;
+  const { byteLength, name } = column.datatype;
+
+  if (name === "bit") {
+    return sql`cast(conv(${hexDigits || "0"}, 16, 10) as unsigned)`;
+  }
 
   return getBytesExpression(
     byteLength == null ? hexDigits : hexDigits.padEnd(byteLength * 2, "0"),

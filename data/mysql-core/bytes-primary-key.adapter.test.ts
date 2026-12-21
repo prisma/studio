@@ -33,6 +33,13 @@ describeMysql("mysql-core insert with a bytes primary key", () => {
       stored: "0100000000000000",
       table: "insert_binary_pk_demo",
     },
+    // MySQL compares a BIT column with a string as a number.
+    {
+      definition: "BIT(16)",
+      key: [0x01, 0x02],
+      stored: "0102",
+      table: "insert_bit_pk_demo",
+    },
   ];
 
   beforeAll(async () => {
@@ -89,7 +96,7 @@ describeMysql("mysql-core insert with a bytes primary key", () => {
       expect(result?.rows.map((row) => row.label)).toEqual(["a"]);
 
       const [rows] = await pool.query(
-        `SELECT lower(hex(\`id\`)) AS \`hex\`, \`label\` FROM \`${name}\``,
+        `SELECT lower(hex(cast(\`id\` as binary))) AS \`hex\`, \`label\` FROM \`${name}\``,
       );
 
       expect(rows).toEqual([{ hex: stored, label: "a" }]);
