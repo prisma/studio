@@ -229,6 +229,13 @@ export interface DataType {
   affinity?: string;
 
   /**
+   * The width of a fixed-width binary column, in bytes: `n` in a MySQL
+   * `binary(n)` column, which pads shorter values with zero bytes. Absent for
+   * every other type.
+   */
+  byteLength?: number;
+
+  /**
    * The database-specific format for the datatype.
    */
   format?: string;

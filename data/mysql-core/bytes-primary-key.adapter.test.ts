@@ -18,22 +18,44 @@ describeMysql("mysql-core insert with a bytes primary key", () => {
   let adapter: Adapter;
   let pool: Pool;
 
+  // BINARY(n) pads a shorter key with zero bytes, so `\x01` is stored as
+  // `0100000000000000`; VARBINARY stores the bytes as they are.
+  const cases = [
+    {
+      definition: "VARBINARY(16)",
+      key: [0x00, 0x27, 0x5c, 0xff],
+      stored: "00275cff",
+      table: "insert_varbinary_pk_demo",
+    },
+    {
+      definition: "BINARY(8)",
+      key: [0x01],
+      stored: "0100000000000000",
+      table: "insert_binary_pk_demo",
+    },
+  ];
+
   beforeAll(async () => {
     pool = createPool(MYSQL_TEST_URL!);
     adapter = createMySQLAdapter({ executor: createMySQL2Executor(pool) });
 
-    await pool.query("DROP TABLE IF EXISTS `insert_bytes_pk_demo`");
-    await pool.query(
-      "CREATE TABLE `insert_bytes_pk_demo` (`id` VARBINARY(16) PRIMARY KEY, `label` VARCHAR(8) NOT NULL)",
-    );
+    for (const { definition, table } of cases) {
+      await pool.query(`DROP TABLE IF EXISTS \`${table}\``);
+      await pool.query(
+        `CREATE TABLE \`${table}\` (\`id\` ${definition} PRIMARY KEY, \`label\` VARCHAR(8) NOT NULL)`,
+      );
+    }
   });
 
   afterAll(async () => {
-    await pool.query("DROP TABLE IF EXISTS `insert_bytes_pk_demo`");
+    for (const { table } of cases) {
+      await pool.query(`DROP TABLE IF EXISTS \`${table}\``);
+    }
+
     await pool.end();
   });
 
-  async function getTable(): Promise<Table> {
+  async function getTable(name: string): Promise<Table> {
     const [error, introspection] = await adapter.introspect({});
 
     if (error) {
@@ -41,38 +63,36 @@ describeMysql("mysql-core insert with a bytes primary key", () => {
     }
 
     const table = Object.values(introspection.schemas)
-      .map((schema) => schema.tables.insert_bytes_pk_demo)
+      .map((schema) => schema.tables[name])
       .find(Boolean);
 
     if (!table) {
-      throw new Error("table insert_bytes_pk_demo not introspected");
+      throw new Error(`table ${name} not introspected`);
     }
 
     return table;
   }
 
-  it("returns the inserted row so the grid can show it", async () => {
-    const table = await getTable();
-    const [error, result] = await adapter.insert(
-      {
-        rows: [
-          {
-            id: { data: [0x00, 0x27, 0x5c, 0xff], type: "Buffer" },
-            label: "a",
-          },
-        ],
-        table,
-      },
-      {},
-    );
+  it.each(cases)(
+    "returns a row inserted with a $definition key so the grid can show it",
+    async ({ key, stored, table: name }) => {
+      const table = await getTable(name);
+      const [error, result] = await adapter.insert(
+        {
+          rows: [{ id: { data: key, type: "Buffer" }, label: "a" }],
+          table,
+        },
+        {},
+      );
 
-    expect(error).toBeNull();
-    expect(result?.rows.map((row) => row.label)).toEqual(["a"]);
+      expect(error).toBeNull();
+      expect(result?.rows.map((row) => row.label)).toEqual(["a"]);
 
-    const [stored] = await pool.query(
-      "SELECT lower(hex(`id`)) AS `hex`, `label` FROM `insert_bytes_pk_demo`",
-    );
+      const [rows] = await pool.query(
+        `SELECT lower(hex(\`id\`)) AS \`hex\`, \`label\` FROM \`${name}\``,
+      );
 
-    expect(stored).toEqual([{ hex: "00275cff", label: "a" }]);
-  });
+      expect(rows).toEqual([{ hex: stored, label: "a" }]);
+    },
+  );
 });

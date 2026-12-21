@@ -282,7 +282,10 @@ function tupleFrom(items: unknown[]): Expression<any> {
  * Turns lowercase hex digits (validated by the caller) into the dialect's
  * expression for exactly those bytes, e.g. PostgreSQL's `decode($1, 'hex')`.
  */
-export type BytesExpressionBuilder = (hexDigits: string) => Expression<unknown>;
+export type BytesExpressionBuilder = (
+  hexDigits: string,
+  column: Column,
+) => Expression<unknown>;
 
 export interface ApplyWriteTransformationsProps<C extends "insert" | "update"> {
   /**
@@ -446,7 +449,7 @@ function transformValue(
     const bytes = readBytes(value);
 
     if (bytes != null) {
-      return options.bytesExpression(bytesToHexDigits(bytes));
+      return options.bytesExpression(bytesToHexDigits(bytes), column);
     }
   }
 

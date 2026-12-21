@@ -5,6 +5,7 @@ import type {
   AdapterDeleteDetails,
   AdapterQueryDetails,
   AdapterUpdateDetails,
+  Column,
   Table,
 } from "../adapter";
 import {
@@ -88,12 +89,11 @@ export function getInsertRefetchQuery(
   return compile(
     builder
       .selectFrom(tableName)
-      // A row inserted with a bytes primary key is matched by its bytes, the
-      // same way they were written. Update and delete filters don't do this
-      // yet (PRS-2092).
+      // A row inserted with a bytes primary key is matched by its bytes as
+      // stored. Update and delete filters don't do this yet (PRS-2092).
       .$call(
         applyInferredRowFilters(criteria, columns, {
-          bytesExpression: getBytesExpression,
+          bytesExpression: getStoredBytesExpression,
         }),
       )
       .select(Object.keys(columns))
@@ -281,4 +281,17 @@ function getCurrentTimestampMillis() {
 /** Bytes from hex digits, decoded by MySQL itself. */
 function getBytesExpression(hexDigits: string) {
   return sql`unhex(${hexDigits})`;
+}
+
+/**
+ * Bytes as MySQL stores them in the column: a `binary(n)` column pads a
+ * shorter value with zero bytes, and compares those bytes too, so a key
+ * looked up without them matches no row.
+ */
+function getStoredBytesExpression(hexDigits: string, column: Column) {
+  const { byteLength } = column.datatype;
+
+  return getBytesExpression(
+    byteLength == null ? hexDigits : hexDigits.padEnd(byteLength * 2, "0"),
+  );
 }
