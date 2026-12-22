@@ -165,7 +165,17 @@ describe.skipIf(!canRun)("Probe in Chromium", () => {
     const { page, probe } = await openPage(`
       <div id="scroller" style="width: 300px; height: 200px; overflow: auto">
         <div style="height: 4000px">rows</div>
-      </div>`);
+      </div>
+      <script>
+        // The wheel events, then the frame that showed the scroll.
+        window.times = [];
+        addEventListener("wheel", (event) => {
+          window.times.push(event.timeStamp);
+        }, { capture: true, passive: true });
+        addEventListener("scroll", () => {
+          requestAnimationFrame(() => window.times.push(performance.now()));
+        }, { capture: true, once: true });
+      </script>`);
     await page.mouse.move(150, 100, { steps: 5 });
     await probe.settle();
 
@@ -183,8 +193,70 @@ describe.skipIf(!canRun)("Probe in Chromium", () => {
     expect(await page.locator("#scroller").evaluate((el) => el.scrollTop)).toBe(
       200,
     );
-    expect(steps).toHaveLength(1);
-    expect(steps[0]!.latencyMs).toBeLessThan(200);
+    const times = await page.evaluate(
+      () => (window as unknown as { times: number[] }).times,
+    );
+
+    // Compared with the page's own times, not with a time limit: a busy
+    // machine can take over half a second to paint the scroll.
+    expect(times).toHaveLength(3);
+    expect(steps.map((step) => step.start)).toEqual([times[1]]);
+    expect(steps[0]!.latencyMs).toBeGreaterThanOrEqual(times[2]! - times[1]!);
+  });
+
+  it("starts a click in the window at that click, not at a press from before the window that never became one", async () => {
+    const { page, probe } = await openPage(`
+      <button id="open">open</button>
+      <script>
+        addEventListener("click", (event) => {
+          window.clickedAt = event.timeStamp;
+        }, { capture: true });
+      </script>`);
+    // A right click presses without a click event, and Enter on a focused
+    // button clicks it without a press.
+    await page.locator("#open").click({ button: "right" });
+    await page.locator("#open").focus();
+    await probe.settle();
+
+    await probe.begin();
+    await page.keyboard.press("Enter");
+    await probe.settle();
+    const { interactions } = await probe.end();
+    const clickedAt = await page.evaluate(
+      () => (window as unknown as { clickedAt: number }).clickedAt,
+    );
+
+    expect(
+      interactions
+        .filter((interaction) => interaction.type === "click")
+        .map((interaction) => interaction.start),
+    ).toEqual([clickedAt]);
+  });
+
+  it("counts a data request that failed or was cancelled, so a page that sent one never reads as one that sent none", async () => {
+    const { page, probe } = await openPage("<p>idle</p>", {
+      async beforeProbe(page) {
+        await page.route(`${ORIGIN}/fails`, (route) => route.abort());
+        // Never answered: the page cancels it.
+        await page.route(`${ORIGIN}/cancelled`, () => undefined);
+      },
+    });
+    await probe.settle();
+
+    for (const path of ["/fails", "/cancelled"]) {
+      await probe.begin();
+      await page.evaluate(async (url) => {
+        await fetch(url, { signal: AbortSignal.timeout(100) }).catch(
+          () => undefined,
+        );
+      }, path);
+      await probe.settle();
+
+      expect(await probe.end()).toMatchObject({
+        dataBytes: 0,
+        dataRequests: 1,
+      });
+    }
   });
 
   it("fails instead of hanging when the page stops painting frames", async () => {

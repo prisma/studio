@@ -208,21 +208,28 @@ describe.skipIf(!canRun)("typing scenarios in Chromium", () => {
     await browser?.close();
   });
 
-  it("times each typed key from its keydown to the next paint, so a 120 ms key handler shows in every key and goes over the 50 ms target", async () => {
-    const fast = await search().run(searchContext(searchPage("")));
-    const slow = await search().run(
+  // One scenario run per test: the keys are paced, so a run takes about 2.4 s
+  // however fast the machine is, and two of them left almost nothing of the
+  // 5 s a test gets.
+  it("times each typed key from its keydown to the next paint, without the 150 ms the scenario leaves between keys", async () => {
+    const values = await search().run(searchContext(searchPage("")));
+    const keys = values[""] as number[];
+
+    expect(keys).toHaveLength(TYPED_TEXT.length);
+    expect(summarizeSamples(keys).median).toBeLessThan(SLOW_KEY_MS);
+  });
+
+  it("shows a 120 ms key handler in every typed key, over the 50 ms target", async () => {
+    const values = await search().run(
       searchContext(searchPage(`busy(${SLOW_KEY_MS});`)),
     );
-    const fastKeys = fast[""] as number[];
-    const slowKeys = slow[""] as number[];
-    const [slowMetric] = applyBudgets(toMetrics(search(), [slow], "wide71"));
+    const keys = values[""] as number[];
+    const [metric] = applyBudgets(toMetrics(search(), [values], "wide71"));
 
-    expect(fastKeys).toHaveLength(TYPED_TEXT.length);
-    expect(slowKeys).toHaveLength(TYPED_TEXT.length);
-    expect(summarizeSamples(fastKeys).median).toBeLessThan(SLOW_KEY_MS);
-    expect(Math.min(...slowKeys)).toBeGreaterThanOrEqual(SLOW_KEY_MS);
-    expect(getBudgetResult(slowMetric!)?.target).toBe(50);
-    expect(getBudgetResult(slowMetric!)?.tier).not.toBe("meets-target");
+    expect(keys).toHaveLength(TYPED_TEXT.length);
+    expect(Math.min(...keys)).toBeGreaterThanOrEqual(SLOW_KEY_MS);
+    expect(getBudgetResult(metric!)?.target).toBe(50);
+    expect(getBudgetResult(metric!)?.tier).not.toBe("meets-target");
   });
 
   it("leaves 150 ms between keys, so work deferred until typing pauses for 100 ms, as the SQL editor's autocomplete is, runs between keys inside the window", async () => {

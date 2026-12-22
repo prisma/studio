@@ -6,7 +6,7 @@
  */
 import type { Page } from "playwright";
 
-import type { BundleFile } from "../targets/types";
+import type { AppDriver, BundleFile } from "../targets/types";
 import { frameStats } from "./frames";
 import type { Probe, WindowResult } from "./probe";
 import {
@@ -140,6 +140,31 @@ function expectState(condition: boolean, message: string): void {
   if (!condition) {
     throw new Error(`Scenario did not reach the expected state: ${message}`);
   }
+}
+
+/** Where the arrow-key scenarios start: `c01_text` in the first row. */
+const ARROW_KEYS_START = { column: 1, row: 0 };
+
+/**
+ * How far focus moved from `ARROW_KEYS_START` in the 71-column table. The
+ * grid renders only the columns near the screen, so a column's position comes
+ * from its name instead: the seeder numbers the columns after `id`
+ * (`c01_text`, `c02_integer`, …).
+ */
+async function focusMoves(
+  driver: AppDriver,
+  page: Page,
+): Promise<{ down: number; right: number }> {
+  const cell = await driver.focusedCell(page);
+
+  expectState(cell !== null, "a grid cell has focus");
+
+  return {
+    down: cell!.rowIndex - ARROW_KEYS_START.row,
+    right:
+      Number(/^c(\d+)_/.exec(cell!.columnId)?.[1] ?? 0) -
+      ARROW_KEYS_START.column,
+  };
 }
 
 /** A fast typist's pace from key to key, about 80 words a minute. */
@@ -279,7 +304,10 @@ function arrowKeys(rowsPerPage: number): Scenario {
           context.datasets.wide,
           rowsPerPage,
         );
-        await pointAndClick(page, driver.cell(page, 0, 1));
+        await pointAndClick(
+          page,
+          driver.cell(page, ARROW_KEYS_START.row, ARROW_KEYS_START.column),
+        );
         // Past the grid's typing-to-edit grace period after a focusing click.
         await page.waitForTimeout(400);
         await probe.settle();
@@ -292,10 +320,15 @@ function arrowKeys(rowsPerPage: number): Scenario {
           }
         }
         const result = await probe.end();
+        const { down, right } = await focusMoves(driver, page);
 
         expectState(
-          (await driver.focusedRowIndex(page)) === KEY_PRESSES_PER_DIRECTION,
-          `focus moved down ${KEY_PRESSES_PER_DIRECTION} rows`,
+          down === KEY_PRESSES_PER_DIRECTION,
+          `focus moved down ${KEY_PRESSES_PER_DIRECTION} rows (${down})`,
+        );
+        expectState(
+          right === KEY_PRESSES_PER_DIRECTION,
+          `focus moved right ${KEY_PRESSES_PER_DIRECTION} columns (${right})`,
         );
 
         return {
@@ -485,7 +518,10 @@ function heldArrowKeys(rowsPerPage: number): Scenario {
           context.datasets.wide,
           rowsPerPage,
         );
-        await pointAndClick(page, driver.cell(page, 0, 1));
+        await pointAndClick(
+          page,
+          driver.cell(page, ARROW_KEYS_START.row, ARROW_KEYS_START.column),
+        );
         // Past the grid's typing-to-edit grace period after a focusing click.
         await page.waitForTimeout(400);
         await probe.settle();
@@ -511,7 +547,7 @@ function heldArrowKeys(rowsPerPage: number): Scenario {
         const keydowns = result.interactions.filter(
           (interaction) => interaction.type === "key",
         ).length;
-        const row = (await driver.focusedRowIndex(page)) ?? 0;
+        const { down, right } = await focusMoves(driver, page);
 
         expectState(
           keydowns === 2 * HELD_KEY_PRESSES,
@@ -519,10 +555,15 @@ function heldArrowKeys(rowsPerPage: number): Scenario {
         );
         // Studio ignores a repeat within 50 ms of its last move, so a grid
         // that keeps up moves on about every other 33 ms repeat, and one too
-        // slow for that on every repeat. The press itself always moves.
+        // slow for that on every repeat. The press itself always moves, so
+        // two moves show that a repeat did too.
         expectState(
-          row >= 1 && row <= HELD_KEY_PRESSES,
-          `focus moved down 1 to ${HELD_KEY_PRESSES} rows (${row})`,
+          down >= 2 && down <= HELD_KEY_PRESSES,
+          `focus moved down 2 to ${HELD_KEY_PRESSES} rows (${down})`,
+        );
+        expectState(
+          right >= 2 && right <= HELD_KEY_PRESSES,
+          `focus moved right 2 to ${HELD_KEY_PRESSES} columns (${right})`,
         );
 
         return values;
@@ -539,21 +580,27 @@ const openLargeValues: Scenario = {
   async run(context) {
     const { driver } = context;
     const { largeValues, wide } = context.datasets;
+    const firstRow = driver.firstRowOf(largeValues);
 
     return await withPage(context, async (page, probe) => {
       await openTable(context, page, probe, wide, 25);
+      expectState(
+        (await page.locator(firstRow).count()) === 0,
+        "the first row is not in the page before the click",
+      );
 
       await probe.begin();
+      // Waiting from before the click, as in `sidebarOpen`.
+      const painted = probe.waitForSelector(firstRow, SLOW_SETTLE.timeoutMs);
+      painted.catch(() => undefined);
       await pointAndClick(page, driver.sidebarTable(page, largeValues));
-      const shownAt = await probe.waitForSelector(
-        driver.firstRowOf(largeValues),
-        SLOW_SETTLE.timeoutMs,
-      );
+      const shownAt = await painted;
       await probe.settle(SLOW_SETTLE);
       const result = await probe.end();
       const [click] = clicks(result);
 
       expectState(click !== undefined, "the sidebar link was clicked");
+      expectState(result.dataBytes > 0, "the click fetched rows");
 
       return { "": shownAt - click!.start, ...windowValues(result) };
     });
@@ -647,10 +694,9 @@ function sidebarOpen(spec: SidebarOpenTable, cache: "cold" | "warm"): Scenario {
         const [click] = clicks(result);
 
         expectState(click !== undefined, "the sidebar link was clicked");
+        // Bytes, because a request that failed or was cancelled counts too.
         expectState(
-          cache === "cold"
-            ? result.dataRequests > 0
-            : result.dataRequests === 0,
+          cache === "cold" ? result.dataBytes > 0 : result.dataRequests === 0,
           cache === "cold"
             ? "the first visit fetched rows"
             : `the return showed cached rows (${result.dataRequests} data requests)`,

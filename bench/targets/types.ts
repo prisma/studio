@@ -87,6 +87,12 @@ export interface TargetSession {
   stop(): Promise<void>;
 }
 
+/** A data cell. `columnId` is the column's name in the database. */
+export interface CellPosition {
+  columnId: string;
+  rowIndex: number;
+}
+
 export interface AppDriver {
   /** Navigates to the table editor showing `table`, as a cold start. */
   gotoTable(page: Page, table: TableRef): Promise<void>;
@@ -113,8 +119,8 @@ export interface AppDriver {
   setRowsPerPage(page: Page, rows: number): Promise<void>;
   nextPageControl(page: Page): Locator;
   previousPageControl(page: Page): Locator;
-  /** Row index of the cell that has keyboard focus, or null. */
-  focusedRowIndex(page: Page): Promise<number | null>;
+  /** The cell that has keyboard focus, or null. */
+  focusedCell(page: Page): Promise<CellPosition | null>;
   /** Row indexes on the current page that are selected. */
   selectedRowIndexes(page: Page): Promise<number[]>;
   /** The text field of the editor open on a grid cell. */

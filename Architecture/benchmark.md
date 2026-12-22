@@ -620,7 +620,7 @@ and has run with Bun 1.4.5 on macOS (arm64).
 | Input latency (`row-click`, `arrow-keys`, `type.*`, scroll `step-latency`) | From the input event's `timeStamp` to the first frame painted after it (`requestAnimationFrame`, then a `MessageChannel` message). A click counts from `pointerdown`, so it includes the few milliseconds between pressing and releasing the button. A scroll step counts from the last wheel event before the scroll, so a wheel event that scrolled nothing isn't counted into the next step. Input is real: the pointer moves to its target in steps, and keys and the wheel go through Playwright. |
 | Frames (continuous scroll and held key): p95 frame time, `longest-frame`, `slow-frames` | The gap between consecutive `requestAnimationFrame` timestamps, recorded only in these scenarios: from a frame that begins before the first input (the probe's `begin()` returns once that frame is recorded) through the first frame painted after the input ended (after the page has received the last keydown, or after the scroll gesture has ended), whose duration ends when the next frame begins. `slow-frames` is the percent of frames that spanned more display refreshes than fit in 16.7 ms (see Frames). |
 | `main-thread` | Chrome DevTools Protocol (CDP) `Performance.getMetrics`: the change in `TaskDuration` over the measured window. |
-| `data-requests`, `data-bytes`, `asset-bytes` | CDP `Network` events. |
+| `data-requests`, `data-bytes`, `asset-bytes` | CDP `Network` events. A data request that failed, or that the page cancelled, counts in `data-requests` and adds no bytes. |
 | `dom-nodes` | The page's element count at the end of the window. |
 | `load.script` | A Chrome trace: main-thread time spent compiling and evaluating JavaScript during load. |
 | `bundle.*` | The esbuild metafile: raw, gzip and brotli bytes of the JavaScript loaded at startup, plus the CSS, lazily loaded chunks, and the size of the published `dist/ui/index.js`. |
@@ -690,9 +690,10 @@ draws a frame at every display refresh, the ~60 fps target.
   `ActiveTableView.tsx`). A grid that keeps up with 33 ms repeats moves
   focus on about every other one, about 20 rows per key; a grid too slow
   for that moves on every repeat. So the scenario checks that the page
-  received all 80 keydowns and that focus moved down 1 to 40 rows, and a
-  faster grid does less work in this scenario, as it would for a person
-  holding the key.
+  received all 80 keydowns and that focus moved down 2 to 40 rows and
+  right 2 to 40 columns (the press, and at least one repeat), and a faster
+  grid does less work in this scenario, as it would for a person holding
+  the key.
 - **Continuous scrolling is one scroll gesture.** The continuous scroll
   scenarios scroll 6,000 px with CDP `Input.synthesizeScrollGesture` (wheel
   events, 2,500 px/s, no momentum). Chromium sends the wheel events itself,
@@ -802,6 +803,16 @@ The continuous scroll and held-key scenarios use the same 71-column table
 and 500 rows per page as the stepped scroll and `grid.arrow-keys.r500`, so
 they run under the same conditions, though they report different metrics:
 their main metric is the p95 frame time.
+
+`open.large-values` checks and times its click as the cold sidebar
+scenarios do: it fails if the click fetched nothing or if the table's first
+row is already in the page.
+
+`grid.arrow-keys.*` fails unless focus moved exactly eight rows down and
+eight columns right: a key press that does nothing would otherwise read as
+a fast one. The held keys can only be checked against a range (see Frames).
+The grid renders only the columns near the screen, so the scenarios take a
+column's position from its name, which the seeder numbers.
 
 The typing scenarios press the keys of `orders42` one at a time with
 Playwright's keyboard, waiting for three quiet frames after each, as the
