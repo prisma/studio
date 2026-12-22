@@ -16,9 +16,12 @@ import { isGridInteractionSuppressionActive } from "@/ui/lib/grid-interaction-su
 import { cn } from "@/ui/lib/utils";
 
 interface PopoverCellContextValue {
-  commitInteractOutside: () => void;
+  /** Returns `"block"` when the editor must stay open. */
+  commitInteractOutside: () => "block" | void;
   open: boolean;
-  registerInteractOutsideAction: (action: (() => void) | null) => void;
+  registerInteractOutsideAction: (
+    action: (() => "block" | void) | null,
+  ) => void;
   setOpen: (open: boolean) => void;
 }
 
@@ -31,7 +34,7 @@ const PopoverCell = ({
   ...props
 }: PropsWithChildren<PopoverPrimitive.PopoverProps>) => {
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
-  const interactOutsideActionRef = useRef<(() => void) | null>(null);
+  const interactOutsideActionRef = useRef<(() => "block" | void) | null>(null);
   const isControlled = controlledOpen !== undefined;
   const open = isControlled ? controlledOpen : uncontrolledOpen;
 
@@ -46,13 +49,13 @@ const PopoverCell = ({
     [isControlled, onOpenChange],
   );
   const registerInteractOutsideAction = useCallback(
-    (action: (() => void) | null) => {
+    (action: (() => "block" | void) | null) => {
       interactOutsideActionRef.current = action;
     },
     [],
   );
   const commitInteractOutside = useCallback(() => {
-    interactOutsideActionRef.current?.();
+    return interactOutsideActionRef.current?.();
   }, []);
 
   return (
@@ -161,7 +164,9 @@ const PopoverCellContent = forwardRef<
                 return;
               }
 
-              context?.commitInteractOutside();
+              if (context?.commitInteractOutside() === "block") {
+                event.preventDefault();
+              }
             }}
             // we are handling this ourselves, do not let radix take over
             onEscapeKeyDown={(event) => event.preventDefault()}
@@ -268,6 +273,12 @@ function moveFocusAmongEditorActions(
 
 export function usePopoverActions(actions: {
   /**
+   * Keep the editor open, with its draft, when a click outside it triggers a
+   * save that `onSave` blocks. Without this, such a click closes the editor
+   * and drops the rejected draft.
+   */
+  keepOpenOnBlockedOutsideInteraction?: boolean;
+  /**
    * Stage the current value. Return `true` when a changed value was staged,
    * `false` when nothing changed, or `"block"` to reject the save: the editor
    * stays open with focus intact, nothing is staged, and keyboard navigation
@@ -279,7 +290,12 @@ export function usePopoverActions(actions: {
     direction: "down" | "left" | "right" | "shift-tab" | "tab" | "up",
   ) => void;
 }) {
-  const { onCancel, onNavigate, onSave } = actions;
+  const {
+    keepOpenOnBlockedOutsideInteraction = false,
+    onCancel,
+    onNavigate,
+    onSave,
+  } = actions;
 
   const context = useContext(PopoverCellContext);
   const onSaveRef = useRef(onSave);
@@ -296,8 +312,12 @@ export function usePopoverActions(actions: {
       return;
     }
 
-    onSaveRef.current?.();
-  }, []);
+    const result = onSaveRef.current?.();
+
+    return result === "block" && keepOpenOnBlockedOutsideInteraction
+      ? result
+      : undefined;
+  }, [keepOpenOnBlockedOutsideInteraction]);
 
   useEffect(() => {
     if (!context) {
