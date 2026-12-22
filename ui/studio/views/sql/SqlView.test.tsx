@@ -1815,6 +1815,69 @@ function sqlViewSuite({ strictMode }: { strictMode: boolean }) {
     harness.cleanup();
   });
 
+  it.each([
+    { name: "AbortError", text: "Query cancelled." },
+    { name: "Error", text: "division by zero" },
+  ])(
+    "clears the previous result when a query starts and after it ends with $text",
+    async ({ name, text }) => {
+      const secondQuery = createDeferred<[AdapterError]>();
+      let rawCallCount = 0;
+      const raw: Adapter["raw"] = async (details) => {
+        rawCallCount += 1;
+
+        return rawCallCount === 1
+          ? [
+              null,
+              {
+                query: { parameters: [], sql: details.sql },
+                rowCount: 1,
+                rows: [{ one: 1 }],
+              },
+            ]
+          : await secondQuery.promise;
+      };
+      const { adapter } = createAdapterMock({ raw });
+      useStudioMock.mockReturnValue(
+        createStudioMock(adapter, { sqlDraft: SAVED_SQL_DRAFT }),
+      );
+
+      const harness = renderSqlView();
+      const find = (testId: string) =>
+        harness.container.querySelector(`[data-testid="${testId}"]`);
+      const clickRun = () =>
+        act(() => {
+          [...harness.container.querySelectorAll("button")]
+            .find((button) => button.textContent?.includes("Run SQL"))!
+            .dispatchEvent(new MouseEvent("click", { bubbles: true }));
+        });
+
+      clickRun();
+      await waitFor(() => find("sql-result-summary") !== null);
+      expect(harness.container.querySelector("table")).not.toBeNull();
+
+      clickRun();
+      await waitFor(() => find("sql-result-running-state") !== null);
+      expect(find("sql-result-summary")).toBeNull();
+      expect(harness.container.querySelector("table")).toBeNull();
+
+      await act(async () => {
+        const error = new Error(text) as AdapterError;
+        error.name = name;
+        secondQuery.resolve([error]);
+        await Promise.resolve();
+      });
+      await waitFor(
+        () => harness.container.textContent?.includes(text) ?? false,
+      );
+      expect(find("sql-result-running-state")).toBeNull();
+      expect(find("sql-result-summary")).toBeNull();
+      expect(harness.container.querySelector("table")).toBeNull();
+
+      harness.cleanup();
+    },
+  );
+
   it("resets the generated chart when another query starts running", async () => {
     const secondQueryDeferred = createDeferred<
       [
@@ -1909,11 +1972,7 @@ function sqlViewSuite({ strictMode }: { strictMode: boolean }) {
         ) &&
         harness.container.querySelector(
           '[data-testid="sql-result-visualization-chart"]',
-        ) == null &&
-        (harness.container
-          .querySelector('[data-testid="sql-result-visualization-action"]')
-          ?.textContent?.includes("Visualize data with AI") ??
-          false)
+        ) == null
       );
     });
 
@@ -1928,10 +1987,10 @@ function sqlViewSuite({ strictMode }: { strictMode: boolean }) {
       ),
     ).toBeNull();
     expect(
-      harness.container
-        .querySelector('[data-testid="sql-result-visualization-action"]')
-        ?.textContent?.includes("Visualize data with AI"),
-    ).toBe(true);
+      harness.container.querySelector(
+        '[data-testid="sql-result-visualization-action"]',
+      ),
+    ).toBeNull();
 
     await act(async () => {
       secondQueryDeferred.resolve([
@@ -1943,6 +2002,14 @@ function sqlViewSuite({ strictMode }: { strictMode: boolean }) {
         },
       ]);
       await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      return (
+        harness.container
+          .querySelector('[data-testid="sql-result-visualization-action"]')
+          ?.textContent?.includes("Visualize data with AI") ?? false
+      );
     });
 
     harness.cleanup();

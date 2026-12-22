@@ -214,7 +214,6 @@ const SqlSelectionExportMenu = memo(function SqlSelectionExportMenu(props: {
 });
 
 interface SqlResultGridProps {
-  isRunning: boolean;
   paginationState: DataGridProps["paginationState"];
   pinnedColumnIds: NonNullable<DataGridProps["pinnedColumnIds"]>;
   result: SqlResultState;
@@ -227,7 +226,6 @@ interface SqlResultGridProps {
 
 const SqlResultGrid = memo(function SqlResultGrid(props: SqlResultGridProps) {
   const {
-    isRunning,
     paginationState,
     pinnedColumnIds,
     result,
@@ -319,7 +317,7 @@ const SqlResultGrid = memo(function SqlResultGrid(props: SqlResultGridProps) {
             }
           : undefined
       }
-      isFetching={isRunning}
+      isFetching={false}
       isProcessing={false}
       onPinnedColumnIdsChange={setPinnedColumnIds}
       onPaginationChange={setPaginationState}
@@ -827,6 +825,10 @@ export function SqlView(_props: ViewProps) {
     setIsRunning(true);
     setErrorMessage(null);
     setAiCorrectionErrorMessage(null);
+    // Rows left on screen would read as this query's output, both while it
+    // runs and below its error or "Query cancelled." (PRS-2097).
+    setResult(null);
+    setRowSelectionState({});
     setVisualizationResetKey((currentValue) => currentValue + 1);
 
     const [error, rawResult] = await adapter.raw(
@@ -874,9 +876,6 @@ export function SqlView(_props: ViewProps) {
       const isAbort = error.name === "AbortError";
       const message = isAbort ? "Query cancelled." : error.message;
       setErrorMessage(message);
-      if (!isAbort) {
-        setResult(null);
-      }
 
       if (!isAbort && reportEvents) {
         onEvent({
@@ -1323,7 +1322,16 @@ export function SqlView(_props: ViewProps) {
         data-testid="sql-result-grid-container"
         className="grow basis-0 min-h-32 flex flex-col"
       >
-        {result == null ? (
+        {isRunning ? (
+          <div
+            className="flex grow items-center justify-center gap-2 text-sm text-muted-foreground"
+            data-testid="sql-result-running-state"
+            role="status"
+          >
+            <Loader2 className="size-4 animate-spin" />
+            Running query...
+          </div>
+        ) : result == null ? (
           <div
             className="flex grow flex-col items-center justify-center gap-1 text-center"
             data-testid="sql-result-empty-state"
@@ -1341,7 +1349,6 @@ export function SqlView(_props: ViewProps) {
           </div>
         ) : (
           <SqlResultGrid
-            isRunning={isRunning}
             paginationState={paginationState}
             pinnedColumnIds={pinnedColumnIds}
             result={result}

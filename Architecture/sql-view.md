@@ -62,6 +62,7 @@ SQL result visualization is governed by:
 - PostgreSQL raw execution MUST apply the active schema through a
   transaction-local `search_path` and MUST NOT leak schema changes across
   requests or connections.
+- Starting an execution MUST clear the previous result: its rows, its "row(s) returned" summary and its selection. The result area MUST show a running state until the execution ends. A cancelled or failed execution MUST leave no rows or summary from an earlier query on screen, because they would read as that execution's output.
 - The grid renders all rows returned by that execution.
 - "row(s) returned in Xms" MUST report client-observed request duration from
   the SQL request transport (BFF request timing) when available; it MUST NOT
@@ -109,6 +110,7 @@ Changes to SQL view MUST include tests for:
 - the editor panel keeping its set height when results arrive
 - editor resizing (drag, keyboard, limits, and persistence)
 - query execution success and cancellation behavior
+- clearing the previous result when a query starts, and keeping it cleared after a cancel or an error
 - query execution completing when rendered under `React.StrictMode`
 - query execution with an active non-public schema
 - read-only grid rendering (pin control present, sorting controls disabled)
