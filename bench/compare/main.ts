@@ -53,12 +53,18 @@ const MAIN_RUN = {
 /**
  * Reads the browser results of a run on `main`, which the bench workflow
  * downloads for a pull request: `run.json` (the run, from GitHub's API) and
- * `ui.json` (its results). Throws unless they are what they should be.
+ * `ui.json` (its results), or `reason.txt` when it couldn't. Throws unless
+ * they are what they should be.
  */
 function loadMainRun(folder: string, baseCommit: string | undefined) {
   const runFile = join(folder, "run.json");
   if (!existsSync(runFile)) {
-    throw new Error("no main run with results was found.");
+    const reason = join(folder, "reason.txt");
+    throw new Error(
+      existsSync(reason)
+        ? readFileSync(reason, "utf8").trim()
+        : "nothing was downloaded.",
+    );
   }
   const run = Object(readJson(runFile)) as Record<string, unknown>;
   for (const [key, expected] of Object.entries(MAIN_RUN)) {
@@ -122,9 +128,9 @@ export function main(argv: string[], io: Io): number {
     if (values["main-run"]) {
       // The files come from another run, so a missing or damaged one only
       // costs the comparison: the suite is then reported as new.
+      baselines = baselines.filter((file) => file.suite !== "ui");
       try {
         const main = loadMainRun(values["main-run"], values["base-commit"]);
-        baselines = baselines.filter((file) => file.suite !== "ui");
         baselines.push(main.results);
         notes.push(main.note);
       } catch (error) {

@@ -922,7 +922,12 @@ describe("bench:compare", () => {
 
     const good = { "run.json": mainRun, "ui.json": ui() };
     it.each<[string, Record<string, unknown>, string]>([
-      ["nothing was downloaded", {}, "no main run with results was found"],
+      ["nothing was downloaded", {}, "nothing was downloaded"],
+      [
+        "the download failed",
+        { "reason.txt": "gh: Not Found (HTTP 404)\n" },
+        "gh: Not Found (HTTP 404)",
+      ],
       ["the results are missing", { "run.json": mainRun }, "no such file"],
       [
         "the results are cut off",
@@ -980,6 +985,14 @@ describe("bench:compare", () => {
       expect(stdout).toMatch(/ 1 new, 5 unchanged\.\n/);
       const note = /^> No main run to compare the ui suite with: .*$/m;
       expect(note.exec(stdout)?.[0]).toContain(reason);
+    });
+
+    it("uses no other ui baseline when there is no main run", () => {
+      const { stdout } = compareWith({}, [], ui());
+      expect(stdout).toContain("> No main run to compare the ui suite with: ");
+      expect(stdout).toMatch(
+        /\*\*0 possible regressions, .* 6 new, 0 unchanged/,
+      );
     });
   });
 

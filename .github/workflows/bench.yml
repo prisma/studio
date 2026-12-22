@@ -68,11 +68,11 @@ jobs:
       # run of this workflow on main. It comes before any step that runs the
       # PR's code, so that code never gets the token. Without such a run, or
       # when its artifact has expired (90 days), the step still passes and the
-      # comparison reports the browser metrics as new. It writes outside the
-      # checkout, so files committed in the PR can't stand in for the results.
-      # The artifact's name ends in the attempt that uploaded it, which can be
-      # older than the run's latest. `bench:compare --main-run` checks the run
-      # and the file again.
+      # comparison reports the browser metrics as new, with the reason. It
+      # writes outside the checkout, so files committed in the PR can't stand in
+      # for the results. The artifact's name ends in the attempt that uploaded
+      # it, which can be older than the run's latest. `bench:compare --main-run`
+      # checks the run and the file again.
       - name: Download main's browser results
         if: ${{ github.event_name == 'pull_request' }}
         continue-on-error: true
@@ -81,18 +81,21 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p "$RUNNER_TEMP/main-run"
-          if gh api "repos/prisma/studio/actions/workflows/bench.yml/runs?branch=main&event=push&status=success&per_page=1" \
+          if {
+            gh api "repos/prisma/studio/actions/workflows/bench.yml/runs?branch=main&event=push&status=success&per_page=1" \
               --jq '.workflow_runs[0] | {id, event, head_branch, head_sha, conclusion, path, repository: .repository.full_name, head_repository: .head_repository.full_name}' > "$RUNNER_TEMP/run.json" &&
             id=$(jq -er .id "$RUNNER_TEMP/run.json") &&
             gh run download "$id" -R prisma/studio -p "bench-results-main-$id-*" -D "$RUNNER_TEMP/main-artifact" &&
-            ui=$(find "$RUNNER_TEMP/main-artifact" -type f -path '*/bench-results/ui-*.json' | sort | tail -n 1) &&
+            ui=$(find "$RUNNER_TEMP/main-artifact" -type f -path '*/bench-results/ui-*.json' | sort -V | tail -n 1) &&
             [ -n "$ui" ]
+          } 2> "$RUNNER_TEMP/error.txt"
           then
             cp "$ui" "$RUNNER_TEMP/main-run/ui.json"
             cp "$RUNNER_TEMP/run.json" "$RUNNER_TEMP/main-run/run.json"
             echo "Downloaded the browser results of run $id."
           else
-            echo "No main run to compare with, so the browser metrics are reported as new."
+            { grep . "$RUNNER_TEMP/error.txt" || echo "no successful push run on main has browser results."; } |
+              tee "$RUNNER_TEMP/main-run/reason.txt"
           fi
 
       - name: Setup pnpm
