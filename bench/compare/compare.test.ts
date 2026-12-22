@@ -1,5 +1,11 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -511,9 +517,79 @@ describe("default tolerance", () => {
       "data.m": status,
     });
   });
+
+  // Medians of unchanged code on CI runners of different speeds, from pushes to
+  // main, and the smallest round change past each metric's own tolerance.
+  const browser = (id: string, median: number, unit: "ms" | "percent") =>
+    variant({
+      suite: "ui",
+      metrics: [metric({ id, median, p95: median, unit })],
+    });
+  it.each([
+    ["ui.grid.row-click.r25.tbt", "ms", 39, 0, "unchanged"],
+    ["ui.page.next.r25.tbt", "ms", 28, 173, "unchanged"],
+    ["ui.page.next.r25.tbt", "ms", 28, 230, "regression"],
+    ["ui.grid.row-click.r100.tbt", "ms", 160, 464, "unchanged"],
+    ["ui.grid.row-click.r100.tbt", "ms", 160, 490, "regression"],
+    ["ui.grid.arrow-keys.r25.max-long-task", "ms", 0, 77, "unchanged"],
+    ["ui.grid.arrow-keys.r25.max-long-task", "ms", 0, 110, "regression"],
+    ["ui.grid.scroll-y.slow-frames", "percent", 0.7, 34.8, "unchanged"],
+    ["ui.grid.scroll-y.slow-frames", "percent", 34.8, 75, "regression"],
+    ["ui.grid.scroll-y.slow-frames", "percent", 72, 31, "improvement"],
+    ["ui.page.next.r25", "ms", 28, 173, "regression"],
+  ] as const)("%s in %s: %d to %d is %s", (id, unit, before, after, status) => {
+    const comparison = compareRuns(
+      [browser(id, before, unit)],
+      [browser(id, after, unit)],
+    );
+    expect(statuses(comparison)).toEqual({ [id]: status });
+  });
+
+  it("applies a tolerance that was asked for to every metric", () => {
+    const id = "ui.page.next.r25.tbt";
+    const comparison = compareRuns(
+      [browser(id, 28, "ms")],
+      [browser(id, 60, "ms")],
+      { relative: 0.2, absolute: 7 },
+    );
+    expect(statuses(comparison)).toEqual({ [id]: "regression" });
+    const markdown = renderMarkdown(comparison);
+    expect(markdown).toContain("and moves by more than 7 ms, because");
+    expect(markdown).not.toContain("more room");
+  });
+
+  it("states a tolerance that was asked for in points for a percent", () => {
+    const id = "ui.grid.scroll-y.slow-frames";
+    const comparison = compareRuns(
+      [browser(id, 10, "percent")],
+      [browser(id, 25, "percent")],
+      { relative: 0.2, absolute: 5 },
+    );
+    expect(statuses(comparison)).toEqual({ [id]: "regression" });
+    expect(renderMarkdown(comparison)).toContain(
+      "and moves by more than 5 ms (5 percentage points for a percent)",
+    );
+  });
 });
 
 describe("renderMarkdown", () => {
+  it("states the tolerance of the metrics that have their own", () => {
+    const file = variant({
+      suite: "ui",
+      metrics: [
+        metric({ id: "ui.a.tbt" }),
+        metric({ id: "ui.a.max-long-task" }),
+        metric({ id: "ui.a.slow-frames", unit: "percent" }),
+      ],
+    });
+    expect(renderMarkdown(compareRuns([file], [file]))).toContain(
+      "Some timings vary more between runners and get more room: total blocking time 3× and 200 ms, the longest task 2.4× and 100 ms, a percent 40 percentage points.",
+    );
+    expect(renderMarkdown(compareRuns([baseline], [baseline]))).not.toContain(
+      "more room",
+    );
+  });
+
   it("says on CI that plans and deterministic metrics are the main signal", () => {
     const markdown = renderMarkdown(compareRuns([baseline], [baseline]));
     expect(markdown).toContain(
@@ -575,9 +651,6 @@ describe("renderMarkdown", () => {
       return file;
     };
     const markdown = renderMarkdown(compareRuns([share(10)], [share(25)]));
-    expect(markdown).toContain(
-      "and moves by more than 7 ms (7 percentage points for a percent)",
-    );
     expect(markdown).toMatch(
       /\| data\.page\.first: [^|]* \| 10 % \| 25 % \| \+15 points \(\+150 %\) \| 25 % \|/,
     );
@@ -765,6 +838,183 @@ describe("bench:compare", () => {
         "abc",
       ]).stderr,
     ).toMatch(/must be a number of 0 or more/);
+  });
+
+  describe("--main-run", () => {
+    const commit = "34c5067cd6ac975b7d6df1aeec50928ec585d96d";
+    const ui = (changes: Partial<ResultsFile> = {}) =>
+      variant({
+        suite: "ui",
+        studio: { version: "0.38.0", commit },
+        metrics: [metric({ id: "ui.open", median: 100 })],
+        ...changes,
+      });
+    const mainRun = {
+      id: 51098436916,
+      event: "push",
+      head_branch: "main",
+      head_sha: commit,
+      conclusion: "success",
+      path: ".github/workflows/bench.yml",
+      repository: "prisma/studio",
+      head_repository: "prisma/studio",
+    };
+    const local = ui();
+    local.environment.ci = false;
+
+    /** Compares a data and a slower ui file, with these files from main. */
+    function compareWith(
+      files: Record<string, unknown>,
+      extra: string[] = [],
+      committed: ResultsFile = baseline,
+    ) {
+      dir = mkdtempSync(join(tmpdir(), "bench-compare-"));
+      const before = join(dir, "baseline.json");
+      writeFileSync(before, JSON.stringify(committed));
+      for (const folder of ["current", "main-run"])
+        mkdirSync(join(dir, folder));
+      const slower = ui({ metrics: [metric({ id: "ui.open", median: 300 })] });
+      writeFileSync(join(dir, "current/ui.json"), JSON.stringify(slower));
+      writeFileSync(join(dir, "current/data.json"), JSON.stringify(baseline));
+      for (const [name, content] of Object.entries(files)) {
+        const text =
+          typeof content === "string" ? content : JSON.stringify(content);
+        writeFileSync(join(dir, "main-run", name), text);
+      }
+      return run([
+        ...["--baseline", before, "--current", join(dir, "current")],
+        ...["--main-run", join(dir, "main-run"), ...extra],
+      ]);
+    }
+
+    it("compares the ui suite with it and names the run and its commit", () => {
+      const result = compareWith({ "run.json": mainRun, "ui.json": ui() }, [
+        "--base-commit",
+        commit,
+      ]);
+      expect(result).toMatchObject({ code: 0, stderr: "" });
+      expect(result.stdout).toContain("**1 possible regression, ");
+      expect(result.stdout).toMatch(/0 new, 5 unchanged\.\n/);
+      expect(result.stdout).toContain(
+        "> The ui baseline is main run 51098436916, commit 34c5067: https://github.com/prisma/studio/actions/runs/51098436916\n",
+      );
+    });
+
+    it("puts the note above the suites, and uses no other ui baseline", () => {
+      const newer = ui({ startedAt: "2027-01-01T00:00:00.000Z" });
+      newer.metrics[0]!.median = 300;
+      const files = { "run.json": mainRun, "ui.json": ui() };
+      const { stdout } = compareWith(files, [], newer);
+      expect(stdout).toContain("**1 possible regression, ");
+      expect(stdout).toMatch(/^> The ui baseline is main run[^]*^### /m);
+      expect(stdout).not.toContain("Ignored an older");
+    });
+
+    it("says when the pull request is based on another commit", () => {
+      const { stdout } = compareWith({ "run.json": mainRun, "ui.json": ui() }, [
+        "--base-commit",
+        "a61fa61f7df2ff3b8ff3c1e0b3bd2b2a2cf0f0aa",
+      ]);
+      expect(stdout).toContain(
+        "(The pull request is based on a61fa61, so differences between the two commits show up here too.)",
+      );
+    });
+
+    const good = { "run.json": mainRun, "ui.json": ui() };
+    it.each<[string, Record<string, unknown>, string]>([
+      ["nothing was downloaded", {}, "nothing was downloaded"],
+      [
+        "the download failed",
+        { "reason.txt": "gh: Not Found (HTTP 404)\n" },
+        "gh: Not Found (HTTP 404)",
+      ],
+      ["the results are missing", { "run.json": mainRun }, "no such file"],
+      [
+        "the results are cut off",
+        { ...good, "ui.json": JSON.stringify(ui()).slice(0, 200) },
+        "ui.json: not valid JSON",
+      ],
+      [
+        "the results fail validation",
+        { ...good, "ui.json": { ...ui(), metrics: [{ id: "ui.open" }] } },
+        "metrics\\[0\\].unit must be a string",
+      ],
+      [
+        "the results are another suite's",
+        { ...good, "ui.json": ui({ suite: "data" }) },
+        "not the browser benchmark's results from CI",
+      ],
+      [
+        "the results are from a laptop",
+        { ...good, "ui.json": local },
+        "not the browser benchmark's results from CI",
+      ],
+      [
+        "the results are from another commit",
+        { ...good, "run.json": { ...mainRun, head_sha: "f".repeat(40) } },
+        "not the run's commit",
+      ],
+      ["the run is null", { ...good, "run.json": "null" }, "event must be"],
+      [
+        "the run's id is not a number",
+        { ...good, "run.json": { ...mainRun, id: "1/../../evil" } },
+        "id must be a whole number",
+      ],
+      [
+        "the run's id is not whole",
+        { ...good, "run.json": { ...mainRun, id: 1.5 } },
+        "id must be a whole number",
+      ],
+      ...(
+        [
+          ["event", "pull_request"],
+          ["head_branch", "main2"],
+          ["conclusion", "failure"],
+          ["path", ".github/workflows/other.yml"],
+          ["repository", "someone/studio"],
+          ["head_repository", "someone/studio"],
+        ] as const
+      ).map(([key, value]): [string, Record<string, unknown>, string] => [
+        `the run's ${key} is ${value}`,
+        { ...good, "run.json": { ...mainRun, [key]: value } },
+        `${key.replaceAll("_", "\\_")} must be`,
+      ]),
+    ])("reports the ui suite as new when %s", (_, files, reason) => {
+      const { code, stdout, stderr } = compareWith(files);
+      expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
+      expect(stdout).toMatch(/ 1 new, 5 unchanged\.\n/);
+      const note = /^> No main run to compare the ui suite with: .*$/m;
+      expect(note.exec(stdout)?.[0]).toContain(reason);
+    });
+
+    it("uses no other ui baseline when there is no main run", () => {
+      const { stdout } = compareWith({}, [], ui());
+      expect(stdout).toContain("> No main run to compare the ui suite with: ");
+      expect(stdout).toMatch(
+        /\*\*0 possible regressions, .* 6 new, 0 unchanged/,
+      );
+    });
+  });
+
+  // What CI passes is no tolerance at all: each metric then gets its own.
+  it.each<[string, string[], string]>([
+    ["no tolerance", [], "unchanged"],
+    ["only --absolute", ["--absolute", "7"], "regression"],
+    ["only --relative", ["--relative", "1.4"], "regression"],
+  ])("with %s, compares blocking time of 28 and 173 ms", (...args) => {
+    const [, tolerance, status] = args;
+    dir = mkdtempSync(join(tmpdir(), "bench-compare-"));
+    const write = (name: string, median: number) => {
+      const file = join(dir as string, name);
+      const metrics = [metric({ id: "ui.page.next.r25.tbt", median })];
+      writeFileSync(file, JSON.stringify(variant({ suite: "ui", metrics })));
+      return file;
+    };
+    const { stdout } = run([
+      ...["--baseline", write("before.json", 28)],
+      ...["--current", write("after.json", 173), ...tolerance],
+    ]);
+    expect(stdout).toContain(`${status} | ui.page.next.r25.tbt: s | 28 ms`);
   });
 
   it("runs as a Node script", () => {

@@ -27,6 +27,41 @@ export interface Tolerance {
 // "Tolerances measured on CI" in Architecture/benchmark.md.
 export const DEFAULT_TOLERANCE: Tolerance = { relative: 1.4, absolute: 7 };
 
+export interface ToleranceException {
+  /** What it applies to, for the summary. */
+  what: string;
+  unit: string;
+  tolerance: Tolerance;
+}
+
+// Browser timings that move more than that between runners on unchanged code.
+// Blocking time and the longest task are 0 until a task passes Chromium's 50 ms
+// long-task limit, so a slower CPU can take them from 0 to well over 50 ms. A
+// percent stops at 100, so a factor would never flag a high baseline. See
+// "Tolerances measured on CI" in Architecture/benchmark.md.
+const EXCEPTIONS: (ToleranceException & {
+  applies: (metric: { id: string; unit: MetricUnit }) => boolean;
+})[] = [
+  {
+    what: "total blocking time",
+    unit: "ms",
+    tolerance: { relative: 2, absolute: 200 },
+    applies: ({ id }) => id.endsWith(".tbt"),
+  },
+  {
+    what: "the longest task",
+    unit: "ms",
+    tolerance: { relative: 1.4, absolute: 100 },
+    applies: ({ id }) => id.endsWith(".max-long-task"),
+  },
+  {
+    what: "a percent",
+    unit: "percentage points",
+    tolerance: { relative: 0, absolute: 40 },
+    applies: ({ unit }) => unit === "percent",
+  },
+];
+
 export const STATUSES = [
   "regression",
   "changed",
@@ -108,16 +143,24 @@ export interface SuiteComparison {
 export interface Comparison {
   schemaVersion: 1;
   tolerance: Tolerance;
+  /** The exceptions to `tolerance` that apply to a metric compared here. */
+  exceptions: ToleranceException[];
   counts: Record<CountKey, number>;
   notes: string[];
   suites: SuiteComparison[];
 }
 
+/** A `tolerance` that is passed in applies to every metric, without exceptions. */
 export function compareRuns(
   baselines: ResultsFile[],
   currents: ResultsFile[],
-  tolerance: Tolerance = DEFAULT_TOLERANCE,
+  tolerance?: Tolerance,
 ): Comparison {
+  const exceptions = tolerance ? [] : EXCEPTIONS;
+  const toleranceFor = (metric: Metric) =>
+    exceptions.find(({ applies }) => applies(metric))?.tolerance ??
+    tolerance ??
+    DEFAULT_TOLERANCE;
   const notes: string[] = [];
   const baselineBySuite = latestPerSuite(baselines, "baseline", notes);
   const currentBySuite = latestPerSuite(currents, "current", notes);
@@ -134,13 +177,16 @@ export function compareRuns(
     compareSuite(
       baselineBySuite.get(current.suite) ?? null,
       current,
-      tolerance,
+      toleranceFor,
     ),
   );
 
   return {
     schemaVersion: 1,
-    tolerance,
+    tolerance: tolerance ?? DEFAULT_TOLERANCE,
+    exceptions: exceptions
+      .filter(({ applies }) => suites.some((s) => s.metrics.some(applies)))
+      .map(({ what, unit, tolerance }) => ({ what, unit, tolerance })),
     counts: sumCounts(suites.map((suite) => suite.counts)),
     notes,
     suites,
@@ -170,23 +216,27 @@ function assertComparable(
 function compareSuite(
   baseline: ResultsFile | null,
   current: ResultsFile,
-  tolerance: Tolerance,
+  toleranceFor: (metric: Metric) => Tolerance,
 ): SuiteComparison {
   const warnings = baseline ? describeDifferences(baseline, current) : [];
   if (!baseline) {
     warnings.push(
-      `No baseline for suite "${current.suite}" yet, so every metric is new. See "Updating the baseline" in Architecture/benchmark.md.`,
+      `No baseline for suite "${current.suite}" yet, so every metric is new. See "CI reporting job" in Architecture/benchmark.md.`,
     );
   }
 
   const baselineMetrics = new Map(baseline?.metrics.map((m) => [m.id, m]));
   const metrics = current.metrics.map((metric) =>
-    compareMetric(baselineMetrics.get(metric.id) ?? null, metric, tolerance),
+    compareMetric(
+      baselineMetrics.get(metric.id) ?? null,
+      metric,
+      toleranceFor(metric),
+    ),
   );
   const currentIds = new Set(current.metrics.map((m) => m.id));
   for (const metric of baseline?.metrics ?? []) {
     if (!currentIds.has(metric.id)) {
-      metrics.push(compareMetric(metric, null, tolerance));
+      metrics.push(compareMetric(metric, null, toleranceFor(metric)));
     }
   }
 
