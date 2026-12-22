@@ -1,4 +1,4 @@
-import { useMemo, useRef } from "react";
+import { useId, useMemo, useRef, useState } from "react";
 
 import type { Column } from "../../../data/adapter";
 import { DEFAULT_ARRAY_DISPLAY, DEFAULT_JSON } from "../../../data/defaults";
@@ -61,12 +61,16 @@ export function JsonInput(props: JsonInputProps) {
   // returns the insert cell to untouched; confirming it without an edit
   // keeps the NULL. Backspace and Delete open the editor already edited.
   const editedRef = useRef(startEmpty === true);
+  const [validationError, setValidationError] = useState<string | null>(null);
+  const validationErrorId = useId();
   const handleChange: typeof handleOnChange = (event) => {
     editedRef.current = true;
+    setValidationError(null);
     handleOnChange(event);
   };
 
   const { handleSave, handleCancel, handleKeyDown } = usePopoverActions({
+    keepOpenOnBlockedOutsideInteraction: true,
     onNavigate,
     onSave: () => {
       const currentValueForComparison =
@@ -83,15 +87,27 @@ export function JsonInput(props: JsonInputProps) {
         editedRef.current;
 
       if (currentValueForComparison !== valueAsString || clearsExplicitValue) {
-        onSubmit(
-          !currentValue
-            ? emptyValue
-              ? isArray
-                ? []
-                : {}
-              : emptyValue
-            : (JSON.parse(currentValue) as object),
-        );
+        if (!currentValue) {
+          onSubmit(emptyValue ? (isArray ? [] : {}) : emptyValue);
+
+          return true;
+        }
+
+        let parsedValue: unknown;
+
+        try {
+          parsedValue = JSON.parse(currentValue);
+        } catch (error) {
+          setValidationError(
+            error instanceof Error
+              ? `Not valid JSON: ${error.message}`
+              : "Not valid JSON",
+          );
+
+          return "block";
+        }
+
+        onSubmit(parsedValue);
 
         return true;
       }
@@ -104,7 +120,9 @@ export function JsonInput(props: JsonInputProps) {
     <div onKeyDown={handleKeyDown}>
       <div className="flex flex-row items-center gap-4 py-0">
         <textarea
+          aria-describedby={validationError ? validationErrorId : undefined}
           aria-disabled={readonly}
+          aria-invalid={validationError ? true : undefined}
           aria-required={isRequired}
           className="cell-input-base appearance-none w-full border-none outline-none shadow-none bg-transparent focus-visible:ring-0 resize px-(--studio-cell-spacing)"
           disabled={readonly}
@@ -115,6 +133,15 @@ export function JsonInput(props: JsonInputProps) {
           value={currentValue}
         />
       </div>
+      {validationError && (
+        <p
+          className="w-0 min-w-full px-(--studio-cell-spacing) pb-2 text-xs break-words text-destructive"
+          id={validationErrorId}
+          role="alert"
+        >
+          {validationError}
+        </p>
+      )}
       <InputActions
         disabled={readonly}
         onCancel={handleCancel}
