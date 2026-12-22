@@ -146,6 +146,34 @@ describe("resolveDemoAiEnabled", () => {
     ).toBe(true);
   });
 
+  it("defaults to enabled when only a LiteLLM proxy is configured", () => {
+    expect(
+      resolveDemoAiEnabled({
+        liteLLMConfigured: true,
+      }),
+    ).toBe(true);
+  });
+
+  it("returns false when the LiteLLM proxy is not configured and no key exists", () => {
+    expect(
+      resolveDemoAiEnabled({
+        anthropicApiKey: "",
+        envValue: "true",
+        liteLLMConfigured: false,
+        orcaRouterApiKey: "",
+      }),
+    ).toBe(false);
+  });
+
+  it("lets the env switch turn AI off even with a LiteLLM proxy configured", () => {
+    expect(
+      resolveDemoAiEnabled({
+        envValue: "false",
+        liteLLMConfigured: true,
+      }),
+    ).toBe(false);
+  });
+
   it("defaults to enabled when the Anthropic key exists", () => {
     expect(
       resolveDemoAiEnabled({
