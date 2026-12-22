@@ -555,14 +555,15 @@ function heldArrowKeys(rowsPerPage: number): Scenario {
         );
         // Studio ignores a repeat within 50 ms of its last move, so a grid
         // that keeps up moves on about every other 33 ms repeat, and one too
-        // slow for that on every repeat. The press itself always moves.
+        // slow for that on every repeat. The press itself always moves, so
+        // two moves show that a repeat did too.
         expectState(
-          down >= 1 && down <= HELD_KEY_PRESSES,
-          `focus moved down 1 to ${HELD_KEY_PRESSES} rows (${down})`,
+          down >= 2 && down <= HELD_KEY_PRESSES,
+          `focus moved down 2 to ${HELD_KEY_PRESSES} rows (${down})`,
         );
         expectState(
-          right >= 1 && right <= HELD_KEY_PRESSES,
-          `focus moved right 1 to ${HELD_KEY_PRESSES} columns (${right})`,
+          right >= 2 && right <= HELD_KEY_PRESSES,
+          `focus moved right 2 to ${HELD_KEY_PRESSES} columns (${right})`,
         );
 
         return values;
@@ -599,7 +600,7 @@ const openLargeValues: Scenario = {
       const [click] = clicks(result);
 
       expectState(click !== undefined, "the sidebar link was clicked");
-      expectState(result.dataRequests > 0, "the click fetched rows");
+      expectState(result.dataBytes > 0, "the click fetched rows");
 
       return { "": shownAt - click!.start, ...windowValues(result) };
     });
@@ -693,10 +694,9 @@ function sidebarOpen(spec: SidebarOpenTable, cache: "cold" | "warm"): Scenario {
         const [click] = clicks(result);
 
         expectState(click !== undefined, "the sidebar link was clicked");
+        // Bytes, because a request that failed or was cancelled counts too.
         expectState(
-          cache === "cold"
-            ? result.dataRequests > 0
-            : result.dataRequests === 0,
+          cache === "cold" ? result.dataBytes > 0 : result.dataRequests === 0,
           cache === "cold"
             ? "the first visit fetched rows"
             : `the return showed cached rows (${result.dataRequests} data requests)`,

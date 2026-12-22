@@ -359,8 +359,8 @@ describe.skipIf(!canRun)("frames in Chromium", () => {
 
     // 40 keydowns per key (ArrowDown, then ArrowRight): the press, then 39
     // repeats, 33 ms apart. The scenario checks the page received all 80,
-    // and that focus moved down and right, by fewer cells than keydowns
-    // because the page ignores fast repeats as Studio does.
+    // and that focus moved down, by fewer rows than keydowns because the
+    // page ignores fast repeats as Studio does.
     expect(keys).toHaveLength(80);
     expect(keys.filter((key) => key.repeat)).toHaveLength(78);
     expect(medianGap(keys)).toBeGreaterThan(28);

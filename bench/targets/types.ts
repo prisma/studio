@@ -87,7 +87,7 @@ export interface TargetSession {
   stop(): Promise<void>;
 }
 
-/** A data cell, by row index on the current page and column id. */
+/** A data cell. `columnId` is the column's name in the database. */
 export interface CellPosition {
   columnId: string;
   rowIndex: number;

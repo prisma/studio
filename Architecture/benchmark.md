@@ -690,9 +690,10 @@ draws a frame at every display refresh, the ~60 fps target.
   `ActiveTableView.tsx`). A grid that keeps up with 33 ms repeats moves
   focus on about every other one, about 20 rows per key; a grid too slow
   for that moves on every repeat. So the scenario checks that the page
-  received all 80 keydowns and that focus moved down 1 to 40 rows and
-  right 1 to 40 columns, and a faster grid does less work in this scenario,
-  as it would for a person holding the key.
+  received all 80 keydowns and that focus moved down 2 to 40 rows and
+  right 2 to 40 columns (the press, and at least one repeat), and a faster
+  grid does less work in this scenario, as it would for a person holding
+  the key.
 - **Continuous scrolling is one scroll gesture.** The continuous scroll
   scenarios scroll 6,000 px with CDP `Input.synthesizeScrollGesture` (wheel
   events, 2,500 px/s, no momentum). Chromium sends the wheel events itself,
@@ -807,12 +808,11 @@ their main metric is the p95 frame time.
 scenarios do: it fails if the click fetched nothing or if the table's first
 row is already in the page.
 
-The arrow-key scenarios fail unless focus moved as far as the keys should
-have taken it: exactly eight rows down and eight columns right for
-`grid.arrow-keys.*` (see Frames for the held keys). Otherwise a key press
-that does nothing would pass, and read as a fast one. The grid renders only
-the columns near the screen, so the scenarios take a column's position from
-its name, which the seeder numbers.
+`grid.arrow-keys.*` fails unless focus moved exactly eight rows down and
+eight columns right: a key press that does nothing would otherwise read as
+a fast one. The held keys can only be checked against a range (see Frames).
+The grid renders only the columns near the screen, so the scenarios take a
+column's position from its name, which the seeder numbers.
 
 The typing scenarios press the keys of `orders42` one at a time with
 Playwright's keyboard, waiting for three quiet frames after each, as the

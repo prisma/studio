@@ -130,9 +130,13 @@ describe.skipIf(!canRun)("arrow-key scenarios in Chromium", () => {
     expect(values[""]).toBeGreaterThan(0);
   }, 20_000);
 
-  it("fails when a held ArrowRight does nothing, rather than record idle frames", async () => {
-    await expect(
-      runScenario("grid.arrow-keys-held.r500", { ArrowRight: 0 }),
-    ).rejects.toThrow("focus moved right 1 to 40 columns (0)");
-  }, 20_000);
+  it.each([0, 1])(
+    "fails when a held ArrowRight moves focus %i times, rather than record idle frames",
+    async (moves) => {
+      await expect(
+        runScenario("grid.arrow-keys-held.r500", { ArrowRight: moves }),
+      ).rejects.toThrow(`focus moved right 2 to 40 columns (${moves})`);
+    },
+    20_000,
+  );
 });

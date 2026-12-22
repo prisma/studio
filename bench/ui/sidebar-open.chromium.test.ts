@@ -26,7 +26,7 @@ interface PageOptions {
   /** Fetches every table's rows when the page loads. */
   prefetches?: boolean;
   /** Fetches a cached table's rows again when it is opened. */
-  refetches?: boolean;
+  refetches?: boolean | "then cancels";
   /** Holds every table's first row in a hidden table from page load. */
   rendersAhead?: boolean;
 }
@@ -71,6 +71,10 @@ function studioPage(options: PageOptions): string {
     const grid = document.getElementById("grid");
     const stash = document.getElementById("stash");
     let shown = null;
+    let pressedAt = 0;
+    addEventListener("pointerdown", (event) => {
+      pressedAt = event.timeStamp;
+    }, { capture: true });
     const busy = (ms) => {
       const end = performance.now() + ms;
       while (performance.now() < end) {}
@@ -96,7 +100,10 @@ function studioPage(options: PageOptions): string {
             "</tr>",
         )
         .join("");
-      afterPaint(() => busy(${FOLLOW_UP_MS}));
+      afterPaint(() => {
+        window.reportFollowUp(performance.now() - pressedAt);
+        busy(${FOLLOW_UP_MS});
+      });
     };
     const load = async (table) => {
       const response = await fetch("/rows?table=" + table);
@@ -113,7 +120,9 @@ function studioPage(options: PageOptions): string {
       }
       if (options.cachesRows && cache.has(table)) {
         render(table, cache.get(table));
-        if (options.refetches) {
+        if (options.refetches === "then cancels") {
+          fetch("/rows", { signal: AbortSignal.timeout(20) }).catch(() => {});
+        } else if (options.refetches) {
           load(table);
         }
         return;
@@ -184,6 +193,8 @@ interface PointerEvent {
 
 let browser: Browser;
 let pointer: PointerEvent[] = [];
+/** When the last follow-up task started, in ms after the press before it. */
+let followUpAt = 0;
 
 function sessionFor(options: PageOptions): TargetSession {
   return {
@@ -199,6 +210,9 @@ function sessionFor(options: PageOptions): TargetSession {
           pointer.push({ over, type });
         },
       );
+      await context.exposeFunction("reportFollowUp", (sincePress: number) => {
+        followUpAt = sincePress;
+      });
       await context.route(
         (url) => url.pathname === "/",
         (route) =>
@@ -316,7 +330,8 @@ describe.skipIf(!canRun)("sidebar open scenarios in Chromium", () => {
 
   // The rows are painted before the click returns, and a follow-up task
   // starts right after that frame: a wait that began after the click would
-  // read at least FOLLOW_UP_MS.
+  // end after that task. Compared with the page's own time, because a busy
+  // machine can take long to paint.
   it("times the large values to the frame their rows were painted in, even when that is before the click returns", async () => {
     const values = await runScenario("open.large-values", {
       cachesRows: true,
@@ -324,7 +339,7 @@ describe.skipIf(!canRun)("sidebar open scenarios in Chromium", () => {
       refetches: true,
     });
 
-    expect(values[""]).toBeLessThan(FOLLOW_UP_MS);
+    expect(values[""]).toBeLessThan(followUpAt + FOLLOW_UP_MS);
     expect(values["data-requests"]).toBe(1);
   });
 
@@ -333,6 +348,19 @@ describe.skipIf(!canRun)("sidebar open scenarios in Chromium", () => {
       runScenario("open.large-values", { cachesRows: true, prefetches: true }),
     ).rejects.toThrow(/the click fetched rows/);
   });
+
+  it.each(["open.large-values", "open.sidebar.rows5m.cold"])(
+    "fails %s when the click's only request was cancelled, rather than report cached rows as fetched",
+    async (id) => {
+      await expect(
+        runScenario(id, {
+          cachesRows: true,
+          prefetches: true,
+          refetches: "then cancels",
+        }),
+      ).rejects.toThrow(/fetched rows/);
+    },
+  );
 
   it("fails when the large values' first row is already in the page before the click", async () => {
     await expect(
