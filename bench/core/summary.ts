@@ -77,6 +77,8 @@ export function formatValue(value: number, unit: MetricUnit): string {
       return Number.isInteger(value)
         ? value.toLocaleString("en-US")
         : value.toFixed(1);
+    case "percent":
+      return `${value.toFixed(1)} %`;
   }
 }
 

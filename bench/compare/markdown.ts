@@ -29,6 +29,9 @@ export function renderMarkdown(comparison: Comparison): string {
   // Twelve significant digits keep a small tolerance (1.001) and drop float
   // noise (1.0700000000000001).
   const factor = Number((1 + tolerance.relative).toPrecision(12));
+  const hasPercent = comparison.suites.some((suite) =>
+    suite.metrics.some((metric) => metric.unit === "percent"),
+  );
   const lines = [
     local
       ? "## Local benchmark comparison (same machine, not CI)"
@@ -41,7 +44,7 @@ export function renderMarkdown(comparison: Comparison): string {
         ? "Use it to measure a change before and after on one machine; its numbers say nothing about CI."
         : "Nothing flagged here fails this job. Plan changes and deterministic changes are the main signal.",
       "A deterministic metric (rows, bytes, counts) is flagged as changed on any difference, in either direction, and a query plan whose node types differ from the baseline's is flagged as a plan change: check that the change was intended.",
-      `Timings are lower-is-better${local ? "" : " and only a rough check"}: one is flagged when its median is more than ${factor}× the baseline's or less than 1/${factor} of it (a tolerance of ${Number((tolerance.relative * 100).toPrecision(12))} %), and moves by more than ${tolerance.absolute} ms${local ? "." : ", because the same code can take about twice as long on another CI runner."}`,
+      `Timings are lower-is-better${local ? "" : " and only a rough check"}: one is flagged when its median is more than ${factor}× the baseline's or less than 1/${factor} of it (a tolerance of ${Number((tolerance.relative * 100).toPrecision(12))} %), and moves by more than ${tolerance.absolute} ms${hasPercent ? ` (${tolerance.absolute} percentage points for a percent)` : ""}${local ? "." : ", because the same code can take about twice as long on another CI runner."}`,
     ].join(" "),
   ];
   for (const note of comparison.notes) lines.push("", `> ${escape(note)}`);
@@ -149,12 +152,19 @@ function change({ delta, baseline, unit }: MetricComparison): string {
     baseline.median === 0
       ? ""
       : ` (${sign}${Math.abs((delta / baseline.median) * 100).toFixed(0)} %)`;
-  return `${sign}${format(Math.abs(delta), unit)}${percent}`;
+  // A percent changes by percentage points, which "%" would confuse with the
+  // relative change after it.
+  const amount =
+    unit === "percent"
+      ? `${round(Math.abs(delta))} points`
+      : format(Math.abs(delta), unit);
+  return `${sign}${amount}${percent}`;
 }
 
 export function format(value: number, unit: MetricUnit): string {
   if (unit === "ms") return `${round(value)} ms`;
   if (unit === "count") return `${round(value)}`;
+  if (unit === "percent") return `${round(value)} %`;
   if (Math.abs(value) >= 1_000_000) return `${round(value / 1_000_000)} MB`;
   if (Math.abs(value) >= 1_000) return `${round(value / 1_000)} kB`;
   return `${round(value)} B`;

@@ -112,7 +112,7 @@
         },
         "scenario": { "type": "string", "minLength": 1 },
         "dataset": { "$ref": "#/$defs/segment" },
-        "unit": { "enum": ["ms", "bytes", "count"] },
+        "unit": { "enum": ["ms", "bytes", "count", "percent"] },
         "kind": { "enum": ["timing", "deterministic"] },
         "samples": {
           "type": "array",

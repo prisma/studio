@@ -418,7 +418,7 @@ describe("parseResultsFile", () => {
     [
       "unit seconds",
       (f) => (f.metrics[0]!.unit = "s"),
-      /metrics\[0\].unit must be ms \| bytes \| count/,
+      /metrics\[0\].unit must be ms \| bytes \| count \| percent/,
     ],
     [
       "a NaN median",
@@ -449,6 +449,15 @@ describe("parseResultsFile", () => {
     const file = raw();
     mutate(file);
     expect(() => parseResultsFile(file, "x.json")).toThrow(message);
+  });
+
+  it("keeps a metric in percent, such as a browser run's share of slow frames", () => {
+    const file = raw();
+    Object.assign(file.metrics[0]!, { unit: "percent", median: 12.5, p95: 20 });
+    expect(parseResultsFile(file, "x.json").metrics[0]).toMatchObject({
+      unit: "percent",
+      median: 12.5,
+    });
   });
 
   it("keeps each dataset's table count and source", () => {
@@ -555,6 +564,25 @@ describe("renderMarkdown", () => {
     );
   });
 
+  it("shows how a percent changed in percentage points", () => {
+    const share = (median: number): ResultsFile => {
+      const file = variant({});
+      file.metrics = file.metrics.map((m) =>
+        m.id === "data.page.first"
+          ? { ...m, unit: "percent", median, p95: median }
+          : m,
+      );
+      return file;
+    };
+    const markdown = renderMarkdown(compareRuns([share(10)], [share(25)]));
+    expect(markdown).toContain(
+      "and moves by more than 7 ms (7 percentage points for a percent)",
+    );
+    expect(markdown).toMatch(
+      /\| data\.page\.first: [^|]* \| 10 % \| 25 % \| \+15 points \(\+150 %\) \| 25 % \|/,
+    );
+  });
+
   it("lists flagged metrics first and formats units", () => {
     const markdown = renderMarkdown(
       compareRuns([baseline], loadResults(currentDir)),
@@ -626,6 +654,7 @@ describe("renderMarkdown", () => {
     [12.345, "ms", "12.3 ms"],
     [0.04, "ms", "0.04 ms"],
     [25, "count", "25"],
+    [12.5, "percent", "12.5 %"],
   ] as const)("formats %d %s as %s", (value, unit, expected) => {
     expect(format(value, unit)).toBe(expected);
   });

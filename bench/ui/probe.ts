@@ -9,7 +9,10 @@
  *   span Interaction to Next Paint measures, without its 16 ms reporting
  *   floor and 8 ms rounding. A click counts from `pointerdown` to the frame
  *   after `click`, so it includes the time between pressing and releasing;
- * - the frame in which selected elements first appear.
+ * - the frame in which selected elements first appear;
+ * - when a scenario asks, the duration of every frame in its window: the gap
+ *   between consecutive requestAnimationFrame timestamps (see frames.ts), and
+ *   the display's refresh interval on the idle page.
  *
  * Every wait in the page also has a deadline outside it, so a page that stops
  * painting frames fails the scenario instead of hanging the run.
@@ -20,6 +23,7 @@
  */
 import type { CDPSession, Page } from "playwright";
 
+import { refreshIntervalFromFrames } from "./frames";
 import { blockingTimeMs } from "./stats";
 
 export interface ProbeSelectors {
@@ -51,6 +55,11 @@ export interface WindowResult {
   layoutMs: number;
   styleMs: number;
   interactions: Interaction[];
+  /**
+   * Gaps between consecutive frames painted from `begin({ frames: true })`
+   * until `stopFrames()`, in ms. Empty when frames were not recorded.
+   */
+  frameDurationsMs: number[];
   dataRequests: number;
   dataBytes: number;
   otherBytes: number;
@@ -72,6 +81,8 @@ interface CdpMetrics {
 }
 
 interface InPageState {
+  /** Timestamps of the frames recorded in the window. */
+  frames: number[];
   interactions: Interaction[];
   longTasks: Array<{ duration: number; startTime: number }>;
   /** False when the browser can't report long tasks. */
@@ -82,8 +93,10 @@ interface InPageState {
 declare global {
   interface Window {
     __studioBench?: {
-      reset(): number;
+      reset(recordFrames: boolean): number | Promise<number>;
       read(): InPageState;
+      idleFrames(count: number, timeoutMs: number): Promise<number[]>;
+      stopFrames(): Promise<void>;
       waitForQuiet(
         quietFrames: number,
         timeoutMs: number,
@@ -104,6 +117,7 @@ declare global {
  */
 function installInPageProbe(selectors: ProbeSelectors): void {
   const state: InPageState = {
+    frames: [],
     interactions: [],
     longTasks: [],
     longTasksObserved: false,
@@ -216,13 +230,66 @@ function installInPageProbe(selectors: ProbeSelectors): void {
   };
   requestAnimationFrame(watchMarks);
 
+  // Frames are recorded only while a scenario asks: a frame callback in
+  // every window would make Chromium paint frames other scenarios don't.
+  // Each recording has its own number, so a stopped one ends at its next
+  // callback. Resolves once the first frame has recorded its start.
+  let recording = 0;
+  const recordFrames = () =>
+    new Promise<void>((resolve) => {
+      const current = ++recording;
+      const tick = (now: number) => {
+        if (current === recording) {
+          state.frames.push(now);
+          resolve();
+          requestAnimationFrame(tick);
+        }
+      };
+      requestAnimationFrame(tick);
+    });
+
   window.__studioBench = {
     read: () => state,
-    reset() {
+    reset(frames) {
+      state.frames = [];
       state.interactions = [];
       state.longTasks = [];
       wheelStart = null;
-      return performance.now();
+      recording += 1;
+      const startedAt = performance.now();
+      return frames ? recordFrames().then(() => startedAt) : startedAt;
+    },
+    // A frame's duration ends when the next one begins, so to count the
+    // whole frame that shows the last input, its rendering included, this
+    // stops in the frame after that one is painted, once that frame's tick
+    // has recorded its start.
+    stopFrames() {
+      return new Promise((resolve) => {
+        afterNextPaint(() => {
+          requestAnimationFrame(() => {
+            recording += 1;
+            resolve();
+          });
+        });
+      });
+    },
+    // Timestamps of `count` + 1 consecutive frames.
+    idleFrames(count, timeoutMs) {
+      return new Promise((resolve, reject) => {
+        const deadline = performance.now() + timeoutMs;
+        const times: number[] = [];
+        const tick = (now: number) => {
+          times.push(now);
+          if (times.length > count) {
+            resolve(times);
+          } else if (performance.now() > deadline) {
+            reject(new Error("The page painted too few frames in time"));
+          } else {
+            requestAnimationFrame(tick);
+          }
+        };
+        requestAnimationFrame(tick);
+      });
     },
     // Resolves with the frame that started the quiet run: the first frame
     // painted after the last gap of 50 ms or more (null on timeout).
@@ -354,11 +421,26 @@ export class Probe {
     this.resetNetwork();
   }
 
-  /** Starts a window now, on an already loaded page. */
-  async begin(): Promise<void> {
-    this.startedAt = await this.page.evaluate(() =>
-      window.__studioBench!.reset(),
+  /**
+   * Starts a window now, on an already loaded page. With `frames`, the
+   * window also records every frame until `stopFrames()`, and this returns
+   * once the first frame has recorded its start, so input sent after it
+   * starts in a recorded frame.
+   */
+  async begin(
+    options: { frames?: boolean; timeoutMs?: number } = {},
+  ): Promise<void> {
+    const { frames = false, timeoutMs = 10_000 } = options;
+    const reset = this.page.evaluate(
+      (record) => window.__studioBench!.reset(record),
+      frames,
     );
+
+    this.startedAt = frames
+      ? await withDeadline(reset, timeoutMs, () => {
+          throw new Error("The page did not paint a frame in time");
+        })
+      : await reset;
     this.baseline = await this.readCdpMetrics();
     this.resetNetwork();
   }
@@ -398,6 +480,49 @@ export class Probe {
     }
 
     throw new Error(`Page did not settle within ${timeoutMs} ms`);
+  }
+
+  /**
+   * Stops recording frames after the next frame painted, counting that
+   * frame's whole duration. Call it as soon as the input has taken effect,
+   * so the frames that follow, while the page settles, don't dilute the
+   * window.
+   */
+  async stopFrames(timeoutMs = 10_000): Promise<void> {
+    await withDeadline(
+      this.page.evaluate(() => window.__studioBench!.stopFrames()),
+      timeoutMs,
+      () => {
+        throw new Error("The page did not paint a frame in time");
+      },
+    );
+  }
+
+  /**
+   * The display's refresh interval in ms, from `frames` frames of the page
+   * while nothing happens in it: Chromium paints at the display's rate, also
+   * headless (72 Hz on a 72 Hz display, for example).
+   */
+  async measureRefreshInterval(
+    frames = 40,
+    timeoutMs = 10_000,
+  ): Promise<number> {
+    const timestamps = await withDeadline(
+      this.page.evaluate(
+        ([count, timeout]) => window.__studioBench!.idleFrames(count, timeout),
+        [frames, timeoutMs] as const,
+      ),
+      timeoutMs,
+      () => {
+        throw new Error("The page painted too few frames");
+      },
+    ).catch((error: unknown) => {
+      throw new Error(
+        `Could not measure the refresh interval: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    });
+
+    return refreshIntervalFromFrames(timestamps);
   }
 
   /** Page time at which `selector` first matched, after that frame painted. */
@@ -461,6 +586,9 @@ export class Probe {
       dataRequests: this.dataRequests,
       domNodes,
       durationMs: now - this.startedAt,
+      frameDurationsMs: state.frames
+        .slice(1)
+        .map((time, index) => time - state.frames[index]!),
       interactions: state.interactions,
       layoutMs: delta("LayoutDuration"),
       longTasksMs,

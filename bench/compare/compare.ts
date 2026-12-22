@@ -15,7 +15,7 @@ import type { Metric, MetricKind, MetricUnit, ResultsFile } from "./results.ts";
 export interface Tolerance {
   /** Fraction of the baseline median, for example 0.2 for 20 %. */
   relative: number;
-  /** Floor in the metric's own unit (ms for timings). */
+  /** Floor in the metric's own unit: ms, or percentage points for a percent. */
   absolute: number;
 }
 

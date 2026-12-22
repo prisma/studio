@@ -90,13 +90,18 @@ targets read them): renaming one is a breaking change and bumps
 `schemaVersion`.
 
 - `kind: "timing"` metrics vary from run to run. They carry every measured
-  `sample` plus `median`, `p95`, `min` and `max`, always in `ms`.
+  `sample` plus `median`, `p95`, `min` and `max`, in `ms`, or in `percent`
+  for a share per run, for example the share of frames slower than 60 fps.
 - `kind: "deterministic"` metrics (rows, bytes, query counts, buffers) should
   be the same on every run of the same code and data, so any change is a real
   change. One that belongs to a timing metric uses its id plus one segment,
   for example `data.page.first.rows5m.bytes`.
 - A lower timing is better. A deterministic metric has no better direction:
   any change in it is worth a look.
+- `unit` is `ms`, `bytes`, `count` or `percent`. A percent runs from 0 to
+  100, not 0 to 1. `percent` was added within v1 (2026-12-17): files
+  written before it still validate, but a reader written before it rejects
+  files that use it, so a reader must accept every unit listed here.
 - `error` marks a scenario that failed (for example a search that hit its
   timeout). Its samples are the time until it failed.
 - `details` holds context, such as EXPLAIN output. Only
@@ -105,7 +110,8 @@ targets read them): renaming one is a breaking change and bumps
 `validateResults()` checks the schema plus the rules the schema cannot
 express: `startedAt` is a real time, dataset names and metric ids are unique,
 ids start with the file's suite, a metric's `dataset` names a listed dataset,
-timing metrics are in ms, `min` and `max` are the smallest and largest sample,
+timing metrics are in ms or percent, a percent is at most 100, `min` and
+`max` are the smallest and largest sample,
 `median` and `p95` lie between them, and `p95` is not below the median. The
 number of samples is not checked against `measuredRuns`: a suite may record
 fewer, for example when a run fails. Errors name the field, for example
@@ -612,20 +618,109 @@ and has run with Bun 1.4.5 on macOS (arm64).
 | `max-long-task`, `tbt` | A Long Tasks API observer in the page. It sees only tasks over 50 ms, so `max-long-task` is 0 when there were none. Chromium reports durations in whole milliseconds, so a 50.4 ms task reads 50. Total blocking time is the sum of each task's time over 50 ms, as in Lighthouse. A browser without the Long Tasks API fails the scenario rather than report no long tasks. |
 | First paint of an element or of new text (`open.cold`, `sidebar.many-tables`, the first row's text after a page turn, `open.large-values`, `open.sidebar.*`, the schema's first node) | Checked in every animation frame. The time is taken in the first task after the frame it was first painted in, so tasks queued before that, such as React effects, count too. |
 | Input latency (`row-click`, `arrow-keys`, `type.*`, scroll `step-latency`) | From the input event's `timeStamp` to the first frame painted after it (`requestAnimationFrame`, then a `MessageChannel` message). A click counts from `pointerdown`, so it includes the few milliseconds between pressing and releasing the button. A scroll step counts from the last wheel event before the scroll, so a wheel event that scrolled nothing isn't counted into the next step. Input is real: the pointer moves to its target in steps, and keys and the wheel go through Playwright. |
+| Frames (continuous scroll and held key): p95 frame time, `longest-frame`, `slow-frames` | The gap between consecutive `requestAnimationFrame` timestamps, recorded only in these scenarios: from a frame that begins before the first input (the probe's `begin()` returns once that frame is recorded) through the first frame painted after the input ended (after the page has received the last keydown, or after the scroll gesture has ended), whose duration ends when the next frame begins. `slow-frames` is the percent of frames that spanned more display refreshes than fit in 16.7 ms (see Frames). |
 | `main-thread` | Chrome DevTools Protocol (CDP) `Performance.getMetrics`: the change in `TaskDuration` over the measured window. |
 | `data-requests`, `data-bytes`, `asset-bytes` | CDP `Network` events. |
 | `dom-nodes` | The page's element count at the end of the window. |
 | `load.script` | A Chrome trace: main-thread time spent compiling and evaluating JavaScript during load. |
 | `bundle.*` | The esbuild metafile: raw, gzip and brotli bytes of the JavaScript loaded at startup, plus the CSS, lazily loaded chunks, and the size of the published `dist/ui/index.js`. |
 
-Times are `timing` metrics, where lower is better. Counts and bytes are
-`deterministic`: any change in them is worth a look. A scenario that fails
-is recorded on its main metric with `error` set. As the results format
-asks, a timing metric's one sample is the time until the scenario failed;
-a count or size holds a single 0. Readers check `error` first.
+Times, and the share of slow frames, are `timing` metrics, where lower is
+better. Counts and bytes are `deterministic`: any change in them is worth
+a look. A scenario that fails is recorded on its main metric with `error`
+set. As the results format asks, a timing metric's one sample is the time
+until the scenario failed; a count or size holds a single 0. Readers check
+`error` first.
 
 Waits in the page run on animation frames. Each also has a deadline
 outside the page, so a page that stops painting fails its scenario.
+
+### Frames (`bench/ui/frames.ts`)
+
+The continuous scroll and held-key scenarios measure what scrolling or
+holding a key looks like, rather than one isolated step: whether Studio
+draws a frame at every display refresh, the ~60 fps target.
+
+- **How a frame is measured.** A frame's duration is the gap between two
+  `requestAnimationFrame` timestamps in the page. That is the main thread's
+  frame rate, which is what Studio's virtualised grid depends on: it renders
+  the rows that scroll into view on the main thread.
+- **Why not the trace's frame events.** Chrome scrolls on the compositor
+  thread, which keeps presenting frames while the main thread is busy. With
+  a 30 ms busy wait on every scroll event, 43 of 96 main-thread frames took
+  over 16.7 ms, but the trace (`disabled-by-default-devtools.timeline.frame`)
+  showed 139 begun frames and only 2 `DroppedFrame` events. The rows lagged
+  behind the scroll position, and the trace didn't count it.
+- **Headless frames follow the display.** Chromium paints at the host
+  display's refresh rate, headless too: 72 Hz (13.9 ms) on a Mac mini with a
+  72 Hz monitor, so 60 Hz is not assumed. `--disable-gpu-vsync` changes
+  nothing there.
+- **Why frames are rounded to whole refreshes.** A frame lasts a whole number
+  of refreshes, but the timestamps vary by about ±2 ms (on an idle page at
+  72 Hz, 11.9 to 15.8 ms). Compared with 16.7 ms directly, on-time frames on
+  a 60 Hz display (16.7 ms ± 2 ms) would often count as slow. So each
+  duration is rounded to whole refreshes of the interval measured on the
+  idle page (the median gap over 40 frames, just before the input), and a
+  frame is slow when it spanned more refreshes than fit in 16.7 ms: more than
+  one at 60 or 72 Hz, more than two at 120 or 144 Hz. A 5 % allowance covers
+  error in the measured interval: the line is 17.5 ms, not 16.7 ms, so a
+  59.94 Hz display still fits one refresh and 120 Hz measured as 8.4 ms
+  still fits two. With a refresh interval over 17.5 ms (below about 57 Hz),
+  every frame is slow.
+  `slow-frames.details` records each run's `refreshIntervalMs` and
+  `refreshHz`, so a reader can see which display a run followed.
+- **The p95 frame time and the longest frame are raw gaps**, not rounded:
+  they include the ±2 ms of jitter.
+- **They count frames, not time.** The p95 frame time and `slow-frames`
+  weigh every frame alike, so a freeze is one long frame among many: 5
+  frames of 150 ms among 126 on-time frames at 72 Hz give a p95 of 13.9 ms
+  and 3.8 % slow, though the page drew nothing for 750 ms of 2.5 s.
+  `longest-frame`, `max-long-task` and `tbt` show such a freeze.
+- **Held keys repeat on a fixed clock.** Keydowns go out on a fixed
+  schedule, without waiting for the page to handle the previous one, as a
+  held key does. Awaiting each (Playwright waits until the page has handled
+  the event) slowed the repeats from one per 33 ms to one per 60 ms under a
+  30 ms busy wait, which hid the jank. Pressing a key that is already down
+  sends a keydown with `repeat: true`. A benchmark process that is starved
+  of CPU sends late keydowns in a burst, so
+  `slow-frames.details.inputLateMs` records, per run, the most any keydown
+  went out past its slot.
+- **Studio skips fast repeats.** The table view ignores a repeat keydown
+  within 50 ms of its last focus move (`FOCUSED_CELL_REPEAT_DELAY_MS` in
+  `ActiveTableView.tsx`). A grid that keeps up with 33 ms repeats moves
+  focus on about every other one, about 20 rows per key; a grid too slow
+  for that moves on every repeat. So the scenario checks that the page
+  received all 80 keydowns and that focus moved down 1 to 40 rows, and a
+  faster grid does less work in this scenario, as it would for a person
+  holding the key.
+- **Continuous scrolling is one scroll gesture.** The continuous scroll
+  scenarios scroll 6,000 px with CDP `Input.synthesizeScrollGesture` (wheel
+  events, 2,500 px/s, no momentum). Chromium sends the wheel events itself,
+  about one per frame, and merges them while the page is busy, as it does
+  for a trackpad: with a 30 ms busy wait on every scroll, 70 to 80 wheel
+  events reached a test page instead of 145 to 175. The call returns once
+  Chromium has handled the whole gesture. In every run measured, the grid
+  had reached the whole distance by then; the scenario fails if it hasn't.
+  A busy page delays the gesture's end, by about its last long task (on
+  the 71-column table horizontally, up to 3.4 s instead of 2.5 s), so
+  `slow-frames.details.gestureMs` records how long each run's took.
+- **Why not separate wheel events.** Each `page.mouse.wheel` call is its own
+  scroll, so a busy page queues them. Sent about one per frame on a fixed
+  clock, 150 events of 40 px over the same distance reported more slow
+  frames than the gesture (vertically, 38 to 49 % against 3 to 7 %).
+  Horizontally, the grid applied them 3.8 to 7.1 s after the last one
+  reached the page.
+- **Tests.** `bench/ui/frames.chromium.test.ts` checks, on test pages, that
+  a 40 ms busy wait in every frame makes over 80 % of frames slow, that an
+  idle page has under 20 % (on a display of about 57 Hz or more; below
+  that every frame is slow), that held keys keep their clock while the
+  page is busy and, on a page that skips fast repeats as Studio does, pass
+  the scenario's checks, that Chromium merges the scroll gesture's wheel
+  events while the page is busy, that a busy page shows as a longer
+  gesture, that the window counts the whole frame that paints the last
+  input and no frame after it, and that a grid that can't scroll the whole
+  distance fails the scenario. It asserts on timing, so it runs only with
+  `STUDIO_INCLUDE_HEAVY_LOCAL_TESTS=1`.
 
 ### Why Playwright and CDP rather than Lighthouse user flows
 
@@ -657,6 +752,8 @@ outside the page, so a page that stops painting fails its scenario.
 | `grid.arrow-keys.r25/r100/r500` | Eight ArrowDown and eight ArrowRight moves |
 | `grid.row-click.r25/r100/r500` | Six row clicks |
 | `grid.scroll-x.r500`, `grid.scroll-y.r500` | 20 wheel steps of 300 px |
+| `grid.scroll-x-continuous.r500`, `grid.scroll-y-continuous.r500` | Continuous scrolling over the same 6,000 px in one scroll gesture at 2,500 px/s, about 2.4 s (see Frames) |
+| `grid.arrow-keys-held.r500` | ArrowDown held for 40 keydowns, then ArrowRight for 40, repeating every 33 ms (about 30 a second, Windows' default rate). The delay before the first repeat is left out. |
 | `open.large-values` | Open a page of large text and JSON values from the sidebar |
 | `open.sidebar.wide71.cold`, `open.sidebar.rows5m.cold` | In a loaded Studio, open the 71-column table (coming from the 5M-row table) or the 5M-row table (coming from the 71-column table) from the sidebar for the first time, until the frame its first rows were painted in |
 | `open.sidebar.wide71.warm`, `open.sidebar.rows5m.warm` | The same, but returning to a table opened earlier in the page, whose rows Studio still has cached |
@@ -698,8 +795,13 @@ yet, neither for their main metric nor for long tasks.
 
 Every scenario except `bundle` and `load.script` also records
 `max-long-task`, `tbt` and `dom-nodes` over its measured window. All but
-the two scroll scenarios record `main-thread`, `data-requests` and
-`data-bytes` too.
+the scroll scenarios (stepped and continuous) and the held-key scenario
+record `main-thread`, `data-requests` and `data-bytes` too.
+
+The continuous scroll and held-key scenarios use the same 71-column table
+and 500 rows per page as the stepped scroll and `grid.arrow-keys.r500`, so
+they run under the same conditions, though they report different metrics:
+their main metric is the p95 frame time.
 
 The typing scenarios press the keys of `orders42` one at a time with
 Playwright's keyboard, waiting for three quiet frames after each, as the
@@ -793,13 +895,14 @@ typical run, not on the slowest. The sidebar and the schema visualizer show tabl
 goals set no target for them, so they keep a single 1 s limit. The
 `open.sidebar.*` scenarios have no budget yet (see above).
 
-Bundle sizes, `load.script` and the scroll scenarios' total main-thread
-time have no budget: there is no agreed target for them, so they are meant
-to be tracked against earlier runs instead. The CI job reports them without
-a comparison for now (see CI reporting job). The scroll scenarios' per-step
-latency has the input floor and target. The typing scenarios' `max-long-task`
-is recorded without a budget of its own: the input floor and target apply to
-their per-key times.
+Bundle sizes, `load.script`, the scroll scenarios' total main-thread time
+and the frame metrics (p95 frame time, `longest-frame`, `slow-frames`)
+have no budget: there is no agreed target for them, so they are meant to
+be tracked against earlier runs instead. The CI job reports them without
+a comparison for now (see CI reporting job). The scroll scenarios'
+per-step latency has the input floor and target. The typing scenarios'
+`max-long-task` is recorded without a budget of its own: the input floor
+and target apply to their per-key times.
 
 Loading scenarios (`open.cold`, `open.large-values`, the sidebar and the
 schema visualizer) have no long-task budget. Evaluating the bundle, or
@@ -823,12 +926,32 @@ main metric has the row tiers or the 1 s limit.
   starts the target, even when it runs only `bundle`.
 - **One browser.** The benchmark measures Chromium on the machine it runs
   on, with no CPU or network throttling.
+- **Frames depend on the display.** Frame metrics follow the host display's
+  refresh rate (see Frames), so compare them only between runs on the same
+  machine. Rounding to whole refreshes holds while the timestamps' jitter
+  (about ±2 ms) stays under half a refresh, up to about 240 Hz. Frames the
+  compositor draws on its own, such as the scroll offset moving while the
+  main thread is busy, are not counted. A page that paints under about
+  57 Hz while idle, on a slow display or with a throttled frame rate,
+  counts every frame as slow; `slow-frames.details.refreshHz` shows it. A
+  variable-refresh display is measured at the rate it uses for the idle
+  page.
+- **The frame window ends with the first frame painted after the input.**
+  That frame counts whole, its rendering included, but work the last input
+  leaves for frames after it, such as rendering the columns a focus move
+  scrolled into view, is not counted.
+- **The scroll gesture is synthetic.** Chromium generates it from CDP: it
+  is not OS input, it has no momentum, and its wheel events may differ from
+  a real trackpad's or mouse's. In headless Chromium 148 on macOS and on
+  Linux (arm64), in both the headless shell and the new headless mode, it
+  scrolled the whole distance and the call returned when it ended. The
+  frame numbers here were measured on macOS.
 
 ## CI reporting job
 
-`.github/workflows/bench.yml` runs on every pull request and every push to `main`, on an `ubuntu-24.04` runner. It installs Playwright's Chromium, then runs the benchmark's own tests (`pnpm vitest run --project bench`): the real-server tests and the browser probe's Chromium tests. `pnpm test` runs those only once `pnpm bench:install` has run and Chromium is installed, and the `ci` workflow installs neither. The heavy tests (`STUDIO_INCLUDE_HEAVY_LOCAL_TESTS=1`) stay off: they build Studio again, and the browser benchmark runs every scenario anyway. It then runs the data benchmark and the browser benchmark (`pnpm bench:ui`, which builds Studio for production) against a real PostgreSQL 17 service container, compares the query benchmark's results with the committed baseline (`pnpm bench:compare`), writes the comparison to the job summary and uploads the JSON results as an artifact. The browser benchmark's results are reported without a comparison for now (see Updating the baseline). The job takes 11 to 14 minutes, 8.5 to 11 of them in the browser benchmark.
+`.github/workflows/bench.yml` runs on every pull request and every push to `main`, on an `ubuntu-24.04` runner. It installs Playwright's Chromium, then runs the benchmark's own tests (`pnpm vitest run --project bench`): the real-server tests and the browser probe's Chromium tests. `pnpm test` runs those only once `pnpm bench:install` has run and Chromium is installed, and the `ci` workflow installs neither. The heavy tests (`STUDIO_INCLUDE_HEAVY_LOCAL_TESTS=1`) stay off: they build Studio again, and the browser benchmark runs every scenario anyway. It then runs the data benchmark and the browser benchmark (`pnpm bench:ui`, which builds Studio for production) against a real PostgreSQL 17 service container, compares the query benchmark's results with the committed baseline (`pnpm bench:compare`), writes the comparison to the job summary and uploads the JSON results as an artifact. The browser benchmark's results are reported without a comparison for now (see Updating the baseline). The job takes 18 to 25 minutes, depending on the runner's CPU, 16 to 22 of them in the browser benchmark, of which the held-key scenario takes 3 to 5: its grid freezes for 22 to 30 s per run there (see Frames).
 
-The job only reports. Nothing it flags fails it, failed scenarios included: they show as failed in the summary. It goes red only when the benchmark's tests fail, when a benchmark or the comparison can't run (for example a benchmark that writes no results, stops for a reason other than a failed scenario, or runs past its time limit), or when a results file contains the database password or a symbolic link. Some of the tests run Studio's code, so a pull request can make them fail; the benchmarks still run then, so the summary shows what changed. The browser benchmark also runs when the data benchmark failed, so one broken suite doesn't hide the other. Each of those three steps has its own time limit, 5 minutes for the tests and for the data benchmark and 20 for the browser benchmark, under the job's 35: a hung step fails on its own, and the summary and upload still run. When a results file contains the password or a link, nothing is printed or uploaded.
+The job only reports. Nothing it flags fails it, failed scenarios included: they show as failed in the summary. It goes red only when the benchmark's tests fail, when a benchmark or the comparison can't run (for example a benchmark that writes no results, stops for a reason other than a failed scenario, or runs past its time limit), or when a results file contains the database password or a symbolic link. Some of the tests run Studio's code, so a pull request can make them fail; the benchmarks still run then, so the summary shows what changed. The browser benchmark also runs when the data benchmark failed, so one broken suite doesn't hide the other. Each of those three steps has its own time limit, 5 minutes for the tests and for the data benchmark and 30 for the browser benchmark, under the job's 45: a hung step fails on its own, and the summary and upload still run. When a results file contains the password or a link, nothing is printed or uploaded.
 
 It runs on `pull_request`, never `pull_request_target`, with `permissions: contents: read` and no secrets, so a fork PR runs it with the same read-only token. It reports in the job summary rather than a PR comment for the same reason: a comment needs a write token. A fork PR controls the code that produces its own numbers, so its summary is advisory.
 
@@ -837,7 +960,7 @@ It runs on `pull_request`, never `pull_request_target`, with `permissions: conte
 - The first line counts what needs a look: possible regressions, deterministic changes, plan changes, failed, missing and incomparable metrics. When any of these is non-zero, the job also adds a warning to the pull request's checks.
 - The table under each suite lists only the flagged metrics: baseline median, current median, the change, and the current p95. The full list is under "All metrics".
 - **Plan changes and deterministic changes are the main signal.** They were identical in ten runs of one commit on five CPU models, so a difference comes from the code or the data. A Studio change that makes its queries slower usually changes the SQL it sends, so it shows up there.
-- A **timing** (`kind: "timing"`) is lower-is-better and only a rough check on CI. It is flagged as a regression when its median is more than 2.4 times the baseline median (a tolerance of 140 %), and as an improvement when it is less than 1/2.4 of it, in both cases only when it moves by more than 7 ms. GitHub's runners mix CPU models, and the same code can take about twice as long on one as on another, so CI timings only flag slowdowns of about 2.4 times or more. That holds when the pull request's runner is as fast as the baseline's: on a slower one a smaller slowdown is flagged, and on a faster one it takes a larger one. See "Tolerances measured on CI".
+- A **timing** (`kind: "timing"`) is lower-is-better and only a rough check on CI. It is flagged as a regression when its median is more than 2.4 times the baseline median (a tolerance of 140 %), and as an improvement when it is less than 1/2.4 of it, in both cases only when it moves by more than 7 ms (7 percentage points for a timing in percent, such as `slow-frames`). GitHub's runners mix CPU models, and the same code can take about twice as long on one as on another, so CI timings only flag slowdowns of about 2.4 times or more. That holds when the pull request's runner is as fast as the baseline's: on a slower one a smaller slowdown is flagged, and on a faster one it takes a larger one. See "Tolerances measured on CI".
 - A **deterministic** metric (`kind: "deterministic"`: rows, bytes, query counts and buffers; in the browser benchmark, bundle sizes, DOM node counts, requests and bytes) is flagged as **changed** on any difference, in either direction. Fewer bytes can be a fix and fewer rows a bug, so check that the change was intended.
 - A **plan change** means the node types in a scenario's query plans (`details.planNodeTypes`, from `EXPLAIN`) differ from the baseline's, for example a `Seq Scan` where there was an `Index Scan`. It is flagged on any difference and listed under "Query plans that changed", with the node types added and removed. It is counted apart from the timing's own status, so a query can show both a regression and a plan change. A plan that only one of the two runs recorded (for example because `EXPLAIN` failed) also counts as a change.
 - **Failed** means the scenario reported an error; its numbers are not compared. **Missing** means the baseline has the metric and this run doesn't. **Incomparable** means the metric's unit or kind changed. **New** means the baseline doesn't have it, or its scenario failed in the baseline run.
@@ -855,7 +978,7 @@ To measure a performance change on your own machine, run `pnpm bench:data` or `p
 pnpm bench:compare --baseline <before.json> --current <after.json>
 ```
 
-`bench:compare` compares two local files only when they come from the same environment: the same OS, CPU (model and count), memory, PostgreSQL version and, for the browser benchmark, Chromium version. Otherwise it refuses with the fields that differ. Results files don't record a host name, so two identical machines also pass. The summary is titled "Local benchmark comparison (same machine, not CI)" and names the machine. The rules are the same as on CI, and so are the default tolerances, which are set for CI's mixed runners. To use others, pass `--relative` (how much slower than the baseline median a timing may get, as a fraction: `0.2` for 20 %; it may get faster by the same factor) and `--absolute` (ms).
+`bench:compare` compares two local files only when they come from the same environment: the same OS, CPU (model and count), memory, PostgreSQL version and, for the browser benchmark, Chromium version. Otherwise it refuses with the fields that differ. Results files don't record a host name, so two identical machines also pass. The summary is titled "Local benchmark comparison (same machine, not CI)" and names the machine. The rules are the same as on CI, and so are the default tolerances, which are set for CI's mixed runners. To use others, pass `--relative` (how much slower than the baseline median a timing may get, as a fraction: `0.2` for 20 %; it may get faster by the same factor) and `--absolute` (in the metric's own unit: ms, or percentage points for a metric in percent).
 
 A local file is never a baseline for CI: `pnpm test` fails when a file in `bench/baselines/` has `environment.ci: false`.
 
