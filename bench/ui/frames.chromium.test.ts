@@ -183,13 +183,16 @@ describe.skipIf(!canRun)("frames in Chromium", () => {
     await browser?.close();
   });
 
-  it("records frame durations only when asked, and a 30 ms task in every frame makes most of them slow", async () => {
+  // The task must outlast two refreshes at 60 Hz (33.3 ms), or some frames
+  // there still take only one: with 30 ms, every fifth. At any refresh rate,
+  // 35 ms is enough to make every frame slow.
+  it("records frame durations only when asked, and a 40 ms task in every frame makes most of them slow", async () => {
     const { page, probe } = await openPage(`
       <script>
         ${BUSY}
         window.janky = false;
         requestAnimationFrame(function frame() {
-          if (window.janky) busy(30);
+          if (window.janky) busy(40);
           requestAnimationFrame(frame);
         });
       </script>`);

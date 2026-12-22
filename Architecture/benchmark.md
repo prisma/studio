@@ -710,7 +710,7 @@ draws a frame at every display refresh, the ~60 fps target.
   Horizontally, the grid applied them 3.8 to 7.1 s after the last one
   reached the page.
 - **Tests.** `bench/ui/frames.chromium.test.ts` checks, on test pages, that
-  a 30 ms busy wait in every frame makes over 80 % of frames slow, that an
+  a 40 ms busy wait in every frame makes over 80 % of frames slow, that an
   idle page has under 20 % (on a display of about 57 Hz or more; below
   that every frame is slow), that held keys keep their clock while the
   page is busy and, on a page that skips fast repeats as Studio does, pass
