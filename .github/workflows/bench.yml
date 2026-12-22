@@ -1,13 +1,15 @@
 # Runs the query and browser benchmarks on every pull request and every push
-# to main, compares the results with the baselines committed in
-# bench/baselines/, and writes the comparison to the job summary. It only
-# reports: a flagged regression never fails the job. See "CI reporting job" in
+# to main, compares the query results with the baseline committed in
+# bench/baselines/ and a PR's browser results with the newest successful run on
+# main, and writes the comparison to the job summary. It only reports: a flagged
+# regression never fails the job. See "CI reporting job" in
 # Architecture/benchmark.md.
 #
 # Security: this runs on `pull_request` (never `pull_request_target`), uses no
-# secrets and only reads the repository, so fork PRs get the same read-only
-# token. The database is a throwaway service container whose password is not a
-# secret; a step still checks that it never reaches the uploaded artifact.
+# secrets and only reads the repository and its workflow runs, so fork PRs get
+# the same read-only token. The database is a throwaway service container whose
+# password is not a secret; a step still checks that it never reaches the
+# uploaded artifact.
 name: bench
 
 on:
@@ -18,6 +20,8 @@ on:
 
 permissions:
   contents: read
+  # To download the browser results of a run on main.
+  actions: read
 
 # A new push to a PR cancels that PR's older run. On main every commit gets its
 # own group, so no run is cancelled or skipped and each keeps its results.
@@ -59,6 +63,37 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
+
+      # The browser benchmark's baseline on a PR: the newest successful push
+      # run of this workflow on main. It comes before any step that runs the
+      # PR's code, so that code never gets the token. Without such a run, or
+      # when its artifact has expired (90 days), the step still passes and the
+      # comparison reports the browser metrics as new. It writes outside the
+      # checkout, so files committed in the PR can't stand in for the results.
+      # The artifact's name ends in the attempt that uploaded it, which can be
+      # older than the run's latest. `bench:compare --main-run` checks the run
+      # and the file again.
+      - name: Download main's browser results
+        if: ${{ github.event_name == 'pull_request' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/main-run"
+          if gh api "repos/prisma/studio/actions/workflows/bench.yml/runs?branch=main&event=push&status=success&per_page=1" \
+              --jq '.workflow_runs[0] | {id, event, head_branch, head_sha, conclusion, path, repository: .repository.full_name, head_repository: .head_repository.full_name}' > "$RUNNER_TEMP/run.json" &&
+            id=$(jq -er .id "$RUNNER_TEMP/run.json") &&
+            gh run download "$id" -R prisma/studio -p "bench-results-main-$id-*" -D "$RUNNER_TEMP/main-artifact" &&
+            ui=$(find "$RUNNER_TEMP/main-artifact" -type f -path '*/bench-results/ui-*.json' | sort | tail -n 1) &&
+            [ -n "$ui" ]
+          then
+            cp "$ui" "$RUNNER_TEMP/main-run/ui.json"
+            cp "$RUNNER_TEMP/run.json" "$RUNNER_TEMP/main-run/run.json"
+            echo "Downloaded the browser results of run $id."
+          else
+            echo "No main run to compare with, so the browser metrics are reported as new."
+          fi
 
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
@@ -209,9 +244,12 @@ jobs:
       - name: Compare with the baseline
         id: compare
         if: ${{ !cancelled() && steps.credentials.outcome == 'success' && hashFiles('bench-results/*.json') != '' }}
+        env:
+          MAIN_RUN: ${{ github.event_name == 'pull_request' && format('{0}/main-run', runner.temp) || '' }}
         run: >-
           pnpm --silent bench:compare
           --baseline bench-comparison/baseline
+          ${MAIN_RUN:+--main-run "$MAIN_RUN" --base-commit "$(git rev-parse HEAD^1)"}
           --current bench-results
           --markdown bench-comparison/summary.md
           --json bench-comparison/comparison.json

@@ -3,6 +3,7 @@
 // only reports; it exits 1 only when it can't read or compare the files.
 
 import {
+  existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -17,7 +18,7 @@ import { describeCounts, renderMarkdown } from "./markdown.ts";
 import { parseResultsFile, type ResultsFile } from "./results.ts";
 
 const USAGE = `Usage: pnpm bench:compare --baseline <file|folder> --current <file|folder>
-  [--markdown <file>] [--json <file>] [--relative ${DEFAULT_TOLERANCE.relative}] [--absolute ${DEFAULT_TOLERANCE.absolute}]`;
+  [--main-run <folder> [--base-commit <sha>]] [--markdown <file>] [--json <file>] [--relative ${DEFAULT_TOLERANCE.relative}] [--absolute ${DEFAULT_TOLERANCE.absolute}]`;
 
 export function loadResults(path: string): ResultsFile[] {
   const files = statSync(path).isDirectory()
@@ -26,15 +27,65 @@ export function loadResults(path: string): ResultsFile[] {
         .sort()
         .map((name) => join(path, name))
     : [path];
-  return files.map((file) => {
-    let json: unknown;
-    try {
-      json = JSON.parse(readFileSync(file, "utf8"));
-    } catch (error) {
-      throw new Error(`${file}: not valid JSON (${(error as Error).message})`);
+  return files.map((file) => parseResultsFile(readJson(file), file));
+}
+
+function readJson(file: string): unknown {
+  const text = readFileSync(file, "utf8");
+  try {
+    return JSON.parse(text);
+  } catch (error) {
+    throw new Error(`${file}: not valid JSON (${(error as Error).message})`);
+  }
+}
+
+// The only runs a pull request can't produce: its own are `pull_request` runs,
+// and a push to a fork's main is a run of the fork's repository.
+const MAIN_RUN = {
+  event: "push",
+  head_branch: "main",
+  conclusion: "success",
+  path: ".github/workflows/bench.yml",
+  repository: "prisma/studio",
+  head_repository: "prisma/studio",
+};
+
+/**
+ * Reads the browser results of a run on `main`, which the bench workflow
+ * downloads for a pull request: `run.json` (the run, from GitHub's API) and
+ * `ui.json` (its results). Throws unless they are what they should be.
+ */
+function loadMainRun(folder: string, baseCommit: string | undefined) {
+  const runFile = join(folder, "run.json");
+  if (!existsSync(runFile)) {
+    throw new Error("no main run with results was found.");
+  }
+  const run = Object(readJson(runFile)) as Record<string, unknown>;
+  for (const [key, expected] of Object.entries(MAIN_RUN)) {
+    if (run[key] !== expected) {
+      throw new Error(`${runFile}: ${key} must be ${expected}`);
     }
-    return parseResultsFile(json, file);
-  });
+  }
+  if (!Number.isSafeInteger(run.id)) {
+    throw new Error(`${runFile}: id must be a whole number`);
+  }
+  const file = join(folder, "ui.json");
+  const results = parseResultsFile(readJson(file), file);
+  if (results.suite !== "ui" || !results.environment.ci) {
+    throw new Error(`${file}: not the browser benchmark's results from CI`);
+  }
+  const { commit } = results.studio;
+  if (commit !== run.head_sha) {
+    throw new Error(`${file}: from ${commit}, not the run's commit`);
+  }
+  const based =
+    baseCommit && baseCommit !== commit
+      ? ` (The pull request is based on ${baseCommit.slice(0, 7)}, so differences between the two commits show up here too.)`
+      : "";
+  return {
+    results,
+    note: `The ui baseline is main run ${String(run.id)}, commit ${commit.slice(0, 7)}: https://github.com/prisma/studio/actions/runs/${String(run.id)}${based}`,
+  };
 }
 
 export interface Io {
@@ -50,6 +101,8 @@ export function main(argv: string[], io: Io): number {
       options: {
         baseline: { type: "string" },
         current: { type: "string" },
+        "main-run": { type: "string" },
+        "base-commit": { type: "string" },
         markdown: { type: "string" },
         json: { type: "string" },
         relative: { type: "string" },
@@ -58,16 +111,35 @@ export function main(argv: string[], io: Io): number {
       strict: true,
     });
     if (!values.baseline || !values.current) throw new Error(USAGE);
+    const { relative, absolute } = values;
     const tolerance = {
-      relative: parseTolerance(values.relative, DEFAULT_TOLERANCE.relative),
-      absolute: parseTolerance(values.absolute, DEFAULT_TOLERANCE.absolute),
+      relative: parseTolerance(relative, DEFAULT_TOLERANCE.relative),
+      absolute: parseTolerance(absolute, DEFAULT_TOLERANCE.absolute),
     };
 
+    let baselines = loadResults(values.baseline);
+    const notes: string[] = [];
+    if (values["main-run"]) {
+      // The files come from another run, so a missing or damaged one only
+      // costs the comparison: the suite is then reported as new.
+      try {
+        const main = loadMainRun(values["main-run"], values["base-commit"]);
+        baselines = baselines.filter((file) => file.suite !== "ui");
+        baselines.push(main.results);
+        notes.push(main.note);
+      } catch (error) {
+        notes.push(
+          `No main run to compare the ui suite with: ${(error as Error).message}`,
+        );
+      }
+    }
     const comparison = compareRuns(
-      loadResults(values.baseline),
+      baselines,
       loadResults(values.current),
-      tolerance,
+      // Without either option, some metrics have a tolerance of their own.
+      (relative ?? absolute) === undefined ? undefined : tolerance,
     );
+    comparison.notes.unshift(...notes);
     if (comparison.suites.length === 0) {
       throw new Error(`No results files in ${values.current}.`);
     }
