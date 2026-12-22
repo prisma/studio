@@ -31,6 +31,18 @@ export interface FrameStats {
 }
 
 /**
+ * Counting refreshes of zero or unknown length would report a janky page as
+ * smooth, so a refresh interval that can't be real is an error.
+ */
+function checkRefreshInterval(refreshIntervalMs: number): void {
+  if (!Number.isFinite(refreshIntervalMs) || refreshIntervalMs <= 0) {
+    throw new Error(
+      `The refresh interval must be a finite number over 0, got ${refreshIntervalMs} ms`,
+    );
+  }
+}
+
+/**
  * The display's refresh interval: the median gap between consecutive frame
  * timestamps of an idle page, so an occasional late frame doesn't move it.
  */
@@ -45,7 +57,11 @@ export function refreshIntervalFromFrames(
     .slice(1)
     .map((time, index) => time - timestamps[index]!);
 
-  return summarizeSamples(gaps).median;
+  const { median } = summarizeSamples(gaps);
+
+  checkRefreshInterval(median);
+
+  return median;
 }
 
 /**
@@ -58,6 +74,8 @@ export function isSlowFrame(
   durationMs: number,
   refreshIntervalMs: number,
 ): boolean {
+  checkRefreshInterval(refreshIntervalMs);
+
   const refreshes = Math.max(1, Math.round(durationMs / refreshIntervalMs));
   const refreshesPerBudget = Math.floor(
     (FRAME_BUDGET_MS * (1 + REFRESH_INTERVAL_ALLOWANCE)) / refreshIntervalMs,

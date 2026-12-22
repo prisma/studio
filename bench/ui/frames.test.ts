@@ -57,6 +57,15 @@ describe("isSlowFrame", () => {
     expect(isSlowFrame(17.6, 17.6)).toBe(true);
     expect(isSlowFrame(hz(50), hz(50))).toBe(true);
   });
+
+  it.each([0, -16.7, NaN, Infinity])(
+    "refuses a refresh interval of %s ms",
+    (refreshIntervalMs) => {
+      expect(() => isSlowFrame(33, refreshIntervalMs)).toThrow(
+        /refresh interval must be a finite number over 0/,
+      );
+    },
+  );
 });
 
 describe("refreshIntervalFromFrames", () => {
@@ -68,6 +77,12 @@ describe("refreshIntervalFromFrames", () => {
 
   it("refuses fewer than two frames", () => {
     expect(() => refreshIntervalFromFrames([5])).toThrow(/at least two/);
+  });
+
+  it("refuses frames that all carry the same timestamp", () => {
+    expect(() => refreshIntervalFromFrames([100, 100, 100])).toThrow(
+      /refresh interval must be a finite number over 0/,
+    );
   });
 });
 
