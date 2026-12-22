@@ -152,7 +152,7 @@ Pie-like charts use one label key and one numeric value key:
 
 - Chart rendering MUST use the Bklit ShadCN chart primitives checked into `ui/components/charts`.
 - The mounted chart MUST remain a React composition, not a canvas lifecycle object.
-- Visualization reset MUST happen when a new SQL execution starts, even if the previous result grid is still visible while the next query is in flight.
+- Visualization reset MUST happen when a new SQL execution starts, together with clearing the previous result.
 
 ## Testing Requirements
 

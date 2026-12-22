@@ -537,6 +537,11 @@ Keyboard execution supports `Cmd/Ctrl+Enter`, and in multi-statement scripts it 
 Large SQL result sets stay responsive while you keep editing the query because result-grid rendering is isolated from editor keystrokes unless the executed result itself changes.
 Long SQL lines wrap inside the editor instead of stretching the overall page wider, so writing large queries stays readable on narrow viewports.
 
+## SQL Results Always Belong To The Last Query
+
+Running a query in the SQL view clears the previous rows and their "row(s) returned" line right away and shows "Running query..." until it finishes.
+If the query fails or you cancel it, only that message is shown, so rows from an earlier query can't be mistaken for its output.
+
 ## SQL Autocomplete Kinds and Column Types
 
 Each SQL autocomplete suggestion says what it is, so people who barely know SQL can tell a table from a keyword or a SQL type before they pick it. A lucide icon on the left and a word on the right name the kind: `Keyword`, `SQL type`, `Schema`, `Table`, `Column`, `Alias` (a table alias in the current query), or `Command` (the MySQL and SQLite command-line client words that CodeMirror also suggests).

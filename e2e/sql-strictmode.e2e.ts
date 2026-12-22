@@ -161,6 +161,39 @@ describe("SQL editor under React.StrictMode", () => {
     expect(await cancelButton(target).count()).toBe(0);
   });
 
+  it("removes the previous rows while a query runs and after it is cancelled or fails", async () => {
+    const target = await openSqlView({ strict: false });
+    const summary = target.getByTestId("sql-result-summary");
+    const rows = target.locator('td[data-grid-column-id="a"]');
+
+    for (const ending of ["cancel", "error"]) {
+      await runSql(target, "select 1 as a");
+      await summary.waitFor({ timeout: RESULT_TIMEOUT_MS });
+      expect(await rows.count()).toBe(1);
+
+      if (ending === "cancel") {
+        await runSql(target, "select pg_sleep(5)");
+        await target.getByTestId("sql-result-running-state").waitFor();
+        expect(await summary.count()).toBe(0);
+        expect(await rows.count()).toBe(0);
+        await cancelButton(target).click();
+        await target
+          .getByText("Query cancelled.")
+          .waitFor({ timeout: RESULT_TIMEOUT_MS });
+      } else {
+        await runSql(target, "select 1 / 0");
+        await target
+          .getByTestId("sql-feedback-panel")
+          .getByText("division by zero", { exact: false })
+          .waitFor({ timeout: RESULT_TIMEOUT_MS });
+      }
+
+      await runButton(target).waitFor();
+      expect(await summary.count()).toBe(0);
+      expect(await rows.count()).toBe(0);
+    }
+  });
+
   it("still runs SQL with StrictMode off", async () => {
     const target = await openSqlView({ strict: false });
 
