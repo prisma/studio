@@ -94,6 +94,17 @@ export interface Adapter {
   ): Promise<Either<AdapterError, AdapterSqlLintResult>>;
 
   /**
+   * Reads the database's own statistics for one column (NULL share, distinct
+   * values, most common values) without scanning the table. Only adapters
+   * whose database keeps such statistics implement it (PostgreSQL's
+   * `pg_stats`); the UI offers column stats only when it is defined.
+   */
+  columnStats?(
+    details: AdapterColumnStatsDetails,
+    options: AdapterColumnStatsOptions,
+  ): Promise<Either<AdapterError, AdapterColumnStatsResult>>;
+
+  /**
    * Inserts a single row into the database.
    */
   insert(
@@ -145,6 +156,10 @@ export interface AdapterRawOptions extends AdapterBaseOptions {
 export interface AdapterSqlSchemaOptions extends AdapterBaseOptions {}
 
 export interface AdapterSqlLintOptions extends AdapterBaseOptions {
+  abortSignal: AbortSignal;
+}
+
+export interface AdapterColumnStatsOptions extends AdapterBaseOptions {
   abortSignal: AbortSignal;
 }
 
@@ -442,6 +457,55 @@ export interface AdapterSqlLintResult {
 }
 
 export type SqlEditorDialect = "postgresql" | "mysql" | "sqlite";
+
+export interface AdapterColumnStatsDetails {
+  column: Column;
+}
+
+export interface ColumnStatsValue {
+  /** Share of all rows that hold this value, from 0 to 1. */
+  fraction: number;
+  /** The value as the database prints it. */
+  value: string;
+}
+
+/**
+ * Estimates the database keeps for its query planner, from a sample of the
+ * table. They cover the whole table, never a filter.
+ */
+export interface ColumnStats {
+  /**
+   * Estimated number of distinct non-NULL values, or `null` when the
+   * database does not know it.
+   */
+  distinctCount: number | null;
+  /** The statistics say every value is different from every other. */
+  isEveryValueUnique: boolean;
+  /** Most common values, most common first. */
+  mostCommonValues: ColumnStatsValue[];
+  /** Share of all rows that are NULL, from 0 to 1. */
+  nullFraction: number;
+  /**
+   * Estimated number of distinct values outside `mostCommonValues`, or
+   * `null` when the distinct count is unknown.
+   */
+  otherValuesCount: number | null;
+  /** Share of all rows that hold a value outside `mostCommonValues`. */
+  otherValuesFraction: number;
+}
+
+export interface AdapterColumnStatsResult {
+  /**
+   * When the statistics were last refreshed (epoch milliseconds), or `null`
+   * when the database does not say.
+   */
+  analyzedAt: number | null;
+  /** The relation is a view, which never has statistics of its own. */
+  isView: boolean;
+  query: Query<unknown>;
+  /** `null` when there are no statistics for the column (yet). */
+  stats: ColumnStats | null;
+}
 
 export interface AdapterInsertDetails {
   /**

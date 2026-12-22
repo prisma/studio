@@ -472,6 +472,12 @@ Resize handles stay centered on the real column boundary with a forgiving full-h
 Column widths stay bounded to practical defaults, and long text or JSON values respect that same max width by clipping with a standard ellipsis instead of forcing the grid wider than the chosen size.
 Pinning and drag reordering now animate the affected header and visible cells with a short CSS transition, so column layout changes read as motion instead of abrupt jumps. Sticky header layering also keeps the top-left selector corner above the scrolling row-selector column, so the empty spacer cell stays visible while the grid moves underneath it.
 
+## Column Stats for PostgreSQL Columns
+
+The chart button in a column header (next to pin and sort, reachable with Tab and Enter) shows what a column holds without writing SQL: how many distinct values it has, its most common values with their share of rows, the share of all other values, and the share of NULLs.
+Studio reads these numbers from Postgres's own planner statistics (`pg_stats`), with one catalog query per open and a five-second timeout, so they appear at once on a table of any size and never scan it. They are estimates from a sample, cover the whole table rather than the current filter, and say when Postgres last analysed the table; a table that was never analysed shows "No statistics yet", and a view says Postgres keeps no statistics for views.
+Only the PostgreSQL adapter offers it, and only in the table view, not for SQL results.
+
 ## Readable PostgreSQL Type Names
 
 Wherever Studio displays a column's datatype (table header cells, the filter column picker, and the schema visualizer), native PostgreSQL catalog names are shown as their common SQL aliases: `int8` appears as `bigint`, `int4` as `integer`, `int2` as `smallint`, `float8` as `double precision`, `float4` as `real`, `bool` as `boolean`, and `bpchar` as `char`, with array types keeping their `[]` suffix (`int8[]` shows as `bigint[]`).
