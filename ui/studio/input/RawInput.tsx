@@ -12,6 +12,13 @@ import type { Column } from "../../../data/adapter";
 import { Input } from "../../components/ui/input";
 import { usePopoverActions } from "../../components/ui/popover-cell";
 import { Textarea } from "../../components/ui/textarea";
+import { formatBytesAsHex } from "../../lib/format-bytes";
+import {
+  type BufferJson,
+  INVALID_BYTES_DRAFT_MESSAGE,
+  NOT_NULL_BYTES_MESSAGE,
+  parseBytesDraft,
+} from "./bytes-draft";
 import type { CellEditNavigationDirection } from "./get-input";
 import { InputActions } from "./InputActions";
 import { InsertExplicitValueActions } from "./insert-empty-value";
@@ -23,11 +30,16 @@ import {
 import { useInput } from "./use-input";
 
 export interface RawInputProps {
+  /**
+   * Edit the value as bytes: shown as `\x…` hex like the grid shows it, and
+   * staged as {@link BufferJson} only when the draft is valid hex.
+   */
+  bytes?: boolean;
   column: Column;
   context: "edit" | "insert";
   initialDraft?: string;
   onNavigate?: (direction: CellEditNavigationDirection) => void;
-  onSubmit: (value: string | null | undefined) => void;
+  onSubmit: (value: BufferJson | string | null | undefined) => void;
   readonly: boolean;
   showSaveAction?: boolean;
   value: unknown;
@@ -56,6 +68,7 @@ const MultilineField = memo(Textarea);
 
 export function RawInput(props: RawInputProps) {
   const {
+    bytes = false,
     column,
     context,
     initialDraft,
@@ -67,7 +80,15 @@ export function RawInput(props: RawInputProps) {
   } = props;
   const { datatype, defaultValue, isRequired, nullable } = column;
 
-  const valueAsString = value == null ? "" : String(value);
+  const valueAsString = useMemo(
+    () =>
+      value == null
+        ? ""
+        : bytes
+          ? (formatBytesAsHex(value, datatype) ?? "")
+          : String(value),
+    [bytes, datatype, value],
+  );
   // A browser reports a textarea's line breaks as `\n`, so the draft is kept
   // that way and compared against the value written the same way. Worked out
   // once, not on every keystroke.
@@ -85,8 +106,9 @@ export function RawInput(props: RawInputProps) {
   // single-line input would silently drop. Decided once, when the editor
   // opens, so the field never swaps (and loses focus) mid-edit.
   const [isMultiline] = useState(
-    () => datatype.group === "string" || hasLineBreak(valueAsString),
+    () => bytes || datatype.group === "string" || hasLineBreak(valueAsString),
   );
+  const [validationError, setValidationError] = useState<string | null>(null);
 
   const initialValue = initialDraft ?? normalizedValue;
   const {
@@ -151,6 +173,7 @@ export function RawInput(props: RawInputProps) {
       event.stopPropagation();
       editedRef.current = true;
       setValue(textarea.value);
+      setValidationError(null);
     };
 
     textarea.addEventListener("input", handleInput);
@@ -198,6 +221,34 @@ export function RawInput(props: RawInputProps) {
         !inputValue &&
         editedRef.current;
 
+      if (bytes && (inputValue !== normalizedValue || clearsExplicitValue)) {
+        // Only valid hex becomes bytes: staging the draft as text would
+        // write the text's own bytes to the column (PRS-1463).
+        if (!inputValue) {
+          if (emptyValue === "") {
+            setValidationError(NOT_NULL_BYTES_MESSAGE);
+
+            return "block";
+          }
+
+          onSubmit(emptyValue);
+
+          return true;
+        }
+
+        const parsed = parseBytesDraft(inputValue);
+
+        if (parsed === null) {
+          setValidationError(INVALID_BYTES_DRAFT_MESSAGE);
+
+          return "block";
+        }
+
+        onSubmit(parsed);
+
+        return true;
+      }
+
       if (inputValue !== normalizedValue || clearsExplicitValue) {
         onSubmit(
           !inputValue
@@ -217,8 +268,16 @@ export function RawInput(props: RawInputProps) {
     <div onKeyDown={handleKeyDown}>
       {isMultiline ? (
         <MultilineField
+          aria-describedby={
+            validationError ? "raw-input-validation-error" : undefined
+          }
+          aria-invalid={validationError ? true : undefined}
           aria-required={isRequired}
-          className={MULTILINE_CLASS_NAME}
+          className={
+            bytes
+              ? `${MULTILINE_CLASS_NAME} font-mono break-all`
+              : MULTILINE_CLASS_NAME
+          }
           disabled={readonly}
           onFocus={handleFocus}
           ref={textareaRef}
@@ -237,12 +296,22 @@ export function RawInput(props: RawInputProps) {
           value={inputValue}
         />
       )}
+      {validationError && (
+        <p
+          className="px-(--studio-cell-spacing) text-xs text-destructive"
+          id="raw-input-validation-error"
+          role="alert"
+        >
+          {validationError}
+        </p>
+      )}
       <InputActions
         disabled={readonly}
         onCancel={handleCancel}
         onSave={handleSave}
         saveText={
-          !inputValue
+          // A NOT NULL binary cell has no empty value to set: `\x` is.
+          !inputValue && !(bytes && emptyValue === "")
             ? `Set to ${emptyValue === null ? "NULL" : emptyValue === undefined ? (defaultValue != null ? "default value" : "untouched") : emptyValue === "" ? "empty string" : emptyValue}`
             : undefined
         }
@@ -250,7 +319,7 @@ export function RawInput(props: RawInputProps) {
       >
         {!inputValue ? (
           <InsertExplicitValueActions
-            allowEmptyString={column.datatype.group === "string"}
+            allowEmptyString={!bytes && column.datatype.group === "string"}
             column={column}
             context={context}
             disabled={readonly}

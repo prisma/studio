@@ -5,6 +5,7 @@ import type {
   AdapterDeleteDetails,
   AdapterQueryDetails,
   AdapterUpdateDetails,
+  Column,
   Table,
 } from "../adapter";
 import {
@@ -62,6 +63,7 @@ export function getInsertQuery(
       .insertInto(tableName)
       .values(
         applyTransformations({
+          bytesExpression: getBytesExpression,
           columns,
           context: "insert",
           supportsDefaultKeyword: true,
@@ -87,7 +89,13 @@ export function getInsertRefetchQuery(
   return compile(
     builder
       .selectFrom(tableName)
-      .$call(applyInferredRowFilters(criteria, columns))
+      // A row inserted with a bytes primary key is matched by its bytes as
+      // stored. Update and delete filters don't do this yet (PRS-2092).
+      .$call(
+        applyInferredRowFilters(criteria, columns, {
+          bytesExpression: getStoredBytesExpression,
+        }),
+      )
       .select(Object.keys(columns))
       .select(getCurrentTimestampMillis().as("__ps_inserted_at__")),
   );
@@ -254,6 +262,7 @@ export function getUpdateQuery(
       .updateTable(tableName)
       .set(
         applyTransformations({
+          bytesExpression: getBytesExpression,
           columns,
           context: "update",
           supportsDefaultKeyword: true,
@@ -267,4 +276,27 @@ export function getUpdateQuery(
 
 function getCurrentTimestampMillis() {
   return sql<number | string>`cast(unix_timestamp(now(3)) * 1000 as unsigned)`;
+}
+
+/** Bytes from hex digits, decoded by MySQL itself. */
+function getBytesExpression(hexDigits: string) {
+  return sql`unhex(${hexDigits})`;
+}
+
+/**
+ * Bytes as MySQL compares them with the column's stored value. A `binary(n)`
+ * column pads a shorter value with zero bytes and compares those bytes too,
+ * and a `bit` column compares with a string as a number, so a key looked up
+ * as plain bytes matches no row in either.
+ */
+function getStoredBytesExpression(hexDigits: string, column: Column) {
+  const { byteLength, name } = column.datatype;
+
+  if (name === "bit") {
+    return sql`cast(conv(${hexDigits || "0"}, 16, 10) as unsigned)`;
+  }
+
+  return getBytesExpression(
+    byteLength == null ? hexDigits : hexDigits.padEnd(byteLength * 2, "0"),
+  );
 }

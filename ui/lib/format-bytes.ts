@@ -1,47 +1,17 @@
-import type { DataType } from "../../data/adapter";
+import {
+  type BytesDataTypeLike,
+  bytesToHexDigits,
+  isBytesDataType,
+  readBytes,
+} from "../../data/bytes";
+
+export { type BytesDataTypeLike, isBytesDataType };
 
 /**
  * Bytes shown in a grid cell before the value is cut short. Copy always uses
  * the full value.
  */
 export const BYTES_DISPLAY_LIMIT = 64;
-
-// Binary column types per dialect. "char binary"/"varchar binary" are text with
-// a binary collation, so they are deliberately absent.
-const BYTES_TYPE_NAMES = new Set([
-  // PostgreSQL
-  "bytea",
-  // MySQL / MariaDB
-  "binary",
-  "bit",
-  "blob",
-  "longblob",
-  "longvarbinary",
-  "mediumblob",
-  "tinyblob",
-  "varbinary",
-]);
-
-export type BytesDataTypeLike = Pick<
-  DataType,
-  "affinity" | "isArray" | "isNative" | "name"
->;
-
-/** True for binary column types (bytea, the MySQL blob/binary family, SQLite BLOB affinity). */
-export function isBytesDataType(datatype: BytesDataTypeLike): boolean {
-  if (datatype.isArray) {
-    return false;
-  }
-
-  if (datatype.affinity === "BLOB") {
-    return true;
-  }
-
-  // A user-defined type can shadow a binary name: a PostgreSQL domain
-  // `public.blob AS jsonb` reports name "blob" but arrives as parsed JSON.
-  // Only native types match by name.
-  return datatype.isNative && BYTES_TYPE_NAMES.has(datatype.name.toLowerCase());
-}
 
 /**
  * Formats a binary value as `\x`-prefixed hex, the way psql shows bytea.
@@ -62,7 +32,7 @@ export function formatBytesAsHex(
     return null;
   }
 
-  const bytes = toBytesView(value);
+  const bytes = readBytes(value);
 
   if (bytes == null) {
     return null;
@@ -71,12 +41,7 @@ export function formatBytesAsHex(
   const maxBytes = options?.maxBytes;
   const shownCount =
     maxBytes != null ? Math.min(bytes.length, maxBytes) : bytes.length;
-
-  let hex = "\\x";
-
-  for (let index = 0; index < shownCount; index++) {
-    hex += bytes.at(index).toString(16).padStart(2, "0");
-  }
+  const hex = `\\x${bytesToHexDigits(bytes, shownCount)}`;
 
   return maxBytes != null && bytes.length > maxBytes
     ? `${hex}… (${bytes.length} bytes)`
@@ -122,69 +87,5 @@ export function hasColumnDatatype(
     datatype !== null &&
     "name" in datatype &&
     typeof datatype.name === "string"
-  );
-}
-
-/**
- * A validated byte sequence read without materializing it: JSON payloads stay
- * where they are, so showing a preview of a large value never copies it.
- */
-interface BytesView {
-  length: number;
-  at(index: number): number;
-}
-
-function toBytesView(value: unknown): BytesView | null {
-  if (value instanceof Uint8Array) {
-    return { length: value.length, at: (index) => value[index]! };
-  }
-
-  if (value instanceof ArrayBuffer) {
-    const bytes = new Uint8Array(value);
-
-    return { length: bytes.length, at: (index) => bytes[index]! };
-  }
-
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return null;
-  }
-
-  const record = value as Record<string, unknown>;
-  const keys = Object.keys(record);
-
-  // JSON of a Node Buffer: exactly { type: "Buffer", data: number[] }.
-  if (
-    keys.length === 2 &&
-    record.type === "Buffer" &&
-    Array.isArray(record.data)
-  ) {
-    const data = record.data as unknown[];
-
-    if (!data.every(isByte)) {
-      return null;
-    }
-
-    return { length: data.length, at: (index) => data[index] as number };
-  }
-
-  // JSON of a Uint8Array: { "0": n, "1": n, … } with consecutive indexes.
-  if (
-    keys.every((key, index) => key === String(index) && isByte(record[key]))
-  ) {
-    return {
-      length: keys.length,
-      at: (index) => record[String(index)] as number,
-    };
-  }
-
-  return null;
-}
-
-function isByte(value: unknown): boolean {
-  return (
-    typeof value === "number" &&
-    Number.isInteger(value) &&
-    value >= 0 &&
-    value <= 255
   );
 }

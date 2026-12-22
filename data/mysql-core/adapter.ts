@@ -774,6 +774,10 @@ function createIntrospection(args: {
             )
               .trim()
               .toLowerCase();
+            const byteLength =
+              strippedDataType === "binary"
+                ? Number(/\((\d+)\)/.exec(datatype)?.[1] ?? 1)
+                : undefined;
 
             const isAutoincrement = Boolean(column.autoincrement);
             const isComputed = Boolean(column.computed);
@@ -786,6 +790,7 @@ function createIntrospection(args: {
                   ...(MYSQL_DATA_TYPES_TO_METADATA[strippedDataType] || {
                     group: "raw",
                   }),
+                  ...(byteLength == null ? {} : { byteLength }),
                   isArray: false,
                   isNative: true,
                   name: strippedDataType,

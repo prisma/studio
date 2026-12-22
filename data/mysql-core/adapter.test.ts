@@ -191,6 +191,7 @@ describeMysql("mysql-core/adapter", () => {
                       },
                       "uuid": {
                         "datatype": {
+                          "byteLength": 16,
                           "group": "string",
                           "isArray": false,
                           "isNative": true,

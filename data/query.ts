@@ -35,6 +35,7 @@ import type {
   SqlFilter,
   Table,
 } from "./adapter";
+import { bytesToHexDigits, isBytesDataType, readBytes } from "./bytes";
 import { isUuidColumn, isUuidLiteral } from "./uuid";
 
 export interface BuilderRequirements {
@@ -142,8 +143,9 @@ export function compile<T = Record<string, unknown>>(
 export function applyInferredRowFilters(
   rows: Record<string, unknown>[],
   columns: Table["columns"],
+  options: { bytesExpression?: BytesExpressionBuilder } = {},
 ) {
-  const rowFilters = inferRowFilters(rows, columns);
+  const rowFilters = inferRowFilters(rows, columns, options);
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   return <QB extends WhereInterface<any, any>>(qb: QB): QB =>
@@ -227,6 +229,7 @@ export function inferFilterObject(
 export function inferRowFilters(
   rows: Record<string, unknown>[],
   columns: Table["columns"],
+  options: { bytesExpression?: BytesExpressionBuilder } = {},
 ): RowFilters {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const refs: ExpressionWrapper<any, any, any>[] = [];
@@ -251,7 +254,12 @@ export function inferRowFilters(
         refs[pkIndex] = eb.ref(columnName);
       }
 
-      valuesForRow[pkIndex] = transformValue(row[columnName] ?? null, column);
+      valuesForRow[pkIndex] = transformValue(
+        row[columnName] ?? null,
+        column,
+        true,
+        options,
+      );
     }
 
     values.push(
@@ -270,7 +278,22 @@ function tupleFrom(items: unknown[]): Expression<any> {
   return sql`(${sql.join(items, sql`, `)})`;
 }
 
+/**
+ * Turns lowercase hex digits (validated by the caller) into the dialect's
+ * expression for exactly those bytes, e.g. PostgreSQL's `decode($1, 'hex')`.
+ */
+export type BytesExpressionBuilder = (
+  hexDigits: string,
+  column: Column,
+) => Expression<unknown>;
+
 export interface ApplyWriteTransformationsProps<C extends "insert" | "update"> {
+  /**
+   * Writes a bytes value (the Buffer JSON the cell editor stages, or a value
+   * as the grid received it) to a binary column. Parameters cross the BFF as
+   * JSON, so the bytes travel as hex text that the database decodes itself.
+   */
+  bytesExpression: BytesExpressionBuilder;
   columns: Table["columns"];
   context: C;
   values: C extends "update"
@@ -293,6 +316,7 @@ export function applyTransformations<C extends "insert" | "update">(
 }
 
 interface TransformValuesProps {
+  bytesExpression: BytesExpressionBuilder;
   columns: Table["columns"];
   context: "insert" | "update";
   supportsDefaultKeyword: boolean;
@@ -302,7 +326,8 @@ interface TransformValuesProps {
 function transformValues(
   props: TransformValuesProps,
 ): InsertObject<unknown, never> | UpdateObject<unknown, never> {
-  const { columns, context, supportsDefaultKeyword, values } = props;
+  const { bytesExpression, columns, context, supportsDefaultKeyword, values } =
+    props;
 
   // In an insert, `undefined` means the user never touched the cell. Such a
   // column is left out of the statement so the database decides: it applies
@@ -328,8 +353,10 @@ function transformValues(
     valueEntries.map(([key, value]) => [
       key,
       context === "insert"
-        ? transformInsertValue(value, columns[key]!)
-        : transformValue(value, columns[key]!, supportsDefaultKeyword),
+        ? transformInsertValue(value, columns[key]!, bytesExpression)
+        : transformValue(value, columns[key]!, supportsDefaultKeyword, {
+            bytesExpression,
+          }),
     ]),
   ) as InsertObject<unknown, never> | UpdateObject<unknown, never>;
 }
@@ -380,19 +407,26 @@ export function isUntouchedRow(row: Record<string, unknown>): boolean {
 function transformInsertValue(
   value: unknown,
   column: Column,
+  bytesExpression: BytesExpressionBuilder,
 ): ReturnType<typeof transformValue> {
   if (value === null) {
     return expressionBuilder().lit(null);
   }
 
-  return transformValue(value, column, true, { literalEmptyString: true });
+  return transformValue(value, column, true, {
+    bytesExpression,
+    literalEmptyString: true,
+  });
 }
 
 function transformValue(
   value: unknown,
   column: Column,
   supportsDefaultKeyword = true,
-  options: { literalEmptyString?: boolean } = {},
+  options: {
+    bytesExpression?: BytesExpressionBuilder;
+    literalEmptyString?: boolean;
+  } = {},
 ): Expression<any> {
   const { datatype, defaultValue, nullable } = column;
 
@@ -405,6 +439,17 @@ function transformValue(
 
     if ((value === "" || value === undefined) && defaultValue != null) {
       return supportsDefaultKeyword ? sql`default` : eb.lit(null);
+    }
+  }
+
+  // Bytes in a binary column are written as the bytes themselves. Without
+  // this, the Buffer JSON reached the database as an object parameter and
+  // was stored as the JSON's text, or rejected (PRS-1463).
+  if (options.bytesExpression && isBytesDataType(datatype)) {
+    const bytes = readBytes(value);
+
+    if (bytes != null) {
+      return options.bytesExpression(bytesToHexDigits(bytes), column);
     }
   }
 

@@ -3,6 +3,7 @@ import { isObjectType } from "remeda";
 
 import type { Column } from "../../../data/adapter";
 import { BooleanInput } from "./BooleanInput";
+import { editsAsBytes } from "./bytes-draft";
 import { ColumnTypeLabel } from "./ColumnTypeLabel";
 import { DateInput } from "./DateInput";
 import { EnumInput } from "./EnumInput";
@@ -140,6 +141,22 @@ function resolveInput(props: GetInputProps) {
   if (group === "numeric") {
     return (
       <NumericInput
+        column={column}
+        context={context}
+        initialDraft={initialDraft}
+        onNavigate={onNavigate}
+        onSubmit={onSubmit}
+        readonly={readonly}
+        showSaveAction={showSaveAction}
+        value={value}
+      />
+    );
+  }
+
+  if (editsAsBytes(column, value)) {
+    return (
+      <RawInput
+        bytes
         column={column}
         context={context}
         initialDraft={initialDraft}
