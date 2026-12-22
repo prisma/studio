@@ -19,7 +19,8 @@
  *
  * Over the Chrome DevTools Protocol:
  * - main-thread busy time (`Performance.getMetrics` TaskDuration and parts);
- * - bytes and number of data requests (fetch/XHR) and of other resources.
+ * - bytes and number of data requests (fetch/XHR, failed ones included) and
+ *   bytes of other resources.
  */
 import type { CDPSession, Page } from "playwright";
 
@@ -254,6 +255,7 @@ function installInPageProbe(selectors: ProbeSelectors): void {
       state.frames = [];
       state.interactions = [];
       state.longTasks = [];
+      pointerStart = null;
       wheelStart = null;
       recording += 1;
       const startedAt = performance.now();
@@ -407,7 +409,14 @@ export class Probe {
         probe.otherBytes += event.encodedDataLength;
       }
     });
+    // A request that failed or that the page cancelled was still sent, so a
+    // check for no data requests has to see it. It adds no bytes: this event
+    // doesn't say how many arrived.
     cdp.on("Network.loadingFailed", (event) => {
+      if (probe.inFlight.get(event.requestId)) {
+        probe.dataRequests += 1;
+      }
+
       probe.inFlight.delete(event.requestId);
     });
 
