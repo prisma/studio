@@ -21,6 +21,7 @@ files.
 | `bench/data` | The query benchmark: scenarios, measuring, EXPLAIN and the `pnpm bench:data` runner. |
 | `bench/compare` | `pnpm bench:compare`: compares a results file with a baseline (see CI reporting job). |
 | `bench/baselines` | The committed CI baseline of the query benchmark (see Updating the baseline). |
+| `bench/history` | Records CI runs in the benchmark history on the `bench-history` branch (see Benchmark history). |
 | `bench/package.json` | A private package for the heavy dependencies (see below). Never published. |
 | `bench/targets` | Where Studio runs during a browser benchmark: the target interface and the local production-build target (see Benchmark targets). |
 | `bench/ui` | The browser benchmark, `pnpm bench:ui`: the in-page probe, the scenarios, the UI budgets and the runner (see Browser benchmark). |
@@ -896,3 +897,165 @@ The browser benchmark was measured on 2026-12-17 in six runs of the same Studio 
 - These runs are the input for PRS-2017. That ticket proposes a 75 ms floor for those three metrics and 140 % and 7 ms for every other UI timing. That rule flags nothing between any two of these runs.
 
 For a failing gate: don't fail on CI timings with these runners. A gate could fail on plan changes, deterministic changes and failed or missing metrics, which didn't vary between runs. Comparing timings precisely needs fixed hardware, such as a runner with one CPU model, or a history of runs per CPU model.
+
+## Benchmark history
+
+CI artifacts expire after 90 days. To compare results over longer periods,
+`bench/history` records runs on `main` on the `bench-history` branch.
+
+### Store
+
+`bench-history` is an orphan branch: it shares no history with `main`.
+
+- `index.json` lists every run (see below).
+- `runs/<YYYY>/<MM>/<run id>-<attempt>/<suite>.json` holds each results
+  file exactly as the harness wrote it. The folder is the month the run was
+  recorded.
+- `README.md` says what the branch is.
+
+Read it at `https://raw.githubusercontent.com/prisma/studio/bench-history/<path>`
+(any origin may fetch it), or check the branch out.
+
+Why a branch: it needs no secret, because the workflow's own token can
+write to it. It is public, and every change to it is a commit. A separate
+repository or object storage would need a credential, the Actions cache
+expires after 7 days, and `main` only takes reviewed pull requests.
+
+### Index format v1
+
+```json
+{
+  "schemaVersion": 1,
+  "runs": [
+    {
+      "id": "50160215174-1",
+      "commit": "1582eaabd1e760c1f48be3a2c135d172dda7a092",
+      "committedAt": "2026-12-17T21:00:00.000Z",
+      "branch": "main",
+      "event": "schedule",
+      "result": "failure",
+      "reason": "The browser benchmark failed.",
+      "recordedAt": "2026-12-18T03:40:00.000Z",
+      "ciRun": "https://github.com/prisma/studio/actions/runs/50160215174/attempts/1",
+      "files": [
+        {
+          "suite": "data",
+          "schemaVersion": 1,
+          "path": "runs/2026/12/50160215174-1/data.json",
+          "bytes": 256729,
+          "startedAt": "2026-12-18T03:21:34.188Z",
+          "target": { "kind": "local", "label": "PostgreSQL 17.12 (...)" },
+          "scale": 0.01,
+          "environment": { "cpuModel": "AMD EPYC 9V45 96-Core Processor", "cpuCount": 4, "runner": "github_actions" }
+        }
+      ]
+    }
+  ]
+}
+```
+
+- The results files are the source of truth. The index only points at them
+  and copies the fields a reader needs to pick comparable runs, never a
+  metric. `schemaVersion` at the top is the index's version; in `files[]` it
+  is the file's results-format version.
+- `runs` are in the order they were recorded. `id` is unique. `event` is
+  `push`, `schedule` or `workflow_dispatch`.
+- `result` is the benchmark job's: `success`, `failure` or `cancelled`.
+  Otherwise `reason` says why in a sentence or two, and `files` may be
+  empty. A scenario that failed is a metric with `error` in its file.
+- `scale` is the datasets' common scale; their names, rows and seeds are in
+  the results file, as are the OS and memory. Timings from different
+  `environment.cpuModel` values are not comparable (see Tolerances measured
+  on CI), so group by it.
+- The text in `target` and `environment` comes from the results files and
+  is at most 200 characters. Show it as text, never as HTML.
+- Fields may be added. Removing or renaming one bumps `schemaVersion`.
+
+### Recording
+
+`node bench/history/cli.ts` (`bench/history/store.ts`) adds one run attempt
+to a checkout of the branch: it copies the run's results files and appends
+the run to `index.json`. It uses only Node's built-ins and two
+dependency-free files from `bench/core`.
+
+- It refuses, and writes nothing, when a results file:
+  - was measured on another commit or with local changes;
+  - wasn't written on CI;
+  - isn't formatted exactly as the harness writes results files (indented
+    JSON and a newline);
+  - doesn't say it is results format v1, lacks `datasets`, `config` or
+    `metrics`, or has an invalid environment, target, start time or dataset
+    scale;
+  - is over 1 MB;
+  - is a link or a folder;
+  - looks like it contains a credential: anything, in a key or a value,
+    that `redactDeep()` in `bench/core/redact.ts` would change when it
+    knows no password. That is the shapes of other credentials listed
+    under Secrets, and the values of secret-named keys.
+- These checks cover what the index copies and the file's overall shape,
+  not the whole results schema: the harness validates each file against
+  the schema, and refuses to write one that still contains the database's
+  password, before it writes it (see Secrets). Recording uses neither,
+  because the validator is a dependency and the password isn't known to
+  the record job.
+- It refuses a run whose credentials check failed but that has results
+  files.
+- It never replaces a file the store already holds. It writes the new
+  `index.json` beside the old one and then renames it over it, so the
+  index is always whole. It never writes through a file or link already
+  in the place of a file it creates. If recording fails partway, it
+  removes the files and folders it created, as far as it can. It then
+  exits with an error: don't commit that checkout.
+- Its errors are one line of fixed text, plus the name of a results file
+  it refuses (names are checked first). They never quote a file's
+  contents or an argument.
+- Recording a run attempt again changes nothing.
+
+### Size budget
+
+Measured from three CI runs at scale 0.01 in December 2026:
+- a run's data and ui files are 0.33 MB together (0.26 MB and 0.07 MB);
+- git compresses the first run to 29 KB and each later one to about 13 KB,
+  because each file is close to the one before;
+- `index.json` grows by about 1.6 KB a run.
+
+At about six runs a day, the branch adds about 28 MB a year to a clone of
+the repository; CI checkouts fetch one branch and don't grow. Results files over 1 MB are refused. The budget is
+1.5 GB of results files (about 60 MB compressed, two years at that rate).
+Above it, recording prints a warning, and the history should be pruned.
+
+### Backfill and prune
+
+To backfill a run of the `bench` workflow on `main` that wasn't recorded
+(artifacts are kept 90 days), check its provenance as in Updating the
+baseline: `headBranch` must be `main`, and `event` `push`, `schedule` or
+`workflow_dispatch`, which a fork can't create. Then record it in a checkout
+of the branch. `recordedAt` is the time you record it.
+
+```bash
+gh run view <run-id> -R prisma/studio --json event,headBranch,headSha
+gh api repos/prisma/studio/actions/runs/<run-id>/artifacts --jq '.artifacts[].name'
+gh run view <run-id> -R prisma/studio --json jobs --jq '.jobs[] | select(.name == "bench (report only)") | .conclusion, (.steps[] | "\(.name): \(.conclusion)")'
+gh run download <run-id> -R prisma/studio --name bench-results-main-<run-id>-<attempt> --dir artifact
+git clone --single-branch --branch bench-history https://github.com/prisma/studio.git store
+node bench/history/cli.ts --store store --results artifact/bench-results \
+  --repository prisma/studio --run-id <run-id> --run-attempt <attempt> \
+  --commit <headSha> --committed-at "$(git show -s --format=%cI <headSha>)" \
+  --branch main --event <event> --result <bench job conclusion>
+```
+
+`<attempt>` is the one in the artifact's name: after "Re-run failed jobs",
+the results keep the attempt of the bench job that produced them. Take the
+result from the bench job, not the whole run. For a run that didn't
+succeed, also pass `--outcome` for `tests`, `data`, `ui` and `credentials`
+(for example `--outcome data=failure`), from the bench job's steps: the
+real-server tests, the data benchmark, the browser benchmark and the
+credentials check. The index then says why.
+
+Then commit in `store` with `[skip ci]` in the message, so the push starts
+none of the workflows that run on every push, and push to `bench-history`.
+
+To prune, delete old run folders and their entries in `index.json` in one
+commit, also with `[skip ci]`. That keeps them in git history, so clones
+still carry them. To shrink clones too, a maintainer replaces the branch
+with a single orphan commit of the files that remain and force-pushes it.
