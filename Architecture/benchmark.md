@@ -177,7 +177,9 @@ printed errors:
   (`password=`, `PGPASSWORD=`, `GITHUB_TOKEN:`, `"dbPassword": "..."`) and
   bearer tokens. A quoted assignment value runs to its closing quote, past
   escaped quotes and line breaks escaped with a backslash; an unquoted one
-  ends at the next space, `&`, `;`, `,` or quote. `redactDeep()` also replaces the values of keys such as
+  ends at the next space, `&`, `;`, `,` or quote. Text attached to a quoted
+  value, such as `::text`, goes with it, so redacting twice changes nothing
+  more. `redactDeep()` also replaces the values of keys such as
   `password`, `accessToken` or `serviceRoleKey`.
 - Both also remove common credential formats (`CREDENTIAL_FORMAT` in
   `bench/core/redact.ts`), and the values of environment variables whose

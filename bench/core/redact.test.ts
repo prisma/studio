@@ -336,6 +336,8 @@ describe("redacting twice", () => {
     `postgres://ann:${SAMPLE_CREDENTIALS["a Slack cookie"]}@db.example.com/app`,
     "token: abc123/long/value, password=abc123/long/value;x",
     '{"token": "abc123/long/value", "note": "abc123/long/value"}',
+    "Filter: (password = 'abc123'::text)",
+    'invalid option (token="abc123").',
   ])("changes nothing more in %s", (text) => {
     vi.stubEnv("SERVICE_TOKEN", "abc123/long/value");
     const once = redactSecrets(text);

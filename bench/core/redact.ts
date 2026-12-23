@@ -109,12 +109,18 @@ function createRedactor(
   };
 }
 
+/**
+ * Repeats until nothing changes, because `bench/history` refuses a file that
+ * redacting again would change.
+ */
 function redactShapes(text: string): string {
-  return text
+  const redacted = text
     .replace(URL_USERINFO, `$1${REDACTED}@`)
     .replace(JSON_SECRET_FIELD, `$1"${REDACTED}"`)
     .replace(SECRET_ASSIGNMENT, `$1$2${REDACTED}`)
     .replace(BEARER, `$1 ${REDACTED}`);
+
+  return redacted === text ? text : redactShapes(redacted);
 }
 
 function replaceAll(text: string, secrets: readonly string[]): string {
