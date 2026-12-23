@@ -63,11 +63,13 @@ export function isDemoStrictModeRequested(search: string): boolean {
 export function resolveDemoAiEnabled(args: {
   anthropicApiKey?: string;
   envValue?: string;
+  liteLLMConfigured?: boolean;
   orcaRouterApiKey?: string;
 }): boolean {
   const hasConfiguredProvider =
     (args.anthropicApiKey?.trim().length ?? 0) > 0 ||
-    (args.orcaRouterApiKey?.trim().length ?? 0) > 0;
+    (args.orcaRouterApiKey?.trim().length ?? 0) > 0 ||
+    args.liteLLMConfigured === true;
 
   if (!hasConfiguredProvider) {
     return false;
