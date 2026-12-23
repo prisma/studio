@@ -177,16 +177,23 @@ printed errors:
   (`password=`, `PGPASSWORD=`, `GITHUB_TOKEN:`, `"dbPassword": "..."`) and
   bearer tokens. A quoted assignment value runs to its closing quote, past
   escaped quotes and line breaks escaped with a backslash; an unquoted one
-  ends at the next space, `&`, `;`, `,` or quote. `redactDeep()` also replaces the values of keys such as
+  ends at the next space, `&`, `;`, `,` or quote. Text attached to a quoted
+  value, such as `::text`, goes with it, so redacting twice changes nothing
+  more. `redactDeep()` also replaces the values of keys such as
   `password`, `accessToken` or `serviceRoleKey`.
+- Both also remove common credential formats (`CREDENTIAL_FORMAT` in
+  `bench/core/redact.ts`), and the values of environment variables whose
+  names end in a secret word, as written or as `encodeURIComponent()`
+  encodes them. Values shorter than 12 characters stay, because they would
+  also match ordinary text, and so do `PWD` and `OLDPWD`, which are folders.
 - Because the known password is matched anywhere, a database the harness did
   not start needs a password of at least 12 characters. A short one, such
   as `postgres`, would also match ordinary text such as field names, and
   corrupt the results.
 - `writeResults()` redacts the whole results object, validates it, and
-  refuses to write if the known password is still present anywhere, keys
-  included, as written or as JSON escapes it. Its validation errors are
-  redacted too.
+  refuses to write if the known password, one of those environment values
+  or a common credential format is still present anywhere, keys included,
+  as written or as JSON escapes it. Its validation errors are redacted too.
 - Other credentials are only caught in the shapes above. Don't put them in
   labels or details.
 
@@ -1113,12 +1120,13 @@ dependency-free files from `bench/core`.
   - is a link or a folder;
   - looks like it contains a credential: anything, in a key or a value,
     that `redactDeep()` in `bench/core/redact.ts` would change when it
-    knows no password. That is the shapes of other credentials listed
-    under Secrets, and the values of secret-named keys.
+    knows no password. That is the other credentials listed under Secrets,
+    including the values of secret-named environment variables in the
+    recording job, and the values of secret-named keys.
 - These checks cover what the index copies and the file's overall shape,
   not the whole results schema: the harness validates each file against
-  the schema, and refuses to write one that still contains the database's
-  password, before it writes it (see Secrets). Recording uses neither,
+  the schema, and refuses to write one that still contains a credential it
+  recognizes, before it writes it (see Secrets). Recording uses neither,
   because the validator is a dependency and the password isn't known to
   the record job.
 - It refuses a run whose credentials check failed but that has results

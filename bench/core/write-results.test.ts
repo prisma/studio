@@ -2,9 +2,10 @@ import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { REDACTED } from "./redact";
+import { SAMPLE_CREDENTIALS } from "./sample-credentials";
 import { createSampleResults } from "./sample-results";
 import { toFileTimestamp, writeResults } from "./write-results";
 
@@ -12,10 +13,13 @@ describe("writeResults", () => {
   let directory: string;
 
   beforeEach(async () => {
+    // Only the variables a test sets, not this machine's.
+    for (const name of Object.keys(process.env)) vi.stubEnv(name, undefined);
     directory = await mkdtemp(path.join(os.tmpdir(), "studio-bench-test-"));
   });
 
   afterEach(async () => {
+    vi.unstubAllEnvs();
     await rm(directory, { force: true, recursive: true });
   });
 
@@ -107,6 +111,49 @@ describe("writeResults", () => {
       ),
     ).rejects.toThrow(/still contains a credential/);
     expect(await readdir(directory)).toEqual([]);
+  });
+
+  describe.each([
+    ...Object.entries(SAMPLE_CREDENTIALS),
+    ["an environment variable's value", "abc123-long-value"],
+  ])("with %s", (_, credential) => {
+    beforeEach(() => {
+      vi.stubEnv("SERVICE_TOKEN", "abc123-long-value");
+    });
+
+    it("redacts it in labels and errors", async () => {
+      const sample = createSampleResults();
+      const filePath = await writeResults(
+        {
+          ...sample,
+          target: { kind: "local", label: `PostgreSQL ${credential}` },
+          metrics: [{ ...sample.metrics[0]!, error: `bad ${credential}` }],
+        },
+        { directory, secrets: [] },
+      );
+      const written = await readFile(filePath, "utf8");
+
+      expect(written).not.toContain(credential);
+      expect(JSON.parse(written)).toMatchObject({
+        target: { label: `PostgreSQL ${REDACTED}` },
+        metrics: [{ error: `bad ${REDACTED}` }],
+      });
+    });
+
+    it("refuses to write it as a key", async () => {
+      const sample = createSampleResults();
+
+      await expect(
+        writeResults(
+          {
+            ...sample,
+            metrics: [{ ...sample.metrics[0]!, details: { [credential]: 1 } }],
+          },
+          { directory, secrets: [] },
+        ),
+      ).rejects.toThrow(/still contains a credential/);
+      expect(await readdir(directory)).toEqual([]);
+    });
   });
 
   it("keeps a known secret out of the error when the results do not match the format", async () => {

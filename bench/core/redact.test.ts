@@ -1,4 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   assertNoKnownSecrets,
@@ -7,6 +9,16 @@ import {
   REDACTED,
   redactSecrets,
 } from "./redact";
+import { SAMPLE_CREDENTIALS } from "./sample-credentials";
+
+// Only the variables a test sets, not this machine's.
+beforeEach(() => {
+  for (const name of Object.keys(process.env)) vi.stubEnv(name, undefined);
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
 describe("redactSecrets", () => {
   it("removes the user and password from connection URLs", () => {
@@ -112,6 +124,9 @@ describe("redactSecrets", () => {
     expect(redactSecrets("error near Xy7_secret in log", ["Xy7_secret"])).toBe(
       `error near ${REDACTED} in log`,
     );
+    expect(redactSecrets("password=ab&cd-known", ["ab&cd-known"])).toBe(
+      `password=${REDACTED}`,
+    );
   });
 
   it("leaves text without secrets unchanged", () => {
@@ -186,5 +201,162 @@ describe("getConnectionSecrets", () => {
   it("returns nothing for URLs without a password or invalid input", () => {
     expect(getConnectionSecrets("postgres://host/db")).toEqual([]);
     expect(getConnectionSecrets("not a url")).toEqual([]);
+  });
+});
+
+describe("common credential formats", () => {
+  it.each(Object.entries(SAMPLE_CREDENTIALS))("removes %s", (_, value) => {
+    expect(redactSecrets(`request with ${value} failed`)).toBe(
+      `request with ${REDACTED} failed`,
+    );
+    expect(redactSecrets(`https://example.com/?q=${value}&page=2`)).toBe(
+      `https://example.com/?q=${REDACTED}&page=2`,
+    );
+    for (const before of ["\n", "\u001b[31m", "%3d"]) {
+      const error = `failed ${before}${value}`;
+
+      expect(redactSecrets(error)).toBe(`failed ${before}${REDACTED}`);
+      expect(redactSecrets(JSON.stringify({ error }))).toBe(
+        JSON.stringify({ error: `failed ${before}${REDACTED}` }),
+      );
+    }
+    expect(redactDeep({ labels: [value] })).toEqual({ labels: [REDACTED] });
+    expect(() => assertNoKnownSecrets(`{"${value}": 1}`, [])).toThrow(
+      /still contains a credential/,
+    );
+  });
+
+  it.each([
+    "task_test_20261215T213014Z",
+    "risk_live_subscriptions",
+    "highs_and_lows_per_minute_and_hour",
+    "region ASIA, nation CHINA",
+    "nginxapp-1-deployment-abc",
+    "github_pat_ and eyJ are prefixes",
+  ])("leaves ordinary text alone: %s", (text) => {
+    expect(redactSecrets(text)).toBe(text);
+    expect(() => assertNoKnownSecrets(text, [])).not.toThrow();
+  });
+
+  it.each(["eyJ", "eyJ-", "eyJ.", "ghs_1", "sk_live_", "xoxb-"])(
+    "takes linear time on a long run of %s",
+    (part) => {
+      const text = part.repeat(100_000);
+      const started = performance.now();
+
+      redactSecrets(text);
+      expect(performance.now() - started).toBeLessThan(1_000);
+    },
+  );
+});
+
+describe("environment variables", () => {
+  // As short as a value that is replaced can be.
+  const value = "abc123-value";
+
+  it.each([
+    "SERVICE_TOKEN",
+    "CLIENT_SECRET",
+    "PGPASSWORD",
+    "DB_PWD",
+    "SERVICE_API_KEY",
+    "service_access_key",
+  ])("removes the value of %s", (name) => {
+    vi.stubEnv(name, ` ${value}\n`);
+
+    expect(redactSecrets(`rejected ${value}.`)).toBe(`rejected ${REDACTED}.`);
+    expect(redactDeep({ labels: [value] })).toEqual({ labels: [REDACTED] });
+    expect(() => assertNoKnownSecrets(`{"${value}": 1}`, [])).toThrow(
+      /still contains a credential/,
+    );
+  });
+
+  it.each([
+    ["PWD", "/home/ann/studio"],
+    ["OLDPWD", "/home/ann/studio"],
+    ["SERVICE_TOKEN_NAME", "main-token-name"],
+    ["SERVICE_TOKEN", "postgres-17"],
+    ["SERVICE_TOKEN", ""],
+  ])("leaves text that matches %s=%s alone", (name, ordinary) => {
+    vi.stubEnv(name, ordinary);
+    const text = `{"${ordinary}": "opened ${ordinary}"}`;
+
+    expect(redactSecrets(text)).toBe(text);
+    expect(() => assertNoKnownSecrets(text, [])).not.toThrow();
+  });
+
+  it("removes all of the longest value when one contains another", () => {
+    vi.stubEnv("A_TOKEN", value);
+    vi.stubEnv("B_TOKEN", `${value}-and-more`);
+
+    expect(redactSecrets(`rejected ${value}-and-more`)).toBe(
+      `rejected ${REDACTED}`,
+    );
+    expect(
+      redactSecrets(`rejected ${value}-and-more`, [value.slice(0, 6)]),
+    ).toBe(`rejected ${REDACTED}`);
+  });
+
+  it.each([
+    ["a bearer token that starts with it", value, `Bearer ${value}.hidden==`],
+    ["what follows it as a name", "github_token", "github_token=hidden-value"],
+    [
+      "a JSON field it names",
+      "dev_db_password",
+      '{"dev_db_password": "hidden"}',
+    ],
+    ["a longer header", "Bearer abcdefgh", "Bearer abcdefgh.hidden"],
+    ["a value with separators", "a|b&c,d'hidden", "password=a|b&c,d'hidden"],
+    ["a bearer token with a bar", "12|hidden-value", "Bearer 12|hidden-value"],
+    ["what follows it", "ab,cdefghijk", "TOKEN: ab,cdefghijk.Bearer hidden"],
+    [
+      "a URL, also right after other text",
+      "https://u:p@example.com/hidden",
+      "https://u:p@example.com/hidden 1.https://u:p@example.com/hidden",
+    ],
+    [
+      "a URL's password with separators",
+      "a!b@c#d-hidden",
+      "postgres://ann:a!b@c#d-hidden@db.example.com/app",
+    ],
+    ["settings", "user=hidden@db password=a", "user=hidden@db password=a"],
+    ["its percent-encoded form", "abc+hidden/value", "q=abc%2Bhidden%2Fvalue"],
+  ])("removes %s", (_, secret, text) => {
+    vi.stubEnv("SERVICE_TOKEN", secret);
+
+    expect(redactSecrets(text)).not.toContain("hidden");
+  });
+});
+
+describe("redacting twice", () => {
+  it.each([
+    "rejected Bearer dG9rZW4tdmFsdWU=.",
+    "rejected Bearer abc123/long/value.more=.",
+    "postgres://ann:abc123/long/value@db.example.com/app",
+    `postgres://ann:${SAMPLE_CREDENTIALS["a Slack cookie"]}@db.example.com/app`,
+    "token: abc123/long/value, password=abc123/long/value;x",
+    '{"token": "abc123/long/value", "note": "abc123/long/value"}',
+    "Filter: (password = 'abc123'::text)",
+    'invalid option (token="abc123").',
+  ])("changes nothing more in %s", (text) => {
+    vi.stubEnv("SERVICE_TOKEN", "abc123/long/value");
+    const once = redactSecrets(text);
+
+    expect(once).not.toMatch(/abc123|dG9r|xoxd/);
+    expect(redactSecrets(once)).toBe(once);
+  });
+});
+
+describe("real results files", () => {
+  it.each([
+    ["bench:data", "../baselines/data.json"],
+    ["bench:ui", "./fixtures/ui-results.json"],
+  ])("leaves a file %s wrote unchanged", (_, file) => {
+    const json = readFileSync(new URL(file, import.meta.url), "utf8");
+    const results: unknown = JSON.parse(json);
+
+    expect(redactDeep(results)).toEqual(results);
+    expect(redactSecrets(json)).toBe(json);
+    expect(() => assertNoKnownSecrets(json, [])).not.toThrow();
   });
 });
