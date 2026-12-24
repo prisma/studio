@@ -1,4 +1,4 @@
-import { gzipSync } from "node:zlib";
+import { gzip } from "node:zlib";
 
 /**
  * The dev bundle is unminified with an inline source map (about 35 MB), so
@@ -10,35 +10,45 @@ export function acceptsGzip(acceptEncoding: string | null): boolean {
     return false;
   }
 
-  return acceptEncoding.split(",").some((entry) => {
+  let gzipQuality: number | null = null;
+  let wildcardQuality: number | null = null;
+
+  for (const entry of acceptEncoding.split(",")) {
     const [name = "", ...params] = entry.split(";");
     const coding = name.trim().toLowerCase();
-
-    if (coding !== "gzip" && coding !== "*") {
-      return false;
-    }
-
-    const quality = params
+    const qualityParam = params
       .map((param) => param.trim().toLowerCase())
       .find((param) => param.startsWith("q="));
+    const quality =
+      qualityParam === undefined ? 1 : Number(qualityParam.slice(2));
 
-    return quality === undefined || Number(quality.slice(2)) > 0;
-  });
+    if (coding === "gzip") {
+      gzipQuality = quality;
+    } else if (coding === "*") {
+      wildcardQuality = quality;
+    }
+  }
+
+  // An explicit gzip entry wins over the wildcard. NaN counts as refused.
+  const quality = gzipQuality ?? wildcardQuality;
+
+  return quality !== null && quality > 0;
 }
 
 /**
- * Answers with the asset gzipped when the browser accepts it. The gzip bytes
- * are kept until the asset text changes, so each build is compressed once.
+ * Answers with the asset gzipped when the browser accepts it. Compression runs
+ * off the main thread so it never stalls other requests, and the result is
+ * shared until the asset text changes, so each build is compressed once.
  */
 export function createTextAssetResponder() {
   let source: string | null = null;
-  let compressed: Uint8Array<ArrayBuffer> | null = null;
+  let compressed: Promise<Uint8Array<ArrayBuffer>> | null = null;
 
-  return (
+  return async (
     request: Request,
     body: string,
     headers: Record<string, string>,
-  ): Response => {
+  ): Promise<Response> => {
     if (!acceptsGzip(request.headers.get("Accept-Encoding"))) {
       return new Response(body, {
         headers: { ...headers, Vary: "Accept-Encoding" },
@@ -46,11 +56,19 @@ export function createTextAssetResponder() {
     }
 
     if (compressed === null || source !== body) {
-      compressed = gzipSync(body);
       source = body;
+      compressed = new Promise((resolve, reject) => {
+        gzip(body, (error, result) => {
+          if (error) {
+            reject(error);
+          } else {
+            resolve(new Uint8Array(result));
+          }
+        });
+      });
     }
 
-    return new Response(compressed, {
+    return new Response(await compressed, {
       headers: {
         ...headers,
         "Content-Encoding": "gzip",

@@ -573,7 +573,7 @@ async function handleRequest(
   }
 
   if (url.pathname === "/app.css") {
-    return respondWithAppStyles(request, appStyles, {
+    return await respondWithAppStyles(request, appStyles, {
       "Cache-Control": CACHE_CONTROL_STATIC,
       "Content-Type": "text/css; charset=utf-8",
     });
@@ -590,7 +590,7 @@ async function handleRequest(
       });
     }
 
-    return respondWithAppScript(request, appScript, {
+    return await respondWithAppScript(request, appScript, {
       "Cache-Control": CACHE_CONTROL_STATIC,
       "Content-Type": "application/javascript; charset=utf-8",
     });

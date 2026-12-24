@@ -20,6 +20,9 @@ describe("acceptsGzip", () => {
     expect(acceptsGzip("gzip;q=0")).toBe(false);
     expect(acceptsGzip("gzip;q=0.0, br")).toBe(false);
     expect(acceptsGzip("*;q=0")).toBe(false);
+    expect(acceptsGzip("gzip;q=0, *")).toBe(false);
+    expect(acceptsGzip("*, gzip;q=0")).toBe(false);
+    expect(acceptsGzip("gzip;q=abc")).toBe(false);
   });
 });
 
@@ -39,7 +42,7 @@ describe("createTextAssetResponder", () => {
     const respond = createTextAssetResponder();
     const body = "console.log('studio');\n".repeat(10_000);
 
-    const response = respond(request("gzip, br"), body, headers);
+    const response = await respond(request("gzip, br"), body, headers);
     const bytes = new Uint8Array(await response.arrayBuffer());
 
     expect(response.headers.get("Content-Encoding")).toBe("gzip");
@@ -54,7 +57,7 @@ describe("createTextAssetResponder", () => {
     const respond = createTextAssetResponder();
     const body = "body { margin: 0 }";
 
-    const response = respond(request(), body, headers);
+    const response = await respond(request(), body, headers);
 
     expect(response.headers.get("Content-Encoding")).toBeNull();
     expect(response.headers.get("Vary")).toBe("Accept-Encoding");
@@ -64,10 +67,31 @@ describe("createTextAssetResponder", () => {
   it("compresses again after the asset is rebuilt", async () => {
     const respond = createTextAssetResponder();
 
-    await respond(request("gzip"), "first build", headers).arrayBuffer();
-    const response = respond(request("gzip"), "second build", headers);
+    await (
+      await respond(request("gzip"), "first build", headers)
+    ).arrayBuffer();
+    const response = await respond(request("gzip"), "second build", headers);
     const bytes = new Uint8Array(await response.arrayBuffer());
 
     expect(gunzipSync(bytes).toString("utf8")).toBe("second build");
+  });
+
+  it("answers requests that arrive together from one compression", async () => {
+    const respond = createTextAssetResponder();
+    const body = "shared build\n".repeat(1_000);
+
+    const responses = await Promise.all([
+      respond(request("gzip"), body, headers),
+      respond(request("gzip"), body, headers),
+    ]);
+    const decoded = await Promise.all(
+      responses.map(async (response) =>
+        gunzipSync(new Uint8Array(await response.arrayBuffer())).toString(
+          "utf8",
+        ),
+      ),
+    );
+
+    expect(decoded).toEqual([body, body]);
   });
 });
