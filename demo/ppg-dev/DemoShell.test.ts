@@ -178,6 +178,7 @@ describe("DemoApp", () => {
     });
 
     expect(container.textContent).toContain("Studio + ppg demo");
+    expect(container.textContent).toContain("Test");
     expect(container.textContent).not.toContain("seeded");
     expect(studioMock.mock.calls.at(-1)?.[0]).toEqual(
       expect.objectContaining({

@@ -164,6 +164,7 @@ export function DemoApp(props: {
           {seededAt ? (
             <span>seeded {new Date(seededAt).toLocaleString()}</span>
           ) : null}
+          <span>Test</span>
         </div>
         <div style={{ alignItems: "center", display: "flex", gap: "10px" }}>
           <code style={{ opacity: 0.72 }}>boot: {bootId.slice(0, 8)}</code>
