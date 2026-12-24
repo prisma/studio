@@ -16,6 +16,7 @@ import {
 import type { Query } from "../../data/query";
 import pkg from "../../package.json" with { type: "json" };
 import { AnthropicOutputLimitError, runAnthropicLlmRequest } from "./anthropic";
+import { createTextAssetResponder } from "./compression";
 import {
   buildDemoConfig,
   resolveDemoAiEnabled,
@@ -196,6 +197,8 @@ let appStyles = "";
 let builtAssets = new Map<string, BuiltAsset>();
 let assetVersion = 0;
 let assetError: string | null = null;
+const respondWithAppScript = createTextAssetResponder();
+const respondWithAppStyles = createTextAssetResponder();
 
 let isBuilding = false;
 let isBuildQueued = false;
@@ -570,11 +573,9 @@ async function handleRequest(
   }
 
   if (url.pathname === "/app.css") {
-    return new Response(appStyles, {
-      headers: {
-        "Cache-Control": CACHE_CONTROL_STATIC,
-        "Content-Type": "text/css; charset=utf-8",
-      },
+    return respondWithAppStyles(request, appStyles, {
+      "Cache-Control": CACHE_CONTROL_STATIC,
+      "Content-Type": "text/css; charset=utf-8",
     });
   }
 
@@ -589,11 +590,9 @@ async function handleRequest(
       });
     }
 
-    return new Response(appScript, {
-      headers: {
-        "Cache-Control": CACHE_CONTROL_STATIC,
-        "Content-Type": "application/javascript; charset=utf-8",
-      },
+    return respondWithAppScript(request, appScript, {
+      "Cache-Control": CACHE_CONTROL_STATIC,
+      "Content-Type": "application/javascript; charset=utf-8",
     });
   }
 
