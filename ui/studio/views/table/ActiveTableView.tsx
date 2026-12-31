@@ -27,7 +27,6 @@ import { toast } from "sonner";
 import type { Adapter, Column, FilterGroup } from "../../../../data/adapter";
 import { createSqlEditorSchemaFromIntrospection } from "../../../../data/sql-editor-schema";
 import type { BigIntString, NumericString } from "../../../../data/type-utils";
-import { coerceToValue } from "../../../../lib/conversionUtils";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -129,6 +128,10 @@ import {
   InlineTableFilterAddButton,
   InlineTableFiltersHeaderRow,
 } from "./InlineTableFilters";
+import {
+  getPastedCellValue,
+  getRefusedBytesPasteMessage,
+} from "./paste-cell-value";
 import { getSaveConfirmationPrompt } from "./save-confirmation";
 import {
   upsertStagedCellUpdate,
@@ -1477,6 +1480,9 @@ export function ActiveTableView(_props: ViewProps) {
       string,
       { row: Record<string, unknown>; changes: Record<string, unknown> }
     >();
+    // Binary cells refuse text that isn't `\x` hex (PRS-2090). The rest of
+    // the paste still applies, the way a read-only cell is skipped.
+    const refusedCountByColumn = new Map<string, number>();
 
     for (const change of changes) {
       const { row } = change;
@@ -1486,19 +1492,38 @@ export function ActiveTableView(_props: ViewProps) {
         continue;
       }
 
+      const pasted = getPastedCellValue({
+        column,
+        currentValue: row[column.name],
+        text: change.value,
+      });
+
+      if (!pasted.accepted) {
+        refusedCountByColumn.set(
+          column.name,
+          (refusedCountByColumn.get(column.name) ?? 0) + 1,
+        );
+        continue;
+      }
+
       const rowId = String(row.__ps_rowid);
       const existing = rowChangesById.get(rowId);
-      const coerced = coerceToValue(column, "=", change.value);
 
       if (!existing) {
         rowChangesById.set(rowId, {
           row,
-          changes: { [column.name]: coerced },
+          changes: { [column.name]: pasted.value },
         });
         continue;
       }
 
-      existing.changes[column.name] = coerced;
+      existing.changes[column.name] = pasted.value;
+    }
+
+    const refusedMessage = getRefusedBytesPasteMessage(refusedCountByColumn);
+
+    if (refusedMessage) {
+      toast.error(refusedMessage);
     }
 
     if (rowChangesById.size === 0) {
