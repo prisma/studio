@@ -27,7 +27,6 @@ import { toast } from "sonner";
 import type { Adapter, Column, FilterGroup } from "../../../../data/adapter";
 import { createSqlEditorSchemaFromIntrospection } from "../../../../data/sql-editor-schema";
 import type { BigIntString, NumericString } from "../../../../data/type-utils";
-import { coerceToValue } from "../../../../lib/conversionUtils";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -129,8 +128,10 @@ import {
   InlineTableFilterAddButton,
   InlineTableFiltersHeaderRow,
 } from "./InlineTableFilters";
+import { getPastedCellValue, getPasteToast } from "./paste-cell-value";
 import { getSaveConfirmationPrompt } from "./save-confirmation";
 import {
+  isSameCellValue,
   upsertStagedCellUpdate,
   upsertStagedRowUpdates,
 } from "./staged-updates";
@@ -1477,6 +1478,12 @@ export function ActiveTableView(_props: ViewProps) {
       string,
       { row: Record<string, unknown>; changes: Record<string, unknown> }
     >();
+    // Binary cells refuse text that isn't `\x` hex (PRS-2090). The rest of
+    // the paste still applies, the way a read-only cell is skipped.
+    const refusedCountByColumn = new Map<string, number>();
+    // A pasted value equal to the stored one is not staged (see
+    // upsertStagedCellUpdate), so only rows with a real change are counted.
+    const changedRowIds = new Set<string>();
 
     for (const change of changes) {
       const { row } = change;
@@ -1486,36 +1493,64 @@ export function ActiveTableView(_props: ViewProps) {
         continue;
       }
 
+      const pasted = getPastedCellValue({
+        column,
+        currentValue: row[column.name],
+        text: change.value,
+      });
+
+      if (!pasted.accepted) {
+        refusedCountByColumn.set(
+          column.name,
+          (refusedCountByColumn.get(column.name) ?? 0) + 1,
+        );
+        continue;
+      }
+
       const rowId = String(row.__ps_rowid);
       const existing = rowChangesById.get(rowId);
-      const coerced = coerceToValue(column, "=", change.value);
+
+      if (!isSameCellValue(row[column.name], pasted.value, column)) {
+        changedRowIds.add(rowId);
+      }
 
       if (!existing) {
         rowChangesById.set(rowId, {
           row,
-          changes: { [column.name]: coerced },
+          changes: { [column.name]: pasted.value },
         });
         continue;
       }
 
-      existing.changes[column.name] = coerced;
+      existing.changes[column.name] = pasted.value;
     }
 
-    if (rowChangesById.size === 0) {
-      return;
+    if (rowChangesById.size > 0) {
+      setStagedUpdates((previous) =>
+        upsertStagedRowUpdates(
+          previous,
+          [...rowChangesById.values()],
+          activeTable.columns,
+        ),
+      );
     }
 
-    setStagedUpdates((previous) =>
-      upsertStagedRowUpdates(
-        previous,
-        [...rowChangesById.values()],
-        activeTable.columns,
-      ),
-    );
+    // One toast per paste, so a refusal is never covered (PRS-2577).
+    const pasteToast = getPasteToast({
+      refusedCountByColumn,
+      stagedRowCount: changedRowIds.size,
+    });
 
-    toast.success(
-      `Bulk paste staged for ${rowChangesById.size} row${rowChangesById.size === 1 ? "" : "s"}`,
-    );
+    if (pasteToast?.kind === "error") {
+      toast.error(
+        pasteToast.message,
+        pasteToast.description
+          ? { description: pasteToast.description }
+          : undefined,
+      );
+    } else if (pasteToast) {
+      toast.success(pasteToast.message);
+    }
   }
 
   // real column definitions that correspond to database columns
