@@ -15,10 +15,12 @@ import {
 } from "../../data/llm";
 import type { Query } from "../../data/query";
 import pkg from "../../package.json" with { type: "json" };
+import { AiApiOutputLimitError, runAiApiLlmRequest } from "./aiapi-network";
 import { AnthropicOutputLimitError, runAnthropicLlmRequest } from "./anthropic";
 import {
   buildDemoConfig,
   resolveDemoAiEnabled,
+  resolveDemoAiProvider,
   resolveDemoDatabaseLabel,
   resolveDemoDocumentTitle,
 } from "./config";
@@ -132,7 +134,9 @@ const DOCUMENT_TITLE_ENABLED = resolveDemoDocumentTitle(
 );
 const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY ?? "";
 const ORCAROUTER_API_KEY = process.env.ORCAROUTER_API_KEY ?? "";
+const AIAPI_NETWORK_API_KEY = process.env.AIAPI_NETWORK_API_KEY ?? "";
 const AI_ENABLED = resolveDemoAiEnabled({
+  aiApiNetworkApiKey: AIAPI_NETWORK_API_KEY,
   anthropicApiKey: ANTHROPIC_API_KEY,
   envValue:
     process.env.STUDIO_DEMO_AI_ENABLED ??
@@ -845,30 +849,35 @@ async function handleAiRequest(request: Request): Promise<Response> {
   }
 
   try {
-    // When an OrcaRouter key is configured, the demo routes Studio's shared
-    // llm hook through OrcaRouter's OpenAI-compatible endpoint; otherwise it
-    // falls back to the Anthropic Messages API.
+    // OrcaRouter wins when its key is configured, then the Anthropic Messages
+    // API. AI API (aiapi.network) is used only when its key is the only one.
+    const provider = resolveDemoAiProvider({
+      aiApiNetworkApiKey: AIAPI_NETWORK_API_KEY,
+      anthropicApiKey: ANTHROPIC_API_KEY,
+      orcaRouterApiKey: ORCAROUTER_API_KEY,
+    });
+    const llmRequest = { prompt, task };
     const text =
-      ORCAROUTER_API_KEY.trim().length > 0
+      provider === "orcarouter"
         ? await runOrcaRouterLlmRequest({
             apiKey: ORCAROUTER_API_KEY,
-            request: {
-              prompt,
-              task,
-            },
+            request: llmRequest,
           })
-        : await runAnthropicLlmRequest({
-            apiKey: ANTHROPIC_API_KEY,
-            request: {
-              prompt,
-              task,
-            },
-          });
+        : provider === "aiapi-network"
+          ? await runAiApiLlmRequest({
+              apiKey: AIAPI_NETWORK_API_KEY,
+              request: llmRequest,
+            })
+          : await runAnthropicLlmRequest({
+              apiKey: ANTHROPIC_API_KEY,
+              request: llmRequest,
+            });
 
     return createAiSuccessResponse(text);
   } catch (error) {
     return createAiErrorResponse({
       code:
+        error instanceof AiApiOutputLimitError ||
         error instanceof AnthropicOutputLimitError ||
         error instanceof OrcaRouterOutputLimitError
           ? "output-limit-exceeded"

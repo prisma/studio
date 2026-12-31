@@ -4,6 +4,7 @@ import {
   buildDemoConfig,
   isDemoStrictModeRequested,
   resolveDemoAiEnabled,
+  resolveDemoAiProvider,
   resolveDemoDatabaseLabel,
   resolveDemoDocumentTitle,
 } from "./config";
@@ -118,6 +119,31 @@ describe("buildDemoConfig", () => {
   });
 });
 
+describe("resolveDemoAiProvider", () => {
+  it.each([
+    ["orca", "ant", "aiapi", "orcarouter"],
+    ["orca", "", "aiapi", "orcarouter"],
+    ["", "ant", "aiapi", "anthropic"],
+    ["", "", "aiapi", "aiapi-network"],
+    [" ", " ", "aiapi", "aiapi-network"],
+    ["orca", "ant", "", "orcarouter"],
+    ["orca", "", "", "orcarouter"],
+    ["", "ant", "", "anthropic"],
+    ["", "", "", "anthropic"],
+  ])(
+    "with keys OrcaRouter=%j Anthropic=%j AI API=%j picks %s",
+    (orcaRouterApiKey, anthropicApiKey, aiApiNetworkApiKey, expected) => {
+      expect(
+        resolveDemoAiProvider({
+          aiApiNetworkApiKey,
+          anthropicApiKey,
+          orcaRouterApiKey,
+        }),
+      ).toBe(expected);
+    },
+  );
+});
+
 describe("resolveDemoAiEnabled", () => {
   it("returns false when no Anthropic key is configured", () => {
     expect(
@@ -142,6 +168,14 @@ describe("resolveDemoAiEnabled", () => {
     expect(
       resolveDemoAiEnabled({
         orcaRouterApiKey: "sk-orca-test",
+      }),
+    ).toBe(true);
+  });
+
+  it("defaults to enabled when only the AI API (aiapi.network) key exists", () => {
+    expect(
+      resolveDemoAiEnabled({
+        aiApiNetworkApiKey: "aiapi_test",
       }),
     ).toBe(true);
   });
