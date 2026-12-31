@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 import { createPool, type Pool } from "mysql2/promise";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
@@ -8,7 +10,8 @@ import { createMySQLAdapter } from "./adapter";
 
 const MYSQL_TEST_URL = process.env.STUDIO_MYSQL_TEST_URL;
 const describeMysql = MYSQL_TEST_URL ? describe : describe.skip;
-const TABLE = "paste_bytes_demo";
+// A name of its own, so the run never drops a table it did not create.
+const TABLE = `paste_bytes_${randomUUID().replaceAll("-", "")}`;
 
 /**
  * PRS-2090: pasting `\x0aff` (what copying a binary cell puts on the
