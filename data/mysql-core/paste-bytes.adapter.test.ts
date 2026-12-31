@@ -48,7 +48,21 @@ describeMysql("mysql-core paste into bytes", () => {
       throw new Error(`table ${TABLE} not introspected`);
     }
 
-    table = found;
+    // Vitess introspects the keyspace under its physical name (vt_studio_0)
+    // but only accepts the logical one in queries, so write to the database
+    // the connection URL names. On MySQL the two are the same.
+    const databaseName = new URL(MYSQL_TEST_URL!).pathname.slice(1);
+
+    table = {
+      ...found,
+      columns: Object.fromEntries(
+        Object.entries(found.columns).map(([name, column]) => [
+          name,
+          { ...column, schema: databaseName },
+        ]),
+      ),
+      schema: databaseName,
+    };
   });
 
   beforeEach(async () => {
