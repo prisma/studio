@@ -67,14 +67,20 @@ export async function runAiApiLlmRequest(args: {
   });
 
   const response = await fetchImplementation(AI_API_URL, httpRequest);
-  const payload = (await response.json()) as AiApiChatCompletionResponse;
 
   if (!response.ok) {
+    // A proxy in front of the API can answer with HTML or an empty body.
+    const errorPayload = (await response
+      .json()
+      .catch(() => null)) as AiApiChatCompletionResponse | null;
+
     throw new Error(
-      payload.error?.message ??
+      errorPayload?.error?.message ??
         `AI API request failed (${response.status} ${response.statusText}).`,
     );
   }
+
+  const payload = (await response.json()) as AiApiChatCompletionResponse;
 
   if (payload.choices?.[0]?.finish_reason === "length") {
     throw new AiApiOutputLimitError(

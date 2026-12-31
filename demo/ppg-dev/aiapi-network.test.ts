@@ -160,6 +160,51 @@ describe("runAiApiLlmRequest", () => {
     ).rejects.toThrow("invalid api key");
   });
 
+  it.each([
+    ["empty", ""],
+    ["HTML", "<html>Service Unavailable</html>"],
+  ])(
+    "reports the HTTP status when an error body is %s",
+    async (_, responseBody) => {
+      const fetchImplementation = vi.fn<FetchLike>(() => {
+        return Promise.resolve(
+          new Response(responseBody, {
+            status: 503,
+            statusText: "Service Unavailable",
+          }),
+        );
+      });
+
+      await expect(
+        runAiApiLlmRequest({
+          apiKey: "test-key",
+          fetchImplementation,
+          request: {
+            prompt: "Generate a SQL query",
+            task: "sql-generation",
+          },
+        }),
+      ).rejects.toThrow("AI API request failed (503 Service Unavailable).");
+    },
+  );
+
+  it("still fails when a successful response is not JSON", async () => {
+    const fetchImplementation = vi.fn<FetchLike>(() => {
+      return Promise.resolve(new Response("not json", { status: 200 }));
+    });
+
+    await expect(
+      runAiApiLlmRequest({
+        apiKey: "test-key",
+        fetchImplementation,
+        request: {
+          prompt: "Generate a SQL query",
+          task: "sql-generation",
+        },
+      }),
+    ).rejects.toThrow(SyntaxError);
+  });
+
   it("surfaces an explicit error when AI API hits the output token limit", async () => {
     const fetchImplementation = vi.fn<FetchLike>(() => {
       return Promise.resolve(
