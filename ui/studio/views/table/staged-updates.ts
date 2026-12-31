@@ -49,7 +49,7 @@ function canonicalDecimalKey(text: string): string | null {
 // are compared as exact decimal values, never through Number: rounding the
 // draft first would clear real edits such as "1.0000000000000001" staged
 // over a persisted 1.
-function isSameCellValue(
+export function isSameCellValue(
   persisted: unknown,
   value: unknown,
   column: Column | undefined,

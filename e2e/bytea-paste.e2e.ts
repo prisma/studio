@@ -281,6 +281,38 @@ describe("pasting into a bytea cell", () => {
       ]);
   });
 
+  it("doesn't count cells pasted with the values they already hold as staged", async () => {
+    await openTable();
+    // Grid rows 0 and 1 hold labels "a" and "b", so pasting them back changes
+    // nothing, and the binary cells refuse text that isn't hex.
+    await setClipboard("not hex\ta\nnot hex\tb");
+    await focusCell(0, "data");
+    await cell(1, "label").click({ modifiers: ["Shift"] });
+    await paste();
+
+    await frontToast()
+      .locator("[data-title]")
+      .getByText(`Couldn't paste into 2 binary cells in "data". ${HINT}`)
+      .waitFor();
+    expect(await frontToast().locator("[data-description]").count()).toBe(0);
+    expect(await toasts().count()).toBe(1);
+    expect(await stagedCellCount()).toBe(0);
+    expect(await stored()).toEqual(UNCHANGED);
+  });
+
+  it("shows no toast when the pasted cell already holds the value", async () => {
+    await openTable();
+    // Grid row 0's label is "a".
+    await setClipboard("a");
+    await focusCell(0, "label");
+    await paste();
+    await page.waitForTimeout(1000);
+
+    expect(await editor().count()).toBe(0);
+    expect(await stagedCellCount()).toBe(0);
+    expect(await toasts().count()).toBe(0);
+  });
+
   it("saves bytes pasted into a new row's editor, and a paste onto its cell stages nothing", async () => {
     await openTable();
     await copyFirstBytes();

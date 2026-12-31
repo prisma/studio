@@ -131,6 +131,7 @@ import {
 import { getPastedCellValue, getPasteToast } from "./paste-cell-value";
 import { getSaveConfirmationPrompt } from "./save-confirmation";
 import {
+  isSameCellValue,
   upsertStagedCellUpdate,
   upsertStagedRowUpdates,
 } from "./staged-updates";
@@ -1480,6 +1481,9 @@ export function ActiveTableView(_props: ViewProps) {
     // Binary cells refuse text that isn't `\x` hex (PRS-2090). The rest of
     // the paste still applies, the way a read-only cell is skipped.
     const refusedCountByColumn = new Map<string, number>();
+    // A pasted value equal to the stored one is not staged (see
+    // upsertStagedCellUpdate), so only rows with a real change are counted.
+    const changedRowIds = new Set<string>();
 
     for (const change of changes) {
       const { row } = change;
@@ -1506,6 +1510,10 @@ export function ActiveTableView(_props: ViewProps) {
       const rowId = String(row.__ps_rowid);
       const existing = rowChangesById.get(rowId);
 
+      if (!isSameCellValue(row[column.name], pasted.value, column)) {
+        changedRowIds.add(rowId);
+      }
+
       if (!existing) {
         rowChangesById.set(rowId, {
           row,
@@ -1530,7 +1538,7 @@ export function ActiveTableView(_props: ViewProps) {
     // One toast per paste, so a refusal is never covered (PRS-2577).
     const pasteToast = getPasteToast({
       refusedCountByColumn,
-      stagedRowCount: rowChangesById.size,
+      stagedRowCount: changedRowIds.size,
     });
 
     if (pasteToast?.kind === "error") {
