@@ -128,10 +128,7 @@ import {
   InlineTableFilterAddButton,
   InlineTableFiltersHeaderRow,
 } from "./InlineTableFilters";
-import {
-  getPastedCellValue,
-  getRefusedBytesPasteMessage,
-} from "./paste-cell-value";
+import { getPastedCellValue, getPasteToast } from "./paste-cell-value";
 import { getSaveConfirmationPrompt } from "./save-confirmation";
 import {
   upsertStagedCellUpdate,
@@ -1520,27 +1517,32 @@ export function ActiveTableView(_props: ViewProps) {
       existing.changes[column.name] = pasted.value;
     }
 
-    const refusedMessage = getRefusedBytesPasteMessage(refusedCountByColumn);
-
-    if (refusedMessage) {
-      toast.error(refusedMessage);
+    if (rowChangesById.size > 0) {
+      setStagedUpdates((previous) =>
+        upsertStagedRowUpdates(
+          previous,
+          [...rowChangesById.values()],
+          activeTable.columns,
+        ),
+      );
     }
 
-    if (rowChangesById.size === 0) {
-      return;
+    // One toast per paste, so a refusal is never covered (PRS-2577).
+    const pasteToast = getPasteToast({
+      refusedCountByColumn,
+      stagedRowCount: rowChangesById.size,
+    });
+
+    if (pasteToast?.kind === "error") {
+      toast.error(
+        pasteToast.message,
+        pasteToast.description
+          ? { description: pasteToast.description }
+          : undefined,
+      );
+    } else if (pasteToast) {
+      toast.success(pasteToast.message);
     }
-
-    setStagedUpdates((previous) =>
-      upsertStagedRowUpdates(
-        previous,
-        [...rowChangesById.values()],
-        activeTable.columns,
-      ),
-    );
-
-    toast.success(
-      `Bulk paste staged for ${rowChangesById.size} row${rowChangesById.size === 1 ? "" : "s"}`,
-    );
   }
 
   // real column definitions that correspond to database columns

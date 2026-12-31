@@ -4,6 +4,7 @@ import type { Column, DataType } from "@/data/adapter";
 
 import {
   getPastedCellValue,
+  getPasteToast,
   getRefusedBytesPasteMessage,
 } from "./paste-cell-value";
 
@@ -178,4 +179,100 @@ describe("getRefusedBytesPasteMessage", () => {
       'Couldn\'t paste into 4 binary cells in "data", "thumb", and "hash". Binary cells take bytes as \\x followed by two hex digits per byte, like \\x48656c6c6f.',
     );
   });
+});
+
+/**
+ * PRS-2577: a paste that both staged cells and refused binary cells showed
+ * an error toast and then a success toast. Sonner stacks the newest toast in
+ * front and hides the text of the ones behind, so the success covered the
+ * refusal. A paste now gets one toast.
+ */
+describe("getPasteToast", () => {
+  const REFUSED =
+    'Couldn\'t paste into 1 binary cell in "data". Binary cells take bytes as \\x followed by two hex digits per byte, like \\x48656c6c6f.';
+
+  it("shows nothing when nothing was staged or refused", () => {
+    expect(
+      getPasteToast({ refusedCountByColumn: new Map(), stagedRowCount: 0 }),
+    ).toBeNull();
+  });
+
+  it.each([
+    [1, "Bulk paste staged for 1 row"],
+    [3, "Bulk paste staged for 3 rows"],
+  ])("confirms %i staged row(s) when nothing was refused", (count, message) => {
+    expect(
+      getPasteToast({ refusedCountByColumn: new Map(), stagedRowCount: count }),
+    ).toEqual({ kind: "success", message });
+  });
+
+  it("shows only the refusal when nothing was staged", () => {
+    expect(
+      getPasteToast({
+        refusedCountByColumn: new Map([["data", 1]]),
+        stagedRowCount: 0,
+      }),
+    ).toEqual({ kind: "error", message: REFUSED });
+  });
+
+  it("puts the staged rows under the refusal in one toast", () => {
+    expect(
+      getPasteToast({
+        refusedCountByColumn: new Map([["data", 1]]),
+        stagedRowCount: 2,
+      }),
+    ).toEqual({
+      description: "Bulk paste staged for 2 rows.",
+      kind: "error",
+      message: REFUSED,
+    });
+  });
+
+  // The toast depends only on what getPastedCellValue accepted and refused,
+  // so the same mixed range gives the same toast on every database.
+  describe.each(binaryColumns)(
+    "a mixed range with a %s column",
+    (_, binary) => {
+      it("gives one error toast that also counts the staged rows", () => {
+        const label = createColumn({ group: "string", name: "text" });
+        const range = [
+          { column: binary, row: 1, text: "\\x0102" },
+          { column: label, row: 1, text: "new-b" },
+          { column: binary, row: 2, text: "not hex" },
+          { column: label, row: 2, text: "new-c" },
+        ];
+        const refusedCountByColumn = new Map<string, number>();
+        const stagedRows = new Set<number>();
+
+        for (const cell of range) {
+          const pasted = getPastedCellValue({
+            column: cell.column,
+            currentValue: STORED,
+            text: cell.text,
+          });
+          const name = cell.column === binary ? "data" : "label";
+
+          if (pasted.accepted) {
+            stagedRows.add(cell.row);
+          } else {
+            refusedCountByColumn.set(
+              name,
+              (refusedCountByColumn.get(name) ?? 0) + 1,
+            );
+          }
+        }
+
+        expect(
+          getPasteToast({
+            refusedCountByColumn,
+            stagedRowCount: stagedRows.size,
+          }),
+        ).toEqual({
+          description: "Bulk paste staged for 2 rows.",
+          kind: "error",
+          message: REFUSED,
+        });
+      });
+    },
+  );
 });

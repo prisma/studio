@@ -57,3 +57,34 @@ export function getRefusedBytesPasteMessage(
 
   return `Couldn't paste into ${count} binary cell${count === 1 ? "" : "s"} in ${columns}. Binary cells take bytes as \\x followed by two hex digits per byte, like \\x48656c6c6f.`;
 }
+
+export type PasteToast =
+  | { kind: "success"; message: string }
+  | { description?: string; kind: "error"; message: string };
+
+/**
+ * The one toast a paste shows. Sonner stacks the newest toast in front and
+ * hides the text of the ones behind it until the stack is hovered, so a
+ * refusal and a separate "staged" toast would leave the refusal covered
+ * (PRS-2577). When any cell was refused, the refusal is the toast and the
+ * staged rows are its description.
+ */
+export function getPasteToast(args: {
+  refusedCountByColumn: ReadonlyMap<string, number>;
+  stagedRowCount: number;
+}): PasteToast | null {
+  const { refusedCountByColumn, stagedRowCount } = args;
+  const staged =
+    stagedRowCount === 0
+      ? null
+      : `Bulk paste staged for ${stagedRowCount} row${stagedRowCount === 1 ? "" : "s"}`;
+  const refused = getRefusedBytesPasteMessage(refusedCountByColumn);
+
+  if (refused) {
+    return staged
+      ? { description: `${staged}.`, kind: "error", message: refused }
+      : { kind: "error", message: refused };
+  }
+
+  return staged ? { kind: "success", message: staged } : null;
+}

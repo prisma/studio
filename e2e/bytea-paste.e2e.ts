@@ -60,6 +60,11 @@ const insertCell = (column: string): Locator =>
 const editor = (): Locator => page.locator('[data-studio-cell-editor="true"]');
 const field = (): Locator => editor().locator(":is(input, textarea)");
 const stagedCellCount = () => page.locator("td.ps-staged-cell").count();
+// Sonner stacks toasts with the newest in front and hides the text of the
+// ones behind it (opacity 0) until the stack is hovered.
+const toasts = (): Locator => page.locator("[data-sonner-toast]");
+const frontToast = (): Locator =>
+  page.locator('[data-sonner-toast][data-front="true"]');
 const cellText = async (locator: Locator) =>
   (await locator.textContent())?.trim();
 
@@ -208,6 +213,10 @@ describe("pasting into a bytea cell", () => {
         .waitFor();
     }
 
+    // Nothing was staged, so no toast says otherwise.
+    expect(
+      await toasts().filter({ hasText: "Bulk paste staged" }).count(),
+    ).toBe(0);
     expect(await stored()).toEqual(UNCHANGED);
   });
 
@@ -239,9 +248,16 @@ describe("pasting into a bytea cell", () => {
     await cell(2, "label").click({ modifiers: ["Shift"] });
     await paste();
 
-    await page
+    // One toast says both what was refused and what was staged, in front
+    // and readable without hovering the toast stack.
+    await frontToast()
+      .locator("[data-title]")
       .getByText(`Couldn't paste into 1 binary cell in "data". ${HINT}`)
       .waitFor();
+    expect(await frontToast().locator("[data-description]").textContent()).toBe(
+      "Bulk paste staged for 2 rows.",
+    );
+    expect(await toasts().count()).toBe(1);
     expect(await stagedCellCount()).toBe(3);
     expect(await cellText(cell(1, "data"))).toBe("\\x0102");
     expect(await cellText(cell(2, "data"))).toBe("\\x00");
