@@ -254,9 +254,11 @@ describe("pasting into a bytea cell", () => {
       .locator("[data-title]")
       .getByText(`Couldn't paste into 1 binary cell in "data". ${HINT}`)
       .waitFor();
-    expect(await frontToast().locator("[data-description]").textContent()).toBe(
-      "Bulk paste staged for 2 rows.",
-    );
+    expect(await frontToast().getAttribute("data-type")).toBe("error");
+    await frontToast()
+      .locator("[data-description]")
+      .getByText("Bulk paste staged for 2 rows.", { exact: true })
+      .waitFor();
     expect(await toasts().count()).toBe(1);
     expect(await stagedCellCount()).toBe(3);
     expect(await cellText(cell(1, "data"))).toBe("\\x0102");
