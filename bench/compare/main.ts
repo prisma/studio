@@ -72,8 +72,8 @@ function loadMainRun(folder: string, baseCommit: string | undefined) {
       throw new Error(`${runFile}: ${key} must be ${expected}`);
     }
   }
-  if (!Number.isSafeInteger(run.id)) {
-    throw new Error(`${runFile}: id must be a whole number`);
+  if (!Number.isSafeInteger(run.id) || Number(run.id) < 1) {
+    throw new Error(`${runFile}: id must be a positive whole number`);
   }
   const file = join(folder, "ui.json");
   const results = parseResultsFile(readJson(file), file);

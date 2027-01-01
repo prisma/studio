@@ -955,16 +955,13 @@ describe("bench:compare", () => {
         "not the run's commit",
       ],
       ["the run is null", { ...good, "run.json": "null" }, "event must be"],
-      [
-        "the run's id is not a number",
-        { ...good, "run.json": { ...mainRun, id: "1/../../evil" } },
-        "id must be a whole number",
-      ],
-      [
-        "the run's id is not whole",
-        { ...good, "run.json": { ...mainRun, id: 1.5 } },
-        "id must be a whole number",
-      ],
+      ...["1/../../evil", 1.5, 0, -42].map(
+        (id): [string, Record<string, unknown>, string] => [
+          `the run's id is ${id}`,
+          { ...good, "run.json": { ...mainRun, id } },
+          "id must be a positive whole number",
+        ],
+      ),
       ...(
         [
           ["event", "pull_request"],
