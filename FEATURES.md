@@ -32,6 +32,11 @@ The `ppg-dev` demo can route all Studio AI flows (table filtering, SQL generatio
 OrcaRouter exposes a provider/model namespace across many models behind one endpoint, and when both `ANTHROPIC_API_KEY` and `ORCAROUTER_API_KEY` are present the demo prefers OrcaRouter.
 The shared `llm` hook contract is unchanged, so the rest of the demo and the embeddable Studio surface are unaffected.
 
+## AI API (aiapi.network) Demo AI Provider
+
+The `ppg-dev` demo can also route all Studio AI flows through AI API (aiapi.network), an OpenAI-compatible endpoint for models from several labs, by setting `AIAPI_NETWORK_API_KEY`.
+It is used only when neither `ORCAROUTER_API_KEY` nor `ANTHROPIC_API_KEY` is set, and it sends `deepseek-v4.1-flash` requests with reasoning turned off so that reasoning tokens don't use up the demo's output limit.
+
 ## Streams-Only Studio Shell
 
 Studio can run without a database connection when a Streams server is configured, which makes it usable as a focused event-log and stream-search tool.

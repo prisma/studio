@@ -61,19 +61,32 @@ export function isDemoStrictModeRequested(search: string): boolean {
 }
 
 export function resolveDemoAiEnabled(args: {
+  aiApiNetworkApiKey?: string;
   anthropicApiKey?: string;
   envValue?: string;
   orcaRouterApiKey?: string;
 }): boolean {
   const hasConfiguredProvider =
     (args.anthropicApiKey?.trim().length ?? 0) > 0 ||
-    (args.orcaRouterApiKey?.trim().length ?? 0) > 0;
+    (args.orcaRouterApiKey?.trim().length ?? 0) > 0 ||
+    (args.aiApiNetworkApiKey?.trim().length ?? 0) > 0;
 
   if (!hasConfiguredProvider) {
     return false;
   }
 
   return parseOptionalBooleanEnv(args.envValue) ?? true;
+}
+
+export function resolveDemoAiProvider(args: {
+  aiApiNetworkApiKey: string;
+  anthropicApiKey: string;
+  orcaRouterApiKey: string;
+}): "aiapi-network" | "anthropic" | "orcarouter" {
+  if (args.orcaRouterApiKey.trim().length > 0) return "orcarouter";
+  if (args.anthropicApiKey.trim().length > 0) return "anthropic";
+  if (args.aiApiNetworkApiKey.trim().length > 0) return "aiapi-network";
+  return "anthropic";
 }
 
 /**
