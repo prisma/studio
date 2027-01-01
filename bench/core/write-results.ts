@@ -13,7 +13,7 @@ export const RESULTS_DIRECTORY = "bench-results";
  * `<directory>/<suite>-<UTC timestamp>.json`, or `...-2.json` and so on when
  * a run of the same second already wrote that name: it never overwrites a
  * file. Throws, and writes nothing, when the results do not match the schema
- * or still contain a known secret.
+ * or still contain a credential that `assertNoKnownSecrets` finds.
  */
 export async function writeResults(
   results: BenchResults,

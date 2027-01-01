@@ -1,0 +1,86 @@
+{
+  "config": {
+    "measuredRuns": 5,
+    "warmupRuns": 1
+  },
+  "datasets": [
+    {
+      "name": "rows5m",
+      "rows": 50000,
+      "tables": 1,
+      "scale": 0.01,
+      "source": "Studio stress set: one long app-style table"
+    },
+    {
+      "name": "wide71",
+      "rows": 1000,
+      "tables": 1,
+      "scale": 0.01,
+      "source": "Studio stress set: 71 columns of mixed types"
+    }
+  ],
+  "environment": {
+    "os": "Linux 7.0.0-1020-azure x64",
+    "cpuModel": "AMD EPYC 9V74 80-Core Processor",
+    "cpuCount": 4,
+    "memoryMb": 16760,
+    "node": "26.3.0",
+    "bun": "1.4.5",
+    "browser": "Chromium 148.0.7778.96",
+    "postgres": "17.12",
+    "ci": true,
+    "runner": "github_actions"
+  },
+  "metrics": [
+    {
+      "id": "ui.open.cold",
+      "kind": "timing",
+      "scenario": "open.cold",
+      "unit": "ms",
+      "dataset": "rows5m",
+      "samples": [725.2, 739.5, 727.6, 745.4, 718.3],
+      "median": 727.6,
+      "p95": 745.4,
+      "min": 718.3,
+      "max": 745.4,
+      "details": {
+        "budget": {
+          "max": 1000,
+          "over": false,
+          "reason": "Show rows within a few hundred ms (target: 300 ms) of opening a table or turning a page, and never more than 1 s (floor), on the median.",
+          "statistic": "median",
+          "target": 300,
+          "tier": "over-target"
+        }
+      }
+    },
+    {
+      "id": "ui.grid.scroll-x-continuous.r500.slow-frames",
+      "kind": "timing",
+      "scenario": "grid.scroll-x-continuous.r500",
+      "unit": "percent",
+      "dataset": "wide71",
+      "samples": [38.1, 45, 38.1, 40, 38.1],
+      "median": 38.1,
+      "p95": 45,
+      "min": 38.1,
+      "max": 45,
+      "details": {
+        "refreshIntervalMs": [16.7, 16.7, 16.7, 16.7, 16.7],
+        "refreshHz": [59.88, 59.88, 59.88, 59.88, 59.88],
+        "gestureMs": [3612.33, 3682.28, 3552.91, 4449.86, 3750.85]
+      }
+    }
+  ],
+  "schemaVersion": 1,
+  "startedAt": "2026-12-22T15:41:37.071Z",
+  "studio": {
+    "version": "0.39.0",
+    "commit": "34c5067cd6ac975b7d6df1aeec50928ec585d96d"
+  },
+  "suite": "ui",
+  "target": {
+    "kind": "local",
+    "label": "local production build, PostgreSQL 17.12 (database \"studio_bench\" from STUDIO_BENCH_DATABASE_URL)"
+  }
+}

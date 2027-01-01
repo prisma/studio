@@ -41,17 +41,17 @@ describe("sendOnSchedule", () => {
   it("reports how late the latest input went out when the sender was held up", async () => {
     let sent = 0;
 
-    const lateMs = await sendOnSchedule(4, 10, () => {
+    const lateMs = await sendOnSchedule(5, 10, () => {
       sent += 1;
-      // The second input holds the sender for 40 ms, so the third, due
-      // 10 ms later, goes out at least 30 ms late. A busier machine only
-      // makes it later, so this can't fail under load.
+      // The second input holds the sender for 40 ms, so the third, due at
+      // 20 ms, goes out at least 20 ms late, even if the timer for the
+      // second fires early. The last is only about 10 ms late.
       if (sent === 2) {
         busy(40);
       }
       return Promise.resolve();
     });
 
-    expect(lateMs).toBeGreaterThanOrEqual(29);
+    expect(lateMs).toBeGreaterThanOrEqual(20);
   });
 });
