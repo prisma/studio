@@ -360,7 +360,8 @@ describe("DataGrid row copy behavior", () => {
       copyButton.click();
     });
 
-    expect(writeText).toHaveBeenCalledWith(multilineValue);
+    // Written as one quoted field, so it stays one cell when pasted.
+    expect(writeText).toHaveBeenCalledWith(`"${multilineValue}"`);
     await flushClipboardWrite();
     expect(getCopyAnnouncement()).toBe("Copied");
 
