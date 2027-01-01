@@ -23,6 +23,11 @@ import {
   resolveDemoDocumentTitle,
 } from "./config";
 import {
+  LiteLLMOutputLimitError,
+  resolveLiteLLMSettings,
+  runLiteLLMLlmRequest,
+} from "./litellm";
+import {
   OrcaRouterOutputLimitError,
   runOrcaRouterLlmRequest,
 } from "./orcarouter";
@@ -132,11 +137,17 @@ const DOCUMENT_TITLE_ENABLED = resolveDemoDocumentTitle(
 );
 const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY ?? "";
 const ORCAROUTER_API_KEY = process.env.ORCAROUTER_API_KEY ?? "";
+const LITELLM_SETTINGS = resolveLiteLLMSettings({
+  apiBase: process.env.LITELLM_API_BASE,
+  apiKey: process.env.LITELLM_API_KEY,
+  model: process.env.LITELLM_MODEL,
+});
 const AI_ENABLED = resolveDemoAiEnabled({
   anthropicApiKey: ANTHROPIC_API_KEY,
   envValue:
     process.env.STUDIO_DEMO_AI_ENABLED ??
     process.env.STUDIO_DEMO_AI_FILTERING_ENABLED,
+  liteLLMConfigured: LITELLM_SETTINGS !== null,
   orcaRouterApiKey: ORCAROUTER_API_KEY,
 });
 const BOOT_ID = crypto.randomUUID();
@@ -266,6 +277,32 @@ function isStudioLlmTask(value: unknown): value is StudioLlmRequest["task"] {
     typeof value === "string" &&
     STUDIO_LLM_TASKS.includes(value as StudioLlmRequest["task"])
   );
+}
+
+/**
+ * Routes Studio's shared llm hook to the configured provider: a LiteLLM proxy
+ * when its address and model are set, then OrcaRouter's OpenAI-compatible
+ * endpoint when its key is set, otherwise the Anthropic Messages API.
+ */
+async function runDemoLlmRequest(request: StudioLlmRequest): Promise<string> {
+  if (LITELLM_SETTINGS) {
+    return await runLiteLLMLlmRequest({
+      request,
+      settings: LITELLM_SETTINGS,
+    });
+  }
+
+  if (ORCAROUTER_API_KEY.trim().length > 0) {
+    return await runOrcaRouterLlmRequest({
+      apiKey: ORCAROUTER_API_KEY,
+      request,
+    });
+  }
+
+  return await runAnthropicLlmRequest({
+    apiKey: ANTHROPIC_API_KEY,
+    request,
+  });
 }
 
 function resolveProjectRoot(): string {
@@ -845,31 +882,14 @@ async function handleAiRequest(request: Request): Promise<Response> {
   }
 
   try {
-    // When an OrcaRouter key is configured, the demo routes Studio's shared
-    // llm hook through OrcaRouter's OpenAI-compatible endpoint; otherwise it
-    // falls back to the Anthropic Messages API.
-    const text =
-      ORCAROUTER_API_KEY.trim().length > 0
-        ? await runOrcaRouterLlmRequest({
-            apiKey: ORCAROUTER_API_KEY,
-            request: {
-              prompt,
-              task,
-            },
-          })
-        : await runAnthropicLlmRequest({
-            apiKey: ANTHROPIC_API_KEY,
-            request: {
-              prompt,
-              task,
-            },
-          });
+    const text = await runDemoLlmRequest({ prompt, task });
 
     return createAiSuccessResponse(text);
   } catch (error) {
     return createAiErrorResponse({
       code:
         error instanceof AnthropicOutputLimitError ||
+        error instanceof LiteLLMOutputLimitError ||
         error instanceof OrcaRouterOutputLimitError
           ? "output-limit-exceeded"
           : "request-failed",
