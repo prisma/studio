@@ -90,6 +90,10 @@ function createRedactor(
         ...["", "token=", "Bearer ", "a://"].map((before) =>
           start(before + value).slice(before.length),
         ),
+        // Between quotes, a shape stops at the value's own quote.
+        ...["'", '"']
+          .filter((quote) => value.includes(quote))
+          .map((quote) => start(`token=${quote}${value}`).slice(6)),
       ])
       // So that a value that contains another one is replaced whole.
       .sort((a, b) => b.length - a.length);

@@ -264,7 +264,7 @@ describe("environment variables", () => {
   ])("removes the value of %s", (name) => {
     vi.stubEnv(name, ` ${value}\n`);
 
-    expect(redactSecrets(`rejected ${value}.`)).toBe(`rejected ${REDACTED}.`);
+    expect(redactSecrets(`rejected '${value}'`)).toBe(`rejected '${REDACTED}'`);
     expect(redactDeep({ labels: [value] })).toEqual({ labels: [REDACTED] });
     expect(() => assertNoKnownSecrets(`{"${value}": 1}`, [])).toThrow(
       /still contains a credential/,
@@ -325,6 +325,8 @@ describe("environment variables", () => {
       "a'@b&c-hidden",
       "(token = 'a'@b&c-hidden'::text)",
     ],
+    ["it from single quotes", "a'b&c-hidden", "(token = 'a'b&c-hidden'::text)"],
+    ["it from double quotes", 'a"b&c-hidden', 'token: "a"b&c-hidden"'],
     ["its percent-encoded form", "abc+hidden/value", "q=abc%2Bhidden%2Fvalue"],
   ])("removes %s", (_, secret, text) => {
     vi.stubEnv("SERVICE_TOKEN", secret);
