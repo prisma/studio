@@ -63,7 +63,7 @@ export function isCellInRange(args: {
  * rows read like `\n` rows, and one line break at the end adds no empty row.
  */
 export function parseClipboardMatrix(text: string): string[][] {
-  if (text.replace(/\r/g, "") === "") {
+  if (/^\r*$/.test(text)) {
     return [];
   }
 
@@ -72,9 +72,11 @@ export function parseClipboardMatrix(text: string): string[][] {
   let index = 0;
 
   for (;;) {
+    const quoted = text[index] === '"' ? readQuotedField(text, index) : null;
     const { end, value } =
-      (text[index] === '"' ? readQuotedField(text, index) : null) ??
-      readPlainField(text, index);
+      typeof quoted === "object" && quoted !== null
+        ? quoted
+        : readPlainField(text, index);
 
     row.push(value);
     index = end;
@@ -118,13 +120,18 @@ function readPlainField(text: string, start: number): ClipboardField {
 }
 
 /**
- * Reads the quoted field that starts at `start`, or returns `null` when the
- * text there is not one: the quote never closes, the closing quote is not
- * followed by a tab, a line break or the end, or nothing in it needed quotes.
- * The search stops at the first quote that isn't doubled, so reading a paste
+ * Reads the quoted field that starts at `start`. When the text there is not
+ * one, returns `"plain"` if the text itself settles that (the closing quote
+ * is followed by something other than a tab, a line break or the end, or
+ * nothing in the field needed quotes), or `"unclosed"` if no quote closes it
+ * before the end of the text, so text after it could still close it. The
+ * search stops at the first quote that isn't doubled, so reading a paste
  * takes time in proportion to its length.
  */
-function readQuotedField(text: string, start: number): ClipboardField | null {
+function readQuotedField(
+  text: string,
+  start: number,
+): ClipboardField | "plain" | "unclosed" {
   let value = "";
   let from = start + 1;
   let hasEscapedQuote = false;
@@ -133,7 +140,7 @@ function readQuotedField(text: string, start: number): ClipboardField | null {
     const quote = text.indexOf('"', from);
 
     if (quote === -1) {
-      return null;
+      return "unclosed";
     }
 
     value += text.slice(from, quote);
@@ -152,11 +159,11 @@ function readQuotedField(text: string, start: number): ClipboardField | null {
     }
 
     if (end < text.length && text[end] !== "\t" && text[end] !== "\n") {
-      return null;
+      return "plain";
     }
 
     if (!hasEscapedQuote && !/[\t\n\r]/.test(value)) {
-      return null;
+      return "plain";
     }
 
     return { end, value };
@@ -302,14 +309,17 @@ export function buildPasteChanges(args: {
  * Writes a value as one field of tab-separated clipboard text. A value with a
  * tab or line break becomes a quoted field with its `"` doubled, the way
  * spreadsheets write it, so it stays one cell when pasted into a spreadsheet
- * or back into Studio. Any other value is written as it is, so JSON and text
- * with quotes copy unchanged into an editor, unless `parseClipboardMatrix`
- * would read it as a quoted field and change it (`"say ""hi"""`).
+ * or back into Studio. A value that starts with `"` is quoted too unless the
+ * value alone shows it reads back as plain text (`"hello"`, `"a" b`): one
+ * that `parseClipboardMatrix` would unquote (`"say ""hi"""`), or whose quote
+ * is still open at its end (`"hello`) and would run on into the next cells,
+ * must be quoted. Any other value is written as it is, so JSON and text with
+ * quotes copy unchanged into an editor.
  */
 function toClipboardField(value: string): string {
   const needsQuotes =
     /[\t\n\r]/.test(value) ||
-    (value.startsWith('"') && readQuotedField(value, 0) !== null);
+    (value.startsWith('"') && readQuotedField(value, 0) !== "plain");
 
   return needsQuotes ? `"${value.replaceAll('"', '""')}"` : value;
 }

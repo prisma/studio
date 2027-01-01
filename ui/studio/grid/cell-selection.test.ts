@@ -293,6 +293,88 @@ describe("cell-selection", () => {
       );
     });
 
+    it("copies a value whose opening quote never closes so it can't swallow later cells", () => {
+      const copyGrid = (grid: string[][]) =>
+        buildClipboardText({
+          columnIds: grid[0]!.map((_, index) => String(index)),
+          range: {
+            columnEnd: grid[0]!.length - 1,
+            columnStart: 0,
+            rowEnd: grid.length - 1,
+            rowStart: 0,
+          },
+          rows: grid.map((cells) =>
+            Object.fromEntries(
+              cells.map((cell, index) => [String(index), cell]),
+            ),
+          ),
+        });
+
+      for (const grid of [
+        [['"hello', 'world"']],
+        [['"Best', 'Seller"', "z"]],
+        [['"', 'x"']],
+        [['"', '"']],
+        [['"a""', 'b"', "c"]],
+        [['"hello'], ["a"], ["b"], ['12"']],
+      ]) {
+        expect(parseClipboardMatrix(copyGrid(grid))).toEqual(grid);
+      }
+
+      expect(copyGrid([['"hello']])).toBe('"""hello"');
+    });
+
+    it("round-trips random grids of quotes, tabs and line breaks exactly", () => {
+      // A fixed seed keeps the grids the same on every run.
+      let seed = 42;
+      const random = () => {
+        seed = (seed * 1103515245 + 12345) % 2147483648;
+        return seed / 2147483648;
+      };
+      const pick = <T>(items: T[]) =>
+        items[Math.floor(random() * items.length)]!;
+      const characters = ["a", "b", '"', '"', "\t", "\n", "\r"];
+
+      for (let attempt = 0; attempt < 5000; attempt++) {
+        const rowCount = 1 + Math.floor(random() * 3);
+        const columnCount = 1 + Math.floor(random() * 3);
+        const rows = Array.from({ length: rowCount }, () =>
+          Object.fromEntries(
+            Array.from({ length: columnCount }, (_, column) => [
+              String(column),
+              Array.from({ length: Math.floor(random() * 5) }, () =>
+                pick(characters),
+              ).join(""),
+            ]),
+          ),
+        );
+        const grid = rows.map((row) => Object.values(row));
+
+        // A copy whose cells are all empty is empty text, and a last row of
+        // empty cells adds nothing to the text, as before (PRS-1561).
+        if (grid.at(-1)!.every((cell) => cell === "")) {
+          continue;
+        }
+
+        const text = buildClipboardText({
+          columnIds: Object.keys(rows[0]!),
+          range: {
+            columnEnd: columnCount - 1,
+            columnStart: 0,
+            rowEnd: rowCount - 1,
+            rowStart: 0,
+          },
+          rows,
+        });
+
+        // The copied grid is in both, so a failure shows which grid broke.
+        expect({ grid, pasted: parseClipboardMatrix(text) }).toEqual({
+          grid,
+          pasted: grid,
+        });
+      }
+    });
+
     it("reads a quoted cell pasted into a range as one value for every cell", () => {
       const changes = buildPasteChanges({
         columnIds: ["id", "description"],
