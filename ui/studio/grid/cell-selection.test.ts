@@ -350,9 +350,9 @@ describe("cell-selection", () => {
         );
         const grid = rows.map((row) => Object.values(row));
 
-        // A copy whose cells are all empty is empty text, and a last row of
-        // empty cells adds nothing to the text, as before (PRS-1561).
-        if (grid.at(-1)!.every((cell) => cell === "")) {
+        // In one column, an empty last cell is a trailing line break, which
+        // adds no row, and one empty cell is empty text, as before (PRS-1561).
+        if (columnCount === 1 && grid.at(-1)![0] === "") {
           continue;
         }
 
