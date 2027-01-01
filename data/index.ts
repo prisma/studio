@@ -2,6 +2,9 @@ export { AdapterError, createAdapterError } from "./adapter";
 export type {
   Adapter,
   AdapterBaseOptions,
+  AdapterColumnStatsDetails,
+  AdapterColumnStatsOptions,
+  AdapterColumnStatsResult,
   AdapterCapabilities,
   AdapterDeleteDetails,
   AdapterDeleteOptions,
@@ -22,6 +25,8 @@ export type {
   AdapterSqlLintDiagnostic,
   AdapterSqlLintOptions,
   AdapterSqlLintResult,
+  ColumnStats,
+  ColumnStatsValue,
   AdapterSqlSchemaDetails,
   AdapterSqlSchemaOptions,
   AdapterSqlSchemaResult,

@@ -1,10 +1,14 @@
 import { type Header } from "@tanstack/react-table";
 import { ArrowDown, ArrowUp, Pin } from "lucide-react";
-import type { MouseEvent as ReactMouseEvent } from "react";
+import { type MouseEvent as ReactMouseEvent, useState } from "react";
 
 import { Column } from "@/data";
 
 import { cn } from "../../lib/utils";
+import {
+  type ColumnStatsLoader,
+  ColumnStatsPopover,
+} from "./ColumnStatsPopover";
 import { DataGridHeaderCell } from "./DataGridHeaderCell";
 
 export interface HeaderProps<TData> {
@@ -13,6 +17,11 @@ export interface HeaderProps<TData> {
   className?: string;
   isSortDisabled?: boolean;
   onBlockedSortInteraction?: () => void;
+  /**
+   * Reads the column's database statistics. The stats button appears only
+   * when it is given (the table view, on adapters that keep statistics).
+   */
+  loadColumnStats?: ColumnStatsLoader;
 }
 
 export function DataGridHeader<TData>(props: HeaderProps<TData>) {
@@ -22,16 +31,20 @@ export function DataGridHeader<TData>(props: HeaderProps<TData>) {
     className,
     isSortDisabled = false,
     onBlockedSortInteraction,
+    loadColumnStats,
   } = props;
+  const [isStatsOpen, setIsStatsOpen] = useState(false);
   const isPinned = header.column.getIsPinned() !== false;
   const sortedState = header.column.getIsSorted();
   const isSorted = sortedState !== false;
   const shouldKeepControlsVisible = isPinned || isSorted;
   // Active (sorted/pinned) columns keep only their indicator visible at rest; the
   // full pill appears on hover or focus, like every other column.
-  const controlsClassName = shouldKeepControlsVisible
-    ? "opacity-100 pointer-events-auto border-transparent bg-transparent shadow-none group-hover:border-table-border group-hover:bg-background/95 group-hover:shadow-sm focus-within:border-table-border focus-within:bg-background/95 focus-within:shadow-sm"
-    : "opacity-0 pointer-events-none border-table-border bg-background/95 shadow-sm group-hover:opacity-100 group-hover:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto";
+  const controlsClassName = isStatsOpen
+    ? "opacity-100 pointer-events-auto border-table-border bg-background/95 shadow-sm"
+    : shouldKeepControlsVisible
+      ? "opacity-100 pointer-events-auto border-transparent bg-transparent shadow-none group-hover:border-table-border group-hover:bg-background/95 group-hover:shadow-sm focus-within:border-table-border focus-within:bg-background/95 focus-within:shadow-sm"
+      : "opacity-0 pointer-events-none border-table-border bg-background/95 shadow-sm group-hover:opacity-100 group-hover:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto";
 
   const isSortAsc = sortedState === "asc";
   const isSortDesc = sortedState === "desc";
@@ -149,6 +162,23 @@ export function DataGridHeader<TData>(props: HeaderProps<TData>) {
           >
             {isSortDesc ? <ArrowDown size={12} /> : <ArrowUp size={12} />}
           </button>
+        )}
+        {loadColumnStats && (
+          <span
+            className={cn(
+              "flex",
+              // Like the pin, a hover action on a sorted or pinned column.
+              shouldKeepControlsVisible &&
+                !isStatsOpen &&
+                "opacity-0 group-hover:opacity-100 focus-within:opacity-100",
+            )}
+          >
+            <ColumnStatsPopover
+              column={column}
+              loadColumnStats={loadColumnStats}
+              onOpenChange={setIsStatsOpen}
+            />
+          </span>
         )}
       </span>
       {header.column.getCanResize() && (

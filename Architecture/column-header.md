@@ -9,6 +9,7 @@ Column headers MUST use inline pin/sort controls in a compact overlay pill. Drop
 This architecture governs:
 
 - inline pin control behavior and visuals
+- the inline column stats control (see [`column-stats.md`](column-stats.md))
 - inline sort control behavior and visuals
 - column resize handle geometry
 - hover vs active visibility rules
@@ -53,6 +54,13 @@ This architecture governs:
   - active `desc`: down arrow in foreground/black
   - inactive `none`: up arrow in muted grey
 - Active sort icon MUST remain visible even when not hovering.
+
+## Column Stats Control Contract
+
+- The table view passes `loadColumnStats` to `DataGridHeader` only when the adapter implements `columnStats`. Without it (MySQL, SQLite, SQL view results) the stats button MUST NOT render.
+- The stats button sits after pin and sort in the same pill, uses Lucide `ChartBar`, and follows the pin's visibility rules: hidden at rest, shown on header hover or focus, and a hover action on a pinned or sorted column.
+- While its popover is open the whole pill MUST stay visible, so the popover keeps its anchor in view.
+- Enter on the focused stats button MUST open the popover: the button stops Enter from reaching the table view's page-wide handler, which would otherwise open the focused cell's editor and prevent the click.
 
 ## Interaction Requirements
 
@@ -108,4 +116,5 @@ Changes to header controls MUST include test coverage for:
 - shrink-safe header content that clips instead of forcing width
 - sticky corner-header layering above pinned selector cells
 - declared-type labels, affinity tooltips only when the affinity differs, and the untyped-column fallback (unit tests plus `e2e/sqlite-declared-types.e2e.ts` against `pnpm demo:sqlite`)
+- the stats button appearing only with a stats loader, reading statistics once per open, and opening with Tab and Enter (unit tests plus `e2e/column-stats.e2e.ts`)
 - full-type tooltips for cut-off labels in each dialect, the column name when it is cut off too, no tooltip or tab stop for headers that fit, keyboard access to every header tooltip, and Escape leaving the cell selection alone (unit tests plus `e2e/header-type-tooltips.e2e.ts` against the Postgres demo, including the SQL view)

@@ -502,3 +502,15 @@ These are the current high-signal places where Studio is bypassing a plausible s
   - The Bklit registry components provide the chart primitives, but the SQL result surface still needs a custom `DataGrid.getBeforeHeaderRows(...)` composition so the chart scrolls with the result grid.
 - Confidence:
   - High
+
+### Column Stats Share Bars
+
+- Canonical component:
+  - `ColumnStatsPopover` in [`ui/studio/grid/ColumnStatsPopover.tsx`](../ui/studio/grid/ColumnStatsPopover.tsx)
+- Closest standard ShadCN alternative:
+  - `Progress` (not installed in Studio), or the Bklit `BarChart` in [`ui/components/charts`](../ui/components/charts)
+- Why it stays non-standard:
+  - Each row is a label, a percentage and a static, non-interactive bar showing a share of rows, laid out like Eclipse's Metrics Summary Card. A `div` track (`bg-muted`) with a `div` fill (`bg-chart-1` for values, `bg-muted-foreground` for other values and NULL) needs no new dependency, while `Progress` would add `@radix-ui/react-progress` and announce each row as a progress bar, which it is not. A Bklit chart brings axes, hover and animation that ten static rows do not need.
+  - Everything around the bars is standard: `Popover`, `PopoverTrigger`, `PopoverContent` and `Badge`.
+- Required internals:
+  - `Popover`, `PopoverTrigger`, `PopoverContent`, `Badge`

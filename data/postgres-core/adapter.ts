@@ -1,5 +1,6 @@
 import {
   type Adapter,
+  type AdapterColumnStatsResult,
   type AdapterDeleteResult,
   type AdapterError,
   type AdapterInsertResult,
@@ -26,6 +27,13 @@ import {
 import { asQuery, type Query, QueryResult } from "../query";
 import { createSqlEditorSchemaFromIntrospection } from "../sql-editor-schema";
 import type { Either } from "../type-utils";
+import {
+  COLUMN_STATS_TIMEOUT_MS,
+  getColumnStatsQuery,
+  isViewRow,
+  parseAnalyzedAt,
+  parseColumnStatsRow,
+} from "./column-stats";
 import { POSTGRESQL_DATA_TYPES_TO_METADATA } from "./datatype";
 import {
   getDeleteQuery,
@@ -270,6 +278,60 @@ export function createPostgresAdapter(
       }
 
       return await lintWithExplainFallback(executor, details, options);
+    },
+
+    async columnStats(
+      details,
+      options,
+    ): Promise<Either<AdapterError, AdapterColumnStatsResult>> {
+      const query = getColumnStatsQuery(details.column, otherRequirements);
+      const controller = new AbortController();
+      let isTimedOut = false;
+      const abort = () => controller.abort();
+      const timeout = setTimeout(() => {
+        isTimedOut = true;
+        controller.abort();
+      }, COLUMN_STATS_TIMEOUT_MS);
+
+      if (options.abortSignal.aborted) {
+        controller.abort();
+      }
+
+      options.abortSignal.addEventListener("abort", abort);
+
+      try {
+        const [error, rows] = await executor.execute(query, {
+          abortSignal: controller.signal,
+        });
+
+        if (error) {
+          return createPostgresAdapterError({
+            error: isTimedOut
+              ? new Error(
+                  `Postgres did not return the statistics within ${COLUMN_STATS_TIMEOUT_MS / 1000} seconds.`,
+                )
+              : error,
+            query,
+          });
+        }
+
+        const [row] = rows;
+
+        return [
+          null,
+          {
+            analyzedAt: parseAnalyzedAt(row),
+            isView: isViewRow(row),
+            query,
+            stats: parseColumnStatsRow(row),
+          },
+        ];
+      } catch (error: unknown) {
+        return createPostgresAdapterError({ error: error as Error, query });
+      } finally {
+        clearTimeout(timeout);
+        options.abortSignal.removeEventListener("abort", abort);
+      }
     },
 
     async insert(
