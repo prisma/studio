@@ -95,7 +95,14 @@ export function parseClipboardMatrix(text: string): string[][] {
     rows.push(row);
     row = [];
 
-    if (index >= text.length) {
+    // Only `\r` left after a line break is no row, as `\r` is dropped.
+    let rest = index;
+
+    while (text[rest] === "\r") {
+      rest++;
+    }
+
+    if (rest >= text.length) {
       break;
     }
   }

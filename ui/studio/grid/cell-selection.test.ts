@@ -209,6 +209,8 @@ describe("cell-selection", () => {
       expect(parseClipboardMatrix("\n")).toEqual([[""]]);
       expect(parseClipboardMatrix("a\r\nb\r\n")).toEqual([["a"], ["b"]]);
       expect(parseClipboardMatrix("a\n\n")).toEqual([["a"], [""]]);
+      expect(parseClipboardMatrix("a\n\r")).toEqual([["a"]]);
+      expect(parseClipboardMatrix('"x\ny"\n\r\r')).toEqual([["x\ny"]]);
       expect(parseClipboardMatrix("a\t\t\n\tb")).toEqual([
         ["a", "", ""],
         ["", "b"],
