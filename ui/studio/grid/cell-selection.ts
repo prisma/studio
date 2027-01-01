@@ -52,20 +52,115 @@ export function isCellInRange(args: {
   );
 }
 
+/**
+ * Reads tab-separated clipboard text into rows of cells, the way spreadsheets
+ * write it: a field that starts with `"` and contains a tab, a line break or a
+ * doubled quote (`""`) is a quoted field, where those characters belong to
+ * the value and `""` is one `"`. Spreadsheets only quote cells like that, so
+ * any other text keeps its quotes: `"hello"`, `{"a":1}`, `He said "hi"`, and a
+ * quote that never closes, are read as plain text, never cut short or merged
+ * with the cells after them. Outside quoted fields, `\r` is dropped, so `\r\n`
+ * rows read like `\n` rows, and one line break at the end adds no empty row.
+ */
 export function parseClipboardMatrix(text: string): string[][] {
-  const normalized = text.replace(/\r/g, "");
-
-  if (normalized === "") {
+  if (text.replace(/\r/g, "") === "") {
     return [];
   }
 
-  const lines = normalized.split("\n");
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let index = 0;
 
-  if (lines[lines.length - 1] === "") {
-    lines.pop();
+  for (;;) {
+    const { end, value } =
+      (text[index] === '"' ? readQuotedField(text, index) : null) ??
+      readPlainField(text, index);
+
+    row.push(value);
+    index = end;
+
+    if (index >= text.length) {
+      rows.push(row);
+      break;
+    }
+
+    index++;
+
+    if (text[index - 1] === "\t") {
+      continue;
+    }
+
+    rows.push(row);
+    row = [];
+
+    if (index >= text.length) {
+      break;
+    }
   }
 
-  return lines.map((line) => line.split("\t"));
+  return rows;
+}
+
+interface ClipboardField {
+  /** Index of the tab or `\n` after the field, or the text's length. */
+  end: number;
+  value: string;
+}
+
+function readPlainField(text: string, start: number): ClipboardField {
+  let end = start;
+
+  while (end < text.length && text[end] !== "\t" && text[end] !== "\n") {
+    end++;
+  }
+
+  return { end, value: text.slice(start, end).replace(/\r/g, "") };
+}
+
+/**
+ * Reads the quoted field that starts at `start`, or returns `null` when the
+ * text there is not one: the quote never closes, the closing quote is not
+ * followed by a tab, a line break or the end, or nothing in it needed quotes.
+ * The search stops at the first quote that isn't doubled, so reading a paste
+ * takes time in proportion to its length.
+ */
+function readQuotedField(text: string, start: number): ClipboardField | null {
+  let value = "";
+  let from = start + 1;
+  let hasEscapedQuote = false;
+
+  for (;;) {
+    const quote = text.indexOf('"', from);
+
+    if (quote === -1) {
+      return null;
+    }
+
+    value += text.slice(from, quote);
+
+    if (text[quote + 1] === '"') {
+      value += '"';
+      hasEscapedQuote = true;
+      from = quote + 2;
+      continue;
+    }
+
+    let end = quote + 1;
+
+    while (text[end] === "\r") {
+      end++;
+    }
+
+    if (end < text.length && text[end] !== "\t" && text[end] !== "\n") {
+      return null;
+    }
+
+    if (!hasEscapedQuote && !/[\t\n\r]/.test(value)) {
+      return null;
+    }
+
+    return { end, value };
+  }
 }
 
 /**
@@ -119,7 +214,12 @@ export function buildClipboardText(args: {
       }
 
       values.push(
-        stringifyCellValue(row[columnId], getColumnDatatype(columns, columnId)),
+        toClipboardField(
+          stringifyCellValue(
+            row[columnId],
+            getColumnDatatype(columns, columnId),
+          ),
+        ),
       );
     }
 
@@ -196,6 +296,22 @@ export function buildPasteChanges(args: {
   }
 
   return changes;
+}
+
+/**
+ * Writes a value as one field of tab-separated clipboard text. A value with a
+ * tab or line break becomes a quoted field with its `"` doubled, the way
+ * spreadsheets write it, so it stays one cell when pasted into a spreadsheet
+ * or back into Studio. Any other value is written as it is, so JSON and text
+ * with quotes copy unchanged into an editor, unless `parseClipboardMatrix`
+ * would read it as a quoted field and change it (`"say ""hi"""`).
+ */
+function toClipboardField(value: string): string {
+  const needsQuotes =
+    /[\t\n\r]/.test(value) ||
+    (value.startsWith('"') && readQuotedField(value, 0) !== null);
+
+  return needsQuotes ? `"${value.replaceAll('"', '""')}"` : value;
 }
 
 function stringifyCellValue(

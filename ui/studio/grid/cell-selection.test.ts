@@ -141,4 +141,170 @@ describe("cell-selection", () => {
       { rowIndex: 2, columnId: "name", value: "x" },
     ]);
   });
+
+  describe("line breaks, tabs and quotes in values", () => {
+    const copyRow = (row: Record<string, unknown>) =>
+      buildClipboardText({
+        columnIds: Object.keys(row),
+        range: {
+          columnEnd: Object.keys(row).length - 1,
+          columnStart: 0,
+          rowEnd: 0,
+          rowStart: 0,
+        },
+        rows: [row],
+      });
+
+    it("reads a quoted multi-line cell from a spreadsheet as one value", () => {
+      expect(parseClipboardMatrix('"Line one\nLine two"')).toEqual([
+        ["Line one\nLine two"],
+      ]);
+    });
+
+    it("reads tabs and doubled quotes inside quoted fields", () => {
+      expect(
+        parseClipboardMatrix('"a\tb"\t"He said ""hi""\nbye"\nc\td\n'),
+      ).toEqual([
+        ["a\tb", 'He said "hi"\nbye'],
+        ["c", "d"],
+      ]);
+    });
+
+    it("reads quoted line breaks in rows that end with \\r\\n", () => {
+      expect(parseClipboardMatrix('"x\ny"\tz\r\nw\tv\r\n')).toEqual([
+        ["x\ny", "z"],
+        ["w", "v"],
+      ]);
+    });
+
+    it("keeps text that only contains or starts with quotes as it is", () => {
+      for (const text of [
+        'He said "hi"',
+        '{"a":1}',
+        '"hello"',
+        '"hello" world',
+        '""',
+        '"',
+        '"a"b\tc',
+      ]) {
+        expect(parseClipboardMatrix(text)).toEqual([text.split("\t")]);
+      }
+    });
+
+    it("doesn't let a quote that never closes swallow later cells or rows", () => {
+      expect(parseClipboardMatrix('"abc\tdef\nghi\tjkl')).toEqual([
+        ['"abc', "def"],
+        ["ghi", "jkl"],
+      ]);
+      expect(parseClipboardMatrix('"abc\n"def\nghi')).toEqual([
+        ['"abc'],
+        ['"def'],
+        ["ghi"],
+      ]);
+    });
+
+    it("splits rows, line endings and empty cells without quotes as before", () => {
+      expect(parseClipboardMatrix("")).toEqual([]);
+      expect(parseClipboardMatrix("\r")).toEqual([]);
+      expect(parseClipboardMatrix("\n")).toEqual([[""]]);
+      expect(parseClipboardMatrix("a\r\nb\r\n")).toEqual([["a"], ["b"]]);
+      expect(parseClipboardMatrix("a\n\n")).toEqual([["a"], [""]]);
+      expect(parseClipboardMatrix("a\t\t\n\tb")).toEqual([
+        ["a", "", ""],
+        ["", "b"],
+      ]);
+      expect(parseClipboardMatrix("a\rb\tc")).toEqual([["ab", "c"]]);
+    });
+
+    it("copies a value with a line break or tab as a quoted field", () => {
+      expect(
+        copyRow({
+          id: 1,
+          note: "Line 1\nLine 2\tTabbed\n\nAfter blank",
+          quoted: 'He said "hi"\r\nbye',
+        }),
+      ).toBe(
+        '1\t"Line 1\nLine 2\tTabbed\n\nAfter blank"\t"He said ""hi""\r\nbye"',
+      );
+    });
+
+    it("copies JSON and other text with quotes without adding any", () => {
+      expect(
+        copyRow({
+          json: { a: 1 },
+          jsonText: '{"a":"b"}',
+          string: '"hello"',
+          text: 'He said "hi"',
+        }),
+      ).toBe('{"a":1}\t{"a":"b"}\t"hello"\tHe said "hi"');
+      expect(copyRow({ json: '"hello"' })).toBe('"hello"');
+    });
+
+    it("quotes a value that would otherwise be read back as a quoted field", () => {
+      expect(copyRow({ text: '"say ""hi"""' })).toBe('"""say """"hi"""""""');
+    });
+
+    it("round-trips tricky values through copy and paste exactly", () => {
+      const values = [
+        "Line one\nLine two",
+        "trailing line break\n",
+        "\nleading line break",
+        "windows\r\nline\r\nbreaks",
+        "lone\rreturn",
+        "tab\there",
+        "\t",
+        "\n",
+        '"',
+        '""',
+        '"hello"',
+        '"say ""hi"""',
+        '"quoted\nstart',
+        'ends with quote"',
+        '{"a":"line\\nbreak"}',
+        'He said "hi"\nbye',
+        "",
+        "plain",
+      ];
+
+      // One copied cell, pasted back. A single empty cell is empty clipboard
+      // text, which pastes nothing, as before (PRS-1561).
+      for (const value of values.filter((value) => value !== "")) {
+        expect(parseClipboardMatrix(copyRow({ value }))).toEqual([[value]]);
+      }
+
+      // A range with every value, pasted back.
+      const rows = values.map((value, index) => ({
+        index: String(index),
+        value,
+      }));
+      const text = buildClipboardText({
+        columnIds: ["index", "value"],
+        range: {
+          columnEnd: 1,
+          columnStart: 0,
+          rowEnd: rows.length - 1,
+          rowStart: 0,
+        },
+        rows,
+      });
+
+      expect(parseClipboardMatrix(text)).toEqual(
+        rows.map((row) => [row.index, row.value]),
+      );
+    });
+
+    it("reads a quoted cell pasted into a range as one value for every cell", () => {
+      const changes = buildPasteChanges({
+        columnIds: ["id", "description"],
+        matrix: parseClipboardMatrix('"Line one\nLine two"'),
+        range: { columnEnd: 1, columnStart: 1, rowEnd: 1, rowStart: 0 },
+        rowCount: 2,
+      });
+
+      expect(changes).toEqual([
+        { columnId: "description", rowIndex: 0, value: "Line one\nLine two" },
+        { columnId: "description", rowIndex: 1, value: "Line one\nLine two" },
+      ]);
+    });
+  });
 });
