@@ -109,14 +109,19 @@ export function createStudioDriver(options: StudioDriverOptions): AppDriver {
       return page.getByRole("button", { name: "Go to previous page" });
     },
 
-    async focusedRowIndex(page) {
-      const index = await page
+    async focusedCell(page) {
+      return await page
         .locator('td[data-focused="true"]')
         .first()
-        .getAttribute("data-grid-row-index", { timeout: 1_000 })
+        .evaluate(
+          ({ dataset }) => ({
+            columnId: dataset.gridColumnId!,
+            rowIndex: Number(dataset.gridRowIndex),
+          }),
+          undefined,
+          { timeout: 1_000 },
+        )
         .catch(() => null);
-
-      return index === null ? null : Number(index);
     },
 
     async selectedRowIndexes(page) {

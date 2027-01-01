@@ -40,8 +40,8 @@ interface InputEvent {
 }
 
 /**
- * A stand-in for Studio's grid: a scroller whose focus moves one row per
- * ArrowDown, with content `width` px wide. Like Studio, it ignores a repeat
+ * A stand-in for Studio's grid: a scroller whose focus moves one cell per
+ * arrow key, with content `width` px wide. Like Studio, it ignores a repeat
  * keydown within 50 ms of its last move. With `jankMs`, every scroll and
  * key press keeps the main thread busy that long, as a slow grid render
  * would. Every input event is reported to the test, which can't read the
@@ -59,7 +59,7 @@ function gridPage(jankMs: number, width = 20_000): string {
         const end = performance.now() + ms;
         while (performance.now() < end) {}
       }
-      window.focusedRow = 0;
+      window.focused = { column: 1, row: 0 };
       let lastMove = -Infinity;
       document.getElementById("grid").addEventListener("scroll", () => {
         busy(${jankMs});
@@ -72,7 +72,8 @@ function gridPage(jankMs: number, width = 20_000): string {
         const now = Date.now();
         if (!event.repeat || now - lastMove >= 50) {
           lastMove = now;
-          if (event.key === "ArrowDown") window.focusedRow += 1;
+          if (event.key === "ArrowDown") window.focused.row += 1;
+          if (event.key === "ArrowRight") window.focused.column += 1;
         }
         busy(${jankMs});
       }, { capture: true });
@@ -82,10 +83,13 @@ function gridPage(jankMs: number, width = 20_000): string {
 const driver = {
   cell: (page: Page) => page.locator(".cell"),
   firstRowOf: () => '[data-grid-row-index="0"]',
-  focusedRowIndex: (page: Page) =>
-    page.evaluate(
-      () => (window as unknown as { focusedRow: number }).focusedRow,
-    ),
+  focusedCell: (page: Page) =>
+    page.evaluate(() => {
+      const { column, row } = (
+        window as unknown as { focused: { column: number; row: number } }
+      ).focused;
+      return { columnId: `c${column}_text`, rowIndex: row };
+    }),
   gotoTable: async (page: Page) => {
     await page.goto(`${ORIGIN}/`);
   },
