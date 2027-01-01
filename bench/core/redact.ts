@@ -104,23 +104,26 @@ function createRedactor(
       isShort ? [] : (values ??= getValues()),
     ).replace(CREDENTIAL_FORMAT, REDACTED);
 
-    // A replaced value can complete a shape, such as a password in a URL.
-    return redacted === started ? redacted : redactShapes(redacted);
+    return redacted === text ? text : settleShapes(redacted);
   };
 }
 
 /**
- * Repeats until nothing changes, because `bench/history` refuses a file that
- * redacting again would change.
+ * Repeats the shapes until nothing changes. A replaced value can complete one,
+ * and `bench/history` refuses a file that redacting again would change.
  */
+function settleShapes(text: string): string {
+  const redacted = redactShapes(text);
+
+  return redacted === text ? text : settleShapes(redacted);
+}
+
 function redactShapes(text: string): string {
-  const redacted = text
+  return text
     .replace(URL_USERINFO, `$1${REDACTED}@`)
     .replace(JSON_SECRET_FIELD, `$1"${REDACTED}"`)
     .replace(SECRET_ASSIGNMENT, `$1$2${REDACTED}`)
     .replace(BEARER, `$1 ${REDACTED}`);
-
-  return redacted === text ? text : redactShapes(redacted);
 }
 
 function replaceAll(text: string, secrets: readonly string[]): string {

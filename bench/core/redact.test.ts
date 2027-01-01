@@ -320,6 +320,11 @@ describe("environment variables", () => {
       "postgres://ann:a!b@c#d-hidden@db.example.com/app",
     ],
     ["settings", "user=hidden@db password=a", "user=hidden@db password=a"],
+    [
+      "a value with a quote",
+      "a'@b&c-hidden",
+      "(token = 'a'@b&c-hidden'::text)",
+    ],
     ["its percent-encoded form", "abc+hidden/value", "q=abc%2Bhidden%2Fvalue"],
   ])("removes %s", (_, secret, text) => {
     vi.stubEnv("SERVICE_TOKEN", secret);
@@ -338,6 +343,7 @@ describe("redacting twice", () => {
     '{"token": "abc123/long/value", "note": "abc123/long/value"}',
     "Filter: (password = 'abc123'::text)",
     'invalid option (token="abc123").',
+    "invalid token='pwd: \\'::text",
   ])("changes nothing more in %s", (text) => {
     vi.stubEnv("SERVICE_TOKEN", "abc123/long/value");
     const once = redactSecrets(text);
